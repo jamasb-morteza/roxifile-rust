@@ -1,7 +1,7 @@
 import { buttonVariants } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Link } from '@inertiajs/react';
-import { LockKeyhole } from 'lucide-react';
+import { LockKeyhole, Play } from 'lucide-react';
 import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import { watchPlayback } from '../../lib/playback-feedback';
 const PdfPreview = lazy(() => import('./PdfPreview'));
@@ -74,6 +74,7 @@ export default function FilePreview({
     busy,
     onBusy,
     onClose,
+    onPlayInPlayer,
 }: {
     file: FileEntry;
     ownerId?: string | null;
@@ -81,6 +82,7 @@ export default function FilePreview({
     busy: boolean;
     onBusy: (busy: boolean) => void;
     onClose: () => void;
+    onPlayInPlayer?: () => void;
 }) {
     const t = (en: string, fa: string) => (locale === 'fa' ? fa : en);
     const mode = kind(file);
@@ -589,6 +591,19 @@ export default function FilePreview({
                 )}
             </p>
             <div className="flex flex-wrap gap-2">
+                {mode === 'audio' && available && onPlayInPlayer && (
+                    <button
+                        type="button"
+                        className={buttonVariants({ variant: 'default', size: 'sm' })}
+                        onClick={() => {
+                            onPlayInPlayer();
+                            onClose();
+                        }}
+                    >
+                        <Play className="size-3.5 fill-current" aria-hidden="true" />
+                        {t('Open in Media Player', 'پخش در موزیک‌پلیر')}
+                    </button>
+                )}
                 {mode !== 'unsupported' && (
                     <button
                         className={button}

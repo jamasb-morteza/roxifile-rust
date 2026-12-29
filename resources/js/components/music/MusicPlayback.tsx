@@ -46,6 +46,7 @@ export function MusicPlayback({
     player?: ReactNode;
 }) {
     const reportPlay = useCallback((report: PlayEventReport) => {
+        if (!/^[1-9]\d*$/.test(report.track.id)) return;
         const endpoint = report.track.playlistId
             ? `/media/playlists/${report.track.playlistId}/tracks/${report.track.id}/plays`
             : `/media/tracks/${report.track.id}/plays`;

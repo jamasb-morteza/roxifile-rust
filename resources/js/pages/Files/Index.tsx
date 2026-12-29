@@ -1,11 +1,10 @@
 import { Button, buttonVariants } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
-import { Checkbox } from '@/components/ui/checkbox';
 import { IconBadge } from '@/components/ui/icon-badge';
 import { Input } from '@/components/ui/input';
 import { Progress } from '@/components/ui/progress';
 import { SegmentedControl, SegmentedControlItem } from '@/components/ui/segmented-control';
-import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@/components/ui/sheet';
+import { AppSelect } from '@/components/ui/select';
 import { Skeleton } from '@/components/ui/skeleton';
 import { IconButton } from '@/components/ui/icon-button';
 import { toast } from '@ui-sdk/react/toast';
@@ -21,10 +20,16 @@ import {
 import {
     ArrowUp,
     ArrowLeft,
+    AudioLines,
+    ChevronRight,
     Cloud,
     FolderPlus,
     LayoutGrid,
     List as ListIcon,
+    ListEnd,
+    Pause,
+    Play,
+    Search,
     Upload,
     RefreshCw,
     FolderOpen,
@@ -49,6 +54,24 @@ import {
     type LucideIcon,
 } from 'lucide-react';
 import CatalogIcon from '../../components/file-manager/CatalogIcon';
+import { FileGridView } from '../../components/file-manager/FileGridView';
+import { FileInspectorSheet } from '../../components/file-manager/FileInspectorSheet';
+import { usePlayback } from '../../components/music/MusicPlayback';
+import {
+    availableKindFilters,
+    buildAudioQueueFromFiles,
+    fileEntryToMusicTrack,
+    fileTrackId,
+    filterAndSortCatalogEntries,
+    formatBigIntBytes,
+    humanFileTypeLabel,
+    isPlayableAudioFile,
+    isPreviewableImageFile,
+    summarizeCatalogEntries,
+    type FileKindFilter,
+    type FileSortKey,
+    type SortDirection,
+} from '../../lib/file-manager-helpers';
 import { useNavigationGuard } from '../../layouts/navigation-guard';
 import { useLocale } from '../../lib/ui-preferences';
 import { Head, Link, router } from '@inertiajs/react';
@@ -372,6 +395,11 @@ function FileManager({
         }
     });
     const [inspectorItem, setInspectorItem] = useState<Entry | null>(null);
+    const [filterQuery, setFilterQuery] = useState('');
+    const [kindFilter, setKindFilter] = useState<FileKindFilter>('all');
+    const [sortBy, setSortBy] = useState<FileSortKey>('default');
+    const [sortDir, setSortDir] = useState<SortDirection>('asc');
+    const player = usePlayback();
     const [filePage, setFilePage] = useState(1);
     const [folders, setFolders] = useState<Page<Folder>>(empty);
     const [files, setFiles] = useState<Page<FileEntry>>(empty);
@@ -436,11 +464,72 @@ function FileManager({
         ],
         [folders.data, files.data],
     );
+    const visibleEntries: Entry[] = useMemo(
+        () =>
+            filterAndSortCatalogEntries(entries, {
+                query: filterQuery,
+                kindFilter,
+                sortBy,
+                sortDir,
+            }),
+        [entries, filterQuery, kindFilter, sortBy, sortDir],
+    );
+    const availableKinds = useMemo(() => availableKindFilters(entries), [entries]);
+    const folderSummary = useMemo(() => summarizeCatalogEntries(entries), [entries]);
+    const visibleSummary = useMemo(() => summarizeCatalogEntries(visibleEntries), [visibleEntries]);
+    const currentFolderLabel = useMemo(() => {
+        if (crumbs.length > 0) return crumbs[crumbs.length - 1].name;
+        if (collection === 'favorites') return t('Favorites', 'علاقه‌مندی‌ها');
+        if (collection === 'recent') return t('Recent additions', 'فایل‌های اخیر');
+        if (collection === 'duplicates') return t('Matching content', 'محتوای مشابه');
+        return t('Files', 'فایل‌ها');
+    }, [crumbs, collection, locale]);
+    const hasActiveFilter = Boolean(filterQuery.trim()) || kindFilter !== 'all' || sortBy !== 'default';
+    const clearFilters = useCallback(() => {
+        setFilterQuery('');
+        setKindFilter('all');
+        setSortBy('default');
+        setSortDir('asc');
+    }, []);
+    const playAudioFile = useCallback(
+        (file: FileEntry) => {
+            if (!isPlayableAudioFile(file)) return;
+            const tid = fileTrackId(file.id);
+            if (player.track?.id === tid) {
+                player.togglePlay();
+                return;
+            }
+            const sourceList = visibleEntries
+                .filter((item): item is Extract<Entry, { kind: 'file' }> => item.kind === 'file')
+                .filter(isPlayableAudioFile);
+            const queueFiles = sourceList.some((f) => f.id === file.id) ? sourceList : files.data;
+            const queue = buildAudioQueueFromFiles(queueFiles, currentFolderLabel);
+            const selectedTrack =
+                queue.find((item) => item.id === tid) ?? fileEntryToMusicTrack(file, currentFolderLabel);
+            player.select(selectedTrack, queue.length > 0 ? queue : [selectedTrack]);
+        },
+        [player, visibleEntries, files.data, currentFolderLabel],
+    );
+    const playNextAudioFile = useCallback(
+        (file: FileEntry) => {
+            if (!isPlayableAudioFile(file)) return;
+            player.playNextInQueue(fileEntryToMusicTrack(file, currentFolderLabel));
+            toast.success(t('Added to play next.', 'به‌عنوان قطعهٔ بعدی در صف قرار گرفت.'));
+        },
+        [player, currentFolderLabel, locale],
+    );
+    const playAllFolderAudio = useCallback(() => {
+        const firstAudio =
+            visibleEntries.find(
+                (item): item is Extract<Entry, { kind: 'file' }> => item.kind === 'file' && isPlayableAudioFile(item),
+            ) ?? files.data.find(isPlayableAudioFile);
+        if (firstAudio) playAudioFile(firstAudio);
+    }, [visibleEntries, files.data, playAudioFile]);
     const showLoading = useLoadingIndicator(loading && !entries.length);
-    const keys = entries.map(itemKey);
+    const keys = visibleEntries.map(itemKey);
     const selection = selectedItems(entries, selected);
     const parent = crumbs.length > 1 ? crumbs[crumbs.length - 2].id : null;
-    const allCount = Math.min(entries.length, MAX_SELECTION);
+    const allCount = Math.min(visibleEntries.length, MAX_SELECTION);
     const allChecked = allCount > 0 && keys.slice(0, MAX_SELECTION).every((k) => selected.has(k));
     const unavailable = loading || busy || showLoading;
     useNavigationGuard(busy || !!action);
@@ -480,6 +569,10 @@ function FileManager({
         setSelected(new Set());
         setAnchor(null);
         setDownloads({});
+        setFilterQuery('');
+        setKindFilter('all');
+        setSortBy('default');
+        setSortDir('asc');
         void Promise.all([
             collection || filePage > 1
                 ? Promise.resolve(empty<Folder>())
@@ -708,7 +801,7 @@ function FileManager({
                 !e.ctrlKey &&
                 !e.metaKey &&
                 !interactive(target) &&
-                entries.length
+                visibleEntries.length
             ) {
                 const focused =
                     target instanceof Element
@@ -717,10 +810,10 @@ function FileManager({
                 const current = keys.indexOf(focused ?? anchor ?? '');
                 const index = Math.max(
                     0,
-                    Math.min(entries.length - 1, current < 0 ? 0 : current + (e.key === 'ArrowDown' ? 1 : -1)),
+                    Math.min(visibleEntries.length - 1, current < 0 ? 0 : current + (e.key === 'ArrowDown' ? 1 : -1)),
                 );
                 e.preventDefault();
-                choose(entries[index], false, e.shiftKey);
+                choose(visibleEntries[index], false, e.shiftKey);
                 listRef.current?.querySelectorAll<HTMLTableRowElement>('tbody tr[data-entry]')[index]?.focus();
             }
         }
@@ -1150,6 +1243,76 @@ function FileManager({
         }
         return (
             <>
+                {!trash &&
+                    single?.kind === 'file' &&
+                    isPlayableAudioFile(single) &&
+                    (contextMenu ? (
+                        <>
+                            <button
+                                key="audio-play"
+                                role="menuitem"
+                                className="flex w-full items-center gap-2 rounded-md px-3 py-2 text-start text-sm hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-50"
+                                disabled={unavailable}
+                                onClick={() => {
+                                    closeMenu();
+                                    playAudioFile(single);
+                                }}
+                            >
+                                {player.track?.id === fileTrackId(single.id) && player.playing ? (
+                                    <Pause
+                                        className="size-4 shrink-0 text-violet-600 dark:text-violet-300"
+                                        aria-hidden="true"
+                                    />
+                                ) : (
+                                    <Play
+                                        className="size-4 shrink-0 text-violet-600 dark:text-violet-300"
+                                        aria-hidden="true"
+                                    />
+                                )}
+                                {player.track?.id === fileTrackId(single.id) && player.playing
+                                    ? t('Pause', 'توقف پخش')
+                                    : t('Play in Media Player', 'پخش در موزیک‌پلیر')}
+                            </button>
+                            <button
+                                key="audio-next"
+                                role="menuitem"
+                                className="flex w-full items-center gap-2 rounded-md px-3 py-2 text-start text-sm hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-50"
+                                disabled={unavailable}
+                                onClick={() => {
+                                    closeMenu();
+                                    playNextAudioFile(single);
+                                }}
+                            >
+                                <ListEnd className="size-4 shrink-0" aria-hidden="true" />
+                                {t('Play next', 'پخش بعدی')}
+                            </button>
+                        </>
+                    ) : (
+                        <>
+                            <DropdownMenuItem
+                                key="audio-play"
+                                disabled={unavailable}
+                                onSelect={() => playAudioFile(single)}
+                            >
+                                {player.track?.id === fileTrackId(single.id) && player.playing ? (
+                                    <Pause className="text-violet-600 dark:text-violet-300" aria-hidden="true" />
+                                ) : (
+                                    <Play className="text-violet-600 dark:text-violet-300" aria-hidden="true" />
+                                )}
+                                {player.track?.id === fileTrackId(single.id) && player.playing
+                                    ? t('Pause', 'توقف پخش')
+                                    : t('Play in Media Player', 'پخش در موزیک‌پلیر')}
+                            </DropdownMenuItem>
+                            <DropdownMenuItem
+                                key="audio-next"
+                                disabled={unavailable}
+                                onSelect={() => playNextAudioFile(single)}
+                            >
+                                <ListEnd aria-hidden="true" />
+                                {t('Play next', 'پخش بعدی')}
+                            </DropdownMenuItem>
+                        </>
+                    ))}
                 {!trash && single?.kind === 'file' && render('preview', () => begin({ kind: 'preview', item: single }))}
                 {single?.kind === 'file' && render('properties', () => begin({ kind: 'properties', item: single }))}
                 {single?.kind === 'file' && render('versions', () => begin({ kind: 'versions', item: single }))}
@@ -1263,9 +1426,11 @@ function FileManager({
                 }}
                 {...dropProps(target, name)}
                 className={
-                    'rounded px-2 py-1 wrap-anywhere hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring ' +
-                    (active ? 'font-semibold' : '') +
-                    (dropTarget === (target ?? 'root') ? ' ring-2 ring-sky-500' : '')
+                    'inline-flex items-center rounded-md px-2 py-1 text-xs wrap-anywhere transition-colors hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring ' +
+                    (active
+                        ? 'bg-muted/80 font-semibold text-foreground '
+                        : 'text-muted-foreground hover:text-foreground ') +
+                    (dropTarget === (target ?? 'root') ? 'ring-2 ring-sky-500' : '')
                 }
             >
                 {name}
@@ -1320,9 +1485,55 @@ function FileManager({
                 header: () => t('Name', 'نام'),
                 cell: ({ row }) => {
                     const entry = row.original;
+                    const encrypted = entry.kind === 'file' && isEncryptedCatalogEntry(entry);
+                    const isAudio = entry.kind === 'file' && isPlayableAudioFile(entry);
+                    const isImage = entry.kind === 'file' && isPreviewableImageFile(entry);
+                    const isActiveAudio = isAudio && player.track?.id === fileTrackId(entry.id);
+                    const isAudioPlaying = isActiveAudio && player.playing;
+                    const versionPin =
+                        entry.kind === 'file' && entry.current_version !== undefined
+                            ? `?version=${entry.current_version}`
+                            : '';
                     return (
                         <div className="flex items-center gap-2.5">
-                            <CatalogIcon kind={entry.kind} mime={entry.kind === 'file' ? entry.mime_type : null} />
+                            {isImage ? (
+                                <img
+                                    src={`/files/${entry.id}/preview${versionPin}`}
+                                    alt=""
+                                    loading="lazy"
+                                    className="size-9 shrink-0 rounded-lg border border-border/60 object-cover"
+                                />
+                            ) : isAudio ? (
+                                <button
+                                    type="button"
+                                    data-file-play={entry.id}
+                                    aria-label={
+                                        isAudioPlaying
+                                            ? t(`Pause ${entry.name}`, `توقف ${entry.name}`)
+                                            : t(`Play ${entry.name}`, `پخش ${entry.name}`)
+                                    }
+                                    onClick={() => playAudioFile(entry)}
+                                    className={
+                                        'inline-flex size-9 shrink-0 items-center justify-center rounded-xl ring-1 ring-inset transition-colors focus-visible:outline-2 focus-visible:outline-ring ' +
+                                        (isActiveAudio
+                                            ? 'bg-violet-600 text-white ring-violet-500/60'
+                                            : 'bg-violet-500/14 text-violet-600 ring-violet-500/25 hover:bg-violet-500/22 dark:bg-violet-400/15 dark:text-violet-300 dark:ring-violet-400/25')
+                                    }
+                                >
+                                    {isAudioPlaying ? (
+                                        <Pause className="size-4 fill-current" aria-hidden="true" />
+                                    ) : (
+                                        <Play className="size-4 translate-x-px fill-current" aria-hidden="true" />
+                                    )}
+                                </button>
+                            ) : (
+                                <CatalogIcon
+                                    kind={entry.kind}
+                                    mime={entry.kind === 'file' ? entry.mime_type : null}
+                                    size="md"
+                                    encrypted={encrypted}
+                                />
+                            )}
                             <div className="min-w-0 wrap-anywhere">
                                 {entry.kind === 'directory' && !trash ? (
                                     <span className="inline-flex min-w-0 items-center gap-1.5">
@@ -1346,8 +1557,16 @@ function FileManager({
                                     </span>
                                 ) : (
                                     <span className="inline-flex min-w-0 items-center gap-1.5 text-[13px] font-medium">
-                                        <span>{entry.name}</span>
-                                        {entry.kind === 'file' && isEncryptedCatalogEntry(entry) ? (
+                                        <span className={isActiveAudio ? 'text-violet-700 dark:text-violet-300' : ''}>
+                                            {entry.name}
+                                        </span>
+                                        {isAudioPlaying && (
+                                            <AudioLines
+                                                className="size-3.5 shrink-0 animate-pulse text-violet-600 dark:text-violet-300"
+                                                aria-hidden="true"
+                                            />
+                                        )}
+                                        {encrypted ? (
                                             <Badge
                                                 variant="outline"
                                                 data-encrypted-badge="true"
@@ -1385,7 +1604,7 @@ function FileManager({
                                     </span>
                                 ) : (
                                     <span className="block text-[11px] font-normal text-muted-foreground xl:hidden">
-                                        {entry.kind === 'directory' ? t('Folder', 'پوشه') : entry.mime_type}
+                                        {humanFileTypeLabel(entry, locale)}
                                     </span>
                                 )}
                                 {entry.kind === 'file' && (
@@ -1432,7 +1651,11 @@ function FileManager({
                 header: () => t('Type', 'نوع'),
                 cell: ({ row }) => {
                     const entry = row.original;
-                    return entry.kind === 'file' ? entry.mime_type : t('Folder', 'پوشه');
+                    return (
+                        <span title={entry.kind === 'file' ? entry.mime_type : undefined}>
+                            {humanFileTypeLabel(entry, locale)}
+                        </span>
+                    );
                 },
             },
             {
@@ -1560,6 +1783,9 @@ function FileManager({
             locale,
             menu,
             pinnedFileIds,
+            playAudioFile,
+            player.playing,
+            player.track?.id,
             selected,
             selection.length,
             trash,
@@ -1569,7 +1795,7 @@ function FileManager({
 
     const table = useTable({
         features: fileTableFeatures,
-        data: entries,
+        data: visibleEntries,
         columns,
         getRowId: (entry) => itemKey(entry),
     });
@@ -1627,6 +1853,8 @@ function FileManager({
         const entry = row.original;
         const key = itemKey(entry);
         const checked = selected.has(key);
+        const isActiveAudioRow =
+            entry.kind === 'file' && isPlayableAudioFile(entry) && player.track?.id === fileTrackId(entry.id);
         return (
             <tr
                 key={key}
@@ -1635,7 +1863,11 @@ function FileManager({
                 aria-selected={checked}
                 className={
                     'cursor-default outline-none transition-colors focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring ' +
-                    (checked ? 'bg-primary/[0.045] dark:bg-primary/[0.09] ' : 'hover:bg-muted/45 ') +
+                    (checked
+                        ? 'bg-primary/[0.06] dark:bg-primary/[0.11] '
+                        : isActiveAudioRow
+                          ? 'bg-violet-500/[0.06] hover:bg-violet-500/[0.1] '
+                          : 'hover:bg-muted/45 ') +
                     (isClipboardCutItem(clipboard, entry.kind, entry.id) ? 'opacity-60 ' : '') +
                     (entry.kind === 'directory' && dropTarget === entry.id ? 'ring-2 ring-inset ring-sky-500' : '')
                 }
@@ -1775,8 +2007,13 @@ function FileManager({
                                           : t('Files', 'فایل‌ها')}
                             </h1>
                             {!loading && entries.length > 0 && (
-                                <span className="hidden rounded-full border border-border/70 bg-muted/50 px-2 py-0.5 text-[11px] font-medium tabular-nums text-muted-foreground sm:inline-flex">
-                                    {entries.length}
+                                <span className="hidden rounded-full border border-border/70 bg-muted/50 px-2.5 py-0.5 text-[11px] font-medium tabular-nums text-muted-foreground sm:inline-flex">
+                                    {folderSummary.folderCount > 0 && folderSummary.fileCount > 0
+                                        ? t(
+                                              `${folderSummary.folderCount} folders · ${folderSummary.fileCount} files`,
+                                              `${folderSummary.folderCount} پوشه · ${folderSummary.fileCount} فایل`,
+                                          )
+                                        : entries.length}
                                 </span>
                             )}
                         </div>
@@ -1802,7 +2039,7 @@ function FileManager({
                         </div>
                     </div>
                     <div
-                        className="flex h-9 items-center gap-0.5 rounded-xl border border-border/75 bg-card/90 px-1 shadow-2xs sm:gap-1 sm:px-1.5"
+                        className="flex h-10 items-center gap-1 rounded-xl border border-border/75 bg-card/95 px-1.5 shadow-2xs backdrop-blur-sm sm:gap-1.5"
                         role="toolbar"
                         aria-label={t('File actions', 'عملیات فایل')}
                     >
@@ -1816,21 +2053,32 @@ function FileManager({
                         )}
                         {!trash && !collection && (
                             <>
-                                <IconButton
-                                    label={t('Upload', 'بارگذاری')}
-                                    icon={Upload}
+                                <Button
+                                    type="button"
+                                    size="sm"
                                     variant="default"
-                                    className="rounded-lg shadow-2xs"
+                                    aria-label={t('Upload', 'بارگذاری')}
+                                    title={t('Upload', 'بارگذاری')}
+                                    className="h-8 shrink-0 gap-1.5 rounded-lg px-2.5 shadow-2xs max-md:size-8 max-md:px-0"
                                     disabled={unavailable || !!action}
                                     onClick={() => window.dispatchEvent(new Event('roxifile:open-upload'))}
-                                />
-                                <IconButton
-                                    label={label('create')}
-                                    icon={FolderPlus}
-                                    className="rounded-lg text-amber-600 hover:bg-amber-500/10 hover:text-amber-700 dark:text-amber-300"
+                                >
+                                    <Upload className="size-3.5 shrink-0" aria-hidden="true" />
+                                    <span className="max-md:sr-only">{t('Upload', 'بارگذاری')}</span>
+                                </Button>
+                                <Button
+                                    type="button"
+                                    size="sm"
+                                    variant="outline"
+                                    aria-label={label('create')}
+                                    title={label('create')}
+                                    className="h-8 shrink-0 gap-1.5 rounded-lg border-amber-500/30 bg-amber-500/[0.06] px-2.5 text-amber-700 hover:bg-amber-500/12 hover:text-amber-800 max-md:size-8 max-md:px-0 dark:text-amber-300"
                                     disabled={unavailable || !!action}
                                     onClick={() => begin({ kind: 'create' })}
-                                />
+                                >
+                                    <FolderPlus className="size-3.5 shrink-0" aria-hidden="true" />
+                                    <span className="max-md:sr-only">{label('create')}</span>
+                                </Button>
                                 <span aria-hidden="true" className="mx-0.5 h-4 w-px shrink-0 bg-border/80" />
                             </>
                         )}
@@ -1872,6 +2120,42 @@ function FileManager({
                             />
                         )}
                         <div className="ms-auto flex items-center gap-1">
+                            {entries.length > 0 && (
+                                <div className="relative hidden w-36 lg:block xl:w-48">
+                                    <Search
+                                        aria-hidden="true"
+                                        className="pointer-events-none absolute start-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground"
+                                    />
+                                    <Input
+                                        type="search"
+                                        value={filterQuery}
+                                        onChange={(e) => setFilterQuery(e.target.value)}
+                                        aria-label={t('Filter this folder', 'فیلتر این پوشه')}
+                                        placeholder={t('Filter items…', 'فیلتر نام یا برچسب…')}
+                                        className="h-8 bg-muted/35 ps-8 text-xs"
+                                    />
+                                </div>
+                            )}
+                            {entries.length > 1 && (
+                                <div className="hidden w-28 shrink-0 xl:block">
+                                    <AppSelect
+                                        aria-label={t('Sort items', 'مرتب‌سازی')}
+                                        className="h-8 bg-muted/35 text-xs"
+                                        value={sortBy}
+                                        onValueChange={(next) => {
+                                            setSortBy(next as FileSortKey);
+                                            setSortDir(next === 'size' ? 'desc' : 'asc');
+                                        }}
+                                        options={[
+                                            { value: 'default', label: t('Default', 'پیش‌فرض') },
+                                            { value: 'name', label: t('Name', 'نام') },
+                                            { value: 'size', label: t('Size', 'حجم') },
+                                            { value: 'type', label: t('Type', 'نوع') },
+                                            { value: 'favorites', label: t('Favorites', 'علاقه‌مندی') },
+                                        ]}
+                                    />
+                                </div>
+                            )}
                             <SegmentedControl
                                 aria-label={t('View mode', 'حالت نمایش')}
                                 value={viewMode}
@@ -1948,6 +2232,31 @@ function FileManager({
                                         <DropdownMenuSeparator />
                                     </>
                                 )}
+                                {entries.length > 1 && (
+                                    <>
+                                        <DropdownMenuSeparator className="xl:hidden" />
+                                        {(
+                                            [
+                                                ['default', t('Sort: Default', 'مرتب‌سازی: پیش‌فرض')],
+                                                ['name', t('Sort: Name', 'مرتب‌سازی: نام')],
+                                                ['size', t('Sort: Size', 'مرتب‌سازی: حجم')],
+                                                ['type', t('Sort: Type', 'مرتب‌سازی: نوع')],
+                                                ['favorites', t('Sort: Favorites', 'مرتب‌سازی: علاقه‌مندی')],
+                                            ] as const
+                                        ).map(([key, caption]) => (
+                                            <DropdownMenuItem
+                                                key={key}
+                                                className="xl:hidden"
+                                                onSelect={() => {
+                                                    setSortBy(key);
+                                                    setSortDir(key === 'size' ? 'desc' : 'asc');
+                                                }}
+                                            >
+                                                {caption}
+                                            </DropdownMenuItem>
+                                        ))}
+                                    </>
+                                )}
                                 <DropdownMenuItem
                                     onSelect={() => {
                                         if (!locked.current)
@@ -1979,21 +2288,109 @@ function FileManager({
                             </DropdownMenuContent>
                         </DropdownMenu>
                     </div>
+                    {!loading &&
+                        entries.length > 0 &&
+                        (availableKinds.length > 1 || (!trash && folderSummary.audioCount > 0) || hasActiveFilter) && (
+                            <div
+                                className="flex flex-wrap items-center gap-1.5"
+                                aria-label={t('Category filters', 'فیلتر دسته‌بندی')}
+                            >
+                                {availableKinds.length > 1 && (
+                                    <>
+                                        <button
+                                            type="button"
+                                            onClick={() => setKindFilter('all')}
+                                            className={
+                                                'inline-flex h-6 items-center gap-1 rounded-full border px-2.5 text-[11px] font-medium transition-colors ' +
+                                                (kindFilter === 'all'
+                                                    ? 'border-primary/40 bg-primary/10 text-primary'
+                                                    : 'border-border/75 bg-card text-muted-foreground hover:text-foreground')
+                                            }
+                                        >
+                                            {t('All', 'همه')}
+                                            <span className="tabular-nums opacity-75">{entries.length}</span>
+                                        </button>
+                                        {availableKinds.map(({ kind, count }) => {
+                                            const active = kindFilter === kind;
+                                            const labelText =
+                                                kind === 'folders'
+                                                    ? t('Folders', 'پوشه‌ها')
+                                                    : kind === 'audio'
+                                                      ? t('Audio', 'صدا')
+                                                      : kind === 'images'
+                                                        ? t('Images', 'تصاویر')
+                                                        : kind === 'video'
+                                                          ? t('Video', 'ویدیو')
+                                                          : kind === 'documents'
+                                                            ? t('Docs', 'اسناد')
+                                                            : t('Protected', 'محافظت‌شده');
+                                            return (
+                                                <button
+                                                    key={kind}
+                                                    type="button"
+                                                    onClick={() => setKindFilter(active ? 'all' : kind)}
+                                                    className={
+                                                        'inline-flex h-6 items-center gap-1 rounded-full border px-2.5 text-[11px] font-medium transition-colors ' +
+                                                        (active
+                                                            ? 'border-primary/40 bg-primary/10 text-primary'
+                                                            : 'border-border/75 bg-card text-muted-foreground hover:text-foreground')
+                                                    }
+                                                >
+                                                    {labelText}
+                                                    <span className="tabular-nums opacity-75">{count}</span>
+                                                </button>
+                                            );
+                                        })}
+                                    </>
+                                )}
+                                {hasActiveFilter && (
+                                    <button
+                                        type="button"
+                                        onClick={clearFilters}
+                                        className="inline-flex h-6 items-center gap-1 rounded-full border border-dashed px-2 text-[11px] text-muted-foreground hover:text-foreground"
+                                    >
+                                        <X className="size-3" aria-hidden="true" />
+                                        {t('Reset', 'بازنشانی')}
+                                    </button>
+                                )}
+                                {!trash && folderSummary.audioCount > 0 && (
+                                    <button
+                                        type="button"
+                                        data-play-folder-audio
+                                        onClick={playAllFolderAudio}
+                                        className="ms-auto inline-flex h-6 items-center gap-1.5 rounded-full border border-violet-500/30 bg-violet-500/10 px-2.5 text-[11px] font-medium text-violet-700 transition-colors hover:bg-violet-500/18 dark:text-violet-300"
+                                    >
+                                        <Play className="size-3 fill-current" aria-hidden="true" />
+                                        {t(
+                                            `Play audio (${folderSummary.audioCount})`,
+                                            `پخش صداها (${folderSummary.audioCount})`,
+                                        )}
+                                    </button>
+                                )}
+                            </div>
+                        )}
                     {directory && (
                         <Breadcrumb aria-label={t('Breadcrumbs', 'مسیر پوشه')} className="basis-full">
-                            <BreadcrumbList>
+                            <BreadcrumbList className="gap-1">
                                 <BreadcrumbItem>
-                                    <Button variant="ghost" size="sm" disabled={unavailable} onClick={() => go(parent)}>
-                                        <ArrowUp aria-hidden="true" />
+                                    <Button
+                                        variant="ghost"
+                                        size="sm"
+                                        className="h-7 px-2 text-xs"
+                                        disabled={unavailable}
+                                        onClick={() => go(parent)}
+                                    >
+                                        <ArrowUp className="size-3.5" aria-hidden="true" />
                                         {t('Up', 'بالا')}
                                     </Button>
                                 </BreadcrumbItem>
                                 <BreadcrumbItem>{navLink(null, t('My files', 'فایل‌های من'), 'root')}</BreadcrumbItem>
                                 {crumbs.map((c) => (
                                     <BreadcrumbItem key={c.id}>
-                                        <span aria-hidden="true" className="text-muted-foreground">
-                                            /
-                                        </span>
+                                        <ChevronRight
+                                            aria-hidden="true"
+                                            className="size-3.5 text-muted-foreground/70 rtl:rotate-180"
+                                        />
                                         {navLink(c.id, c.name, c.id, c.id === directory)}
                                     </BreadcrumbItem>
                                 ))}
@@ -2125,137 +2522,45 @@ function FileManager({
                         }
                     >
                         {viewMode === 'grid' && entries.length > 0 && !showLoading ? (
-                            <div
-                                data-updating={loading && !showLoading}
-                                className="grid grid-cols-2 gap-3 p-3.5 transition-opacity duration-200 data-[updating=true]:opacity-60 sm:grid-cols-3 md:grid-cols-4 xl:grid-cols-5"
-                            >
-                                {entries.map((entry) => {
-                                    const key = itemKey(entry);
-                                    const checked = selected.has(key);
-                                    const isImage = entry.kind === 'file' && entry.mime_type.startsWith('image/');
-                                    return (
-                                        <div
-                                            key={key}
-                                            data-entry={key}
-                                            tabIndex={0}
-                                            onClick={(e) => {
-                                                if (!interactive(e.target)) {
-                                                    choose(entry, e.ctrlKey || e.metaKey, e.shiftKey);
-                                                }
-                                            }}
-                                            onDoubleClick={(e) => {
-                                                if (!interactive(e.target) && !trash) {
-                                                    if (entry.kind === 'directory') go(entry.id, false);
-                                                    else begin({ kind: 'preview', item: entry });
-                                                }
-                                            }}
-                                            onContextMenu={(e) => openMenu(e, entry)}
-                                            className={
-                                                'interactive-card group relative flex flex-col justify-between gap-2 rounded-xl border p-3 outline-none focus-visible:ring-2 focus-visible:ring-ring ' +
-                                                (checked
-                                                    ? 'border-primary bg-primary/[0.06] ring-2 ring-primary/25 dark:bg-primary/[0.12]'
-                                                    : 'border-border/75 bg-card/85 hover:border-primary/40')
-                                            }
-                                        >
-                                            <div className="flex items-center justify-between gap-1">
-                                                <Checkbox
-                                                    checked={checked}
-                                                    disabled={
-                                                        unavailable || (!checked && selection.length >= MAX_SELECTION)
-                                                    }
-                                                    aria-label={t('Select ', 'انتخاب ') + entry.name}
-                                                    onCheckedChange={() => choose(entry, true)}
-                                                />
-                                                <div className="flex items-center gap-0.5">
-                                                    {!trash && entry.kind === 'file' && (
-                                                        <IconButton
-                                                            icon={Star}
-                                                            className={
-                                                                'size-7 ' +
-                                                                (entry.favorite
-                                                                    ? 'text-amber-500 [&_svg]:fill-current'
-                                                                    : 'text-muted-foreground opacity-70 group-hover:opacity-100')
-                                                            }
-                                                            aria-pressed={!!entry.favorite}
-                                                            label={t('Toggle favorite', 'علاقه‌مندی')}
-                                                            onClick={() => void toggleFavorite(entry)}
-                                                        />
-                                                    )}
-                                                    <IconButton
-                                                        icon={Info}
-                                                        className="size-7 text-muted-foreground opacity-70 group-hover:opacity-100"
-                                                        label={t('Inspect', 'جزئیات')}
-                                                        onClick={() => setInspectorItem(entry)}
-                                                    />
-                                                </div>
-                                            </div>
-                                            <div className="flex h-20 items-center justify-center overflow-hidden rounded-lg bg-muted/45">
-                                                {isImage ? (
-                                                    <img
-                                                        src={`/files/${entry.id}/preview`}
-                                                        alt={entry.name}
-                                                        loading="lazy"
-                                                        className="h-full w-full object-cover"
-                                                    />
-                                                ) : (
-                                                    <CatalogIcon
-                                                        kind={entry.kind}
-                                                        mime={entry.kind === 'file' ? entry.mime_type : null}
-                                                    />
-                                                )}
-                                            </div>
-                                            <div className="min-w-0 space-y-0.5">
-                                                {entry.kind === 'directory' && !trash ? (
-                                                    <Link
-                                                        href={url('/files', entry.id)}
-                                                        className="block truncate text-xs font-medium hover:underline"
-                                                    >
-                                                        {entry.name}
-                                                    </Link>
-                                                ) : (
-                                                    <p className="truncate text-xs font-medium">{entry.name}</p>
-                                                )}
-                                                <div className="flex items-center justify-between gap-1">
-                                                    <p className="truncate text-[11px] text-muted-foreground" dir="ltr">
-                                                        {entry.kind === 'file'
-                                                            ? sizeLabel(entry.size_bytes)
-                                                            : t('Folder', 'پوشه')}
-                                                    </p>
-                                                    {entry.kind === 'file' && isEncryptedCatalogEntry(entry) ? (
-                                                        <Badge
-                                                            variant="outline"
-                                                            data-encrypted-badge="true"
-                                                            data-protection-badge="protected"
-                                                            className="shrink-0 border-emerald-500/30 bg-emerald-500/10 px-1 py-0 text-[9px] text-emerald-700 dark:text-emerald-300"
-                                                        >
-                                                            {protectionBadgeCopy('protected', locale).label}
-                                                        </Badge>
-                                                    ) : (
-                                                        <Badge
-                                                            variant="outline"
-                                                            data-protection-badge={
-                                                                entry.kind === 'directory'
-                                                                    ? 'standard-folder'
-                                                                    : 'standard'
-                                                            }
-                                                            className="shrink-0 px-1 py-0 text-[9px] font-normal text-muted-foreground"
-                                                        >
-                                                            {
-                                                                protectionBadgeCopy(
-                                                                    entry.kind === 'directory'
-                                                                        ? 'standard-folder'
-                                                                        : 'standard',
-                                                                    locale,
-                                                                ).label
-                                                            }
-                                                        </Badge>
-                                                    )}
-                                                </div>
-                                            </div>
-                                        </div>
-                                    );
-                                })}
-                            </div>
+                            visibleEntries.length === 0 ? (
+                                <div className="space-y-3 p-10 text-center text-sm text-muted-foreground">
+                                    <p>{t('No items match your current filter.', 'موردی با این فیلتر پیدا نشد.')}</p>
+                                    <Button type="button" size="sm" variant="outline" onClick={clearFilters}>
+                                        {t('Clear filter', 'پاک کردن فیلتر')}
+                                    </Button>
+                                </div>
+                            ) : (
+                                <FileGridView
+                                    entries={visibleEntries}
+                                    locale={locale}
+                                    loading={loading}
+                                    showLoading={showLoading}
+                                    trash={trash}
+                                    collection={collection}
+                                    unavailable={unavailable}
+                                    selected={selected}
+                                    selectionCount={selection.length}
+                                    pinnedFileIds={pinnedFileIds}
+                                    clipboard={clipboard}
+                                    dropTarget={dropTarget}
+                                    activeTrackId={player.track?.id ?? null}
+                                    isPlaying={player.playing}
+                                    sizeLabel={sizeLabel}
+                                    onChoose={choose}
+                                    onOpenFolder={(id) => go(id, false)}
+                                    onPreview={(file) => begin({ kind: 'preview', item: file })}
+                                    onPlayAudio={playAudioFile}
+                                    onToggleFavorite={(file) => void toggleFavorite(file)}
+                                    onInspect={(entry) => setInspectorItem(entry)}
+                                    onOpenMenu={openMenu}
+                                    onStartDrag={startDrag}
+                                    onEndDrag={() => {
+                                        drag.current = [];
+                                        setDropTarget(null);
+                                    }}
+                                    dropProps={dropProps}
+                                />
+                            )
                         ) : (
                             <table
                                 ref={listRef}
@@ -2333,6 +2638,31 @@ function FileManager({
                                     {bottomSpacerPx > 0 && (
                                         <tr aria-hidden="true">
                                             <td colSpan={5} style={{ height: bottomSpacerPx, padding: 0 }} />
+                                        </tr>
+                                    )}
+                                    {!loading && !showLoading && entries.length > 0 && !visibleEntries.length && (
+                                        <tr>
+                                            <td
+                                                colSpan={5}
+                                                className="px-4 py-10 text-center text-sm text-muted-foreground"
+                                            >
+                                                <div className="flex flex-col items-center gap-2.5">
+                                                    <p>
+                                                        {t(
+                                                            'No items match your current filter.',
+                                                            'موردی با این فیلتر پیدا نشد.',
+                                                        )}
+                                                    </p>
+                                                    <Button
+                                                        type="button"
+                                                        size="sm"
+                                                        variant="outline"
+                                                        onClick={clearFilters}
+                                                    >
+                                                        {t('Clear filter', 'پاک کردن فیلتر')}
+                                                    </Button>
+                                                </div>
+                                            </td>
                                         </tr>
                                     )}
                                     {!loading && !showLoading && !entries.length && (
@@ -2487,6 +2817,26 @@ function FileManager({
                                 )}
                             </div>
                         )}
+                        {entries.length > 0 && (
+                            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/60 bg-muted/20 px-3 py-1.5 text-[11px] text-muted-foreground">
+                                <span className="tabular-nums">
+                                    {hasActiveFilter
+                                        ? t(
+                                              `Showing ${visibleEntries.length} of ${entries.length} loaded items`,
+                                              `نمایش ${visibleEntries.length} از ${entries.length} مورد بارگذاری‌شده`,
+                                          )
+                                        : t(
+                                              `${folderSummary.folderCount} folder(s) · ${folderSummary.fileCount} file(s)`,
+                                              `${folderSummary.folderCount} پوشه · ${folderSummary.fileCount} فایل`,
+                                          )}
+                                </span>
+                                {visibleSummary.fileCount > 0 && (
+                                    <span dir="ltr" className="font-mono tabular-nums">
+                                        {formatBigIntBytes(visibleSummary.totalBytes)}
+                                    </span>
+                                )}
+                            </div>
+                        )}
                         {(entries.length > 0 || filePage > 1) && (
                             <PaginationBar
                                 total={files.total ?? files.data.length}
@@ -2501,149 +2851,26 @@ function FileManager({
                     </div>
                 }
                 {trash && <DeletionRequests locale={locale} revision={revision} />}
-                <Sheet
-                    side={locale === 'fa' ? 'left' : 'right'}
-                    open={!!inspectorItem}
-                    onOpenChange={(next) => {
-                        if (!next) setInspectorItem(null);
-                    }}
-                >
-                    <SheetContent className="p-0">
-                        {inspectorItem && (
-                            <div className="flex h-full flex-col overflow-auto p-4">
-                                <SheetHeader className="border-b border-border/60 p-0 pb-3 pe-8">
-                                    <SheetTitle className="flex items-center gap-2 text-sm">
-                                        <CatalogIcon
-                                            kind={inspectorItem.kind}
-                                            mime={inspectorItem.kind === 'file' ? inspectorItem.mime_type : null}
-                                        />
-                                        <span className="truncate" dir="auto">
-                                            {inspectorItem.name}
-                                        </span>
-                                    </SheetTitle>
-                                    <SheetDescription className="text-xs">
-                                        {inspectorItem.kind === 'file'
-                                            ? `${inspectorItem.mime_type} · ${sizeLabel(inspectorItem.size_bytes)}`
-                                            : t('Directory', 'پوشه')}
-                                    </SheetDescription>
-                                </SheetHeader>
-                                <div className="mt-4 space-y-4">
-                                    <div className="flex min-h-36 items-center justify-center overflow-hidden rounded-xl border border-border/75 bg-muted/35 p-2">
-                                        {inspectorItem.kind === 'file' &&
-                                        inspectorItem.mime_type.startsWith('image/') ? (
-                                            <img
-                                                src={`/files/${inspectorItem.id}/preview`}
-                                                alt={inspectorItem.name}
-                                                className="max-h-56 w-full rounded-lg object-contain"
-                                            />
-                                        ) : inspectorItem.kind === 'file' &&
-                                          inspectorItem.mime_type.startsWith('audio/') ? (
-                                            <audio
-                                                controls
-                                                src={`/files/${inspectorItem.id}/preview`}
-                                                className="w-full"
-                                            />
-                                        ) : inspectorItem.kind === 'file' &&
-                                          inspectorItem.mime_type.startsWith('video/') ? (
-                                            <video
-                                                controls
-                                                src={`/files/${inspectorItem.id}/preview`}
-                                                className="max-h-56 w-full rounded-lg"
-                                            />
-                                        ) : (
-                                            <CatalogIcon
-                                                kind={inspectorItem.kind}
-                                                mime={inspectorItem.kind === 'file' ? inspectorItem.mime_type : null}
-                                            />
-                                        )}
-                                    </div>
-                                    <dl className="space-y-2 rounded-xl border border-border/75 bg-muted/20 p-3 text-xs">
-                                        <div className="flex justify-between gap-2">
-                                            <dt className="text-muted-foreground">{t('Kind', 'نوع')}</dt>
-                                            <dd className="font-medium">
-                                                {inspectorItem.kind === 'file'
-                                                    ? inspectorItem.mime_type
-                                                    : t('Folder', 'پوشه')}
-                                            </dd>
-                                        </div>
-                                        {inspectorItem.kind === 'file' && (
-                                            <div className="flex justify-between gap-2">
-                                                <dt className="text-muted-foreground">{t('Size', 'حجم')}</dt>
-                                                <dd dir="ltr" className="font-mono font-medium">
-                                                    {sizeLabel(inspectorItem.size_bytes)}
-                                                </dd>
-                                            </div>
-                                        )}
-                                    </dl>
-                                    <div className="grid grid-cols-2 gap-2">
-                                        {inspectorItem.kind === 'file' && !trash && (
-                                            <Button
-                                                type="button"
-                                                size="sm"
-                                                variant="outline"
-                                                onClick={() => {
-                                                    const current = inspectorItem;
-                                                    setInspectorItem(null);
-                                                    begin({ kind: 'preview', item: current });
-                                                }}
-                                            >
-                                                <Eye className="size-3.5" aria-hidden="true" />
-                                                {t('Full preview', 'پیش‌نمایش کامل')}
-                                            </Button>
-                                        )}
-                                        {inspectorItem.kind === 'file' && !trash && (
-                                            <Button
-                                                type="button"
-                                                size="sm"
-                                                variant="outline"
-                                                onClick={() => {
-                                                    const current = inspectorItem;
-                                                    setInspectorItem(null);
-                                                    begin({ kind: 'properties', item: current });
-                                                }}
-                                            >
-                                                <Info className="size-3.5" aria-hidden="true" />
-                                                {t('Properties', 'مشخصات')}
-                                            </Button>
-                                        )}
-                                        {!trash && (
-                                            <Button
-                                                type="button"
-                                                size="sm"
-                                                variant="outline"
-                                                onClick={() => {
-                                                    const current = inspectorItem;
-                                                    setInspectorItem(null);
-                                                    begin({ kind: 'rename', item: current });
-                                                }}
-                                            >
-                                                <Pencil className="size-3.5" aria-hidden="true" />
-                                                {t('Rename', 'تغییر نام')}
-                                            </Button>
-                                        )}
-                                        <Button
-                                            type="button"
-                                            size="sm"
-                                            variant={trash ? 'outline' : 'destructive'}
-                                            onClick={() => {
-                                                const current = inspectorItem;
-                                                setInspectorItem(null);
-                                                bulk(trash ? 'restore' : 'trash', [current]);
-                                            }}
-                                        >
-                                            {trash ? (
-                                                <RotateCcw className="size-3.5" aria-hidden="true" />
-                                            ) : (
-                                                <Trash2 className="size-3.5" aria-hidden="true" />
-                                            )}
-                                            {label(trash ? 'restore' : 'trash')}
-                                        </Button>
-                                    </div>
-                                </div>
-                            </div>
-                        )}
-                    </SheetContent>
-                </Sheet>
+                <FileInspectorSheet
+                    item={inspectorItem}
+                    locale={locale}
+                    trash={trash}
+                    offlineReady={offlineReady}
+                    isPinned={Boolean(inspectorItem?.kind === 'file' && pinnedFileIds.has(inspectorItem.id))}
+                    activeTrackId={player.track?.id ?? null}
+                    isPlaying={player.playing}
+                    sizeLabel={sizeLabel}
+                    onClose={() => setInspectorItem(null)}
+                    onPlayAudio={playAudioFile}
+                    onPlayNextAudio={playNextAudioFile}
+                    onOpenNowPlaying={() => player.openNowPlaying('audio')}
+                    onPreview={(file) => begin({ kind: 'preview', item: file })}
+                    onProperties={(file) => begin({ kind: 'properties', item: { ...file, kind: 'file' } })}
+                    onVersions={(file) => begin({ kind: 'versions', item: file })}
+                    onOffline={(file) => begin({ kind: 'offline', item: file })}
+                    onRename={(entry) => begin({ kind: 'rename', item: entry })}
+                    onTrashOrRestore={(entry) => bulk(trash ? 'restore' : 'trash', [entry])}
+                />
                 <details className="text-xs text-muted-foreground">
                     <summary className="cursor-pointer py-2">
                         {t('Keyboard shortcuts & download help', 'میان‌برها و راهنمای دانلود')}
@@ -2755,6 +2982,9 @@ function FileManager({
                                 locked.current = v;
                                 setBusy(v);
                             }}
+                            onPlayInPlayer={
+                                isPlayableAudioFile(action.item) ? () => playAudioFile(action.item) : undefined
+                            }
                             onClose={() => setAction(null)}
                         />
                     ) : action.kind === 'bulk-metadata' ? (

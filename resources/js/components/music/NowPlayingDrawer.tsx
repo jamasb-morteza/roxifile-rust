@@ -88,9 +88,13 @@ export function NowPlayingDrawer({
     const activeLyricRef = useRef<HTMLButtonElement | null>(null);
     const dialogRef = useRef<HTMLDialogElement | null>(null);
 
+    const { track } = p;
+    const isRealTrack = Boolean(track && /^[1-9]\d*$/.test(track.id));
+
     useEffect(() => {
-        setTab(initialTab);
-    }, [initialTab, open]);
+        if (open && !isRealTrack && initialTab === 'lyrics') setTab('audio');
+        else setTab(initialTab);
+    }, [initialTab, open, isRealTrack]);
 
     useEffect(() => {
         const el = dialogRef.current;
@@ -98,9 +102,6 @@ export function NowPlayingDrawer({
         if (open && !el.open) el.showModal();
         else if (!open && el.open) el.close();
     }, [open]);
-
-    const { track } = p;
-    const isRealTrack = Boolean(track && /^[1-9]\d*$/.test(track.id));
 
     useEffect(() => {
         if (!open || !track || !isRealTrack) {
@@ -584,12 +585,17 @@ export function NowPlayingDrawer({
                                                     aria-hidden="true"
                                                 />
                                                 <p className="max-w-xs text-sm text-muted-foreground">
-                                                    {t(
-                                                        'No lyrics saved yet. Add plain or time-synced LRC lyrics so you can tap any line to jump.',
-                                                        'هنوز متن شعری ثبت نشده است. می‌توانید متن ساده یا زمان‌بندی‌شده (LRC) اضافه کنید.',
-                                                    )}
+                                                    {isRealTrack
+                                                        ? t(
+                                                              'No lyrics saved yet. Add plain or time-synced LRC lyrics so you can tap any line to jump.',
+                                                              'هنوز متن شعری ثبت نشده است. می‌توانید متن ساده یا زمان‌بندی‌شده (LRC) اضافه کنید.',
+                                                          )
+                                                        : t(
+                                                              'Playing directly from Files. Add this audio file to your Music library to save lyrics, ratings, stories, and comments.',
+                                                              'این فایل مستقیماً از بخش فایل‌ها پخش می‌شود. برای ثبت متن شعر، امتیاز، معرفی‌نامه و نظرات آن را به کتابخانه موسیقی اضافه کنید.',
+                                                          )}
                                                 </p>
-                                                {isRealTrack && (
+                                                {isRealTrack ? (
                                                     <Button
                                                         size="sm"
                                                         variant="outline"
@@ -597,6 +603,18 @@ export function NowPlayingDrawer({
                                                     >
                                                         <Pencil className="size-3.5" aria-hidden="true" />
                                                         {t('Add lyrics', 'افزودن متن شعر')}
+                                                    </Button>
+                                                ) : (
+                                                    <Button
+                                                        size="sm"
+                                                        variant="outline"
+                                                        onClick={() => {
+                                                            onClose();
+                                                            router.visit('/music?action=add-audio');
+                                                        }}
+                                                    >
+                                                        <Music2 className="size-3.5" aria-hidden="true" />
+                                                        {t('Add to Music library', 'افزودن به کتابخانه موسیقی')}
                                                     </Button>
                                                 )}
                                             </div>
@@ -698,15 +716,32 @@ export function NowPlayingDrawer({
                                                     aria-hidden="true"
                                                 />
                                                 <p className="max-w-sm text-sm text-muted-foreground">
-                                                    {t(
-                                                        'Capture the story behind this song, artist bio, credits, and trivia—optionally published to «Music Guide».',
-                                                        'داستان ساخت آهنگ، معرفی هنرمند، عوامل و نکات جالب آن را ثبت کنید و در صورت تمایل در «معرفی موسیقی» منتشر نمایید.',
-                                                    )}
+                                                    {isRealTrack
+                                                        ? t(
+                                                              'Capture the story behind this song, artist bio, credits, and trivia—optionally published to «Music Guide».',
+                                                              'داستان ساخت آهنگ، معرفی هنرمند، عوامل و نکات جالب آن را ثبت کنید و در صورت تمایل در «معرفی موسیقی» منتشر نمایید.',
+                                                          )
+                                                        : t(
+                                                              'Playing directly from Files. Add this track to your Music library to write liner notes, artist bios, and fun facts.',
+                                                              'این قطعه مستقیماً از فایل‌ها پخش می‌شود. برای ثبت داستان آهنگ، معرفی هنرمند و نکات جالب آن را به کتابخانه موسیقی اضافه کنید.',
+                                                          )}
                                                 </p>
-                                                {isRealTrack && (
+                                                {isRealTrack ? (
                                                     <Button size="sm" onClick={() => setEditorOpen(true)}>
                                                         <Pencil className="size-3.5" aria-hidden="true" />
                                                         {t('Write music story', 'نگارش معرفی‌نامه')}
+                                                    </Button>
+                                                ) : (
+                                                    <Button
+                                                        size="sm"
+                                                        variant="outline"
+                                                        onClick={() => {
+                                                            onClose();
+                                                            router.visit('/music?action=add-audio');
+                                                        }}
+                                                    >
+                                                        <Music2 className="size-3.5" aria-hidden="true" />
+                                                        {t('Add to Music library', 'افزودن به کتابخانه موسیقی')}
                                                     </Button>
                                                 )}
                                             </div>
@@ -754,9 +789,29 @@ export function NowPlayingDrawer({
                                             </div>
                                         )}
                                         {(detail?.comments ?? []).length === 0 ? (
-                                            <p className="py-8 text-center text-xs text-muted-foreground">
-                                                {t('No comments yet.', 'هنوز نظری ثبت نشده است.')}
-                                            </p>
+                                            <div className="flex flex-col items-center gap-3 py-8 text-center">
+                                                <p className="max-w-sm text-xs text-muted-foreground">
+                                                    {isRealTrack
+                                                        ? t('No comments yet.', 'هنوز نظری ثبت نشده است.')
+                                                        : t(
+                                                              'Playing directly from Files. Add this audio file to your Music library to post timestamped notes and comments.',
+                                                              'این فایل مستقیماً از فایل‌ها پخش می‌شود. برای ثبت یادداشت و دیدگاه زمان‌بندی‌شده، آن را به کتابخانه موسیقی اضافه کنید.',
+                                                          )}
+                                                </p>
+                                                {!isRealTrack && (
+                                                    <Button
+                                                        size="sm"
+                                                        variant="outline"
+                                                        onClick={() => {
+                                                            onClose();
+                                                            router.visit('/music?action=add-audio');
+                                                        }}
+                                                    >
+                                                        <Music2 className="size-3.5" aria-hidden="true" />
+                                                        {t('Add to Music library', 'افزودن به کتابخانه موسیقی')}
+                                                    </Button>
+                                                )}
+                                            </div>
                                         ) : (
                                             <ul className="space-y-2">
                                                 {detail!.comments.map((comment) => (
