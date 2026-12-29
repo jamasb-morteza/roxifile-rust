@@ -647,3 +647,90 @@ export class OfflineMusicStore {
         };
     }
 }
+
+export type LrcLine = {
+    timeSeconds: number;
+    text: string;
+};
+
+const LRC_TIMESTAMP_RE = /\[(\d{1,2}):(\d{2})(?:\.(\d{1,3}))?\]/g;
+
+export function parseLrcLyrics(raw: string): LrcLine[] {
+    if (!raw || !raw.trim()) return [];
+    const out: LrcLine[] = [];
+    for (const line of raw.split(/\r?\n/)) {
+        const matches = [...line.matchAll(LRC_TIMESTAMP_RE)];
+        if (matches.length === 0) continue;
+        const text = line.replace(LRC_TIMESTAMP_RE, '').trim();
+        if (!text) continue;
+        for (const match of matches) {
+            const mins = Number(match[1]);
+            const secs = Number(match[2]);
+            const fracRaw = match[3] ?? '0';
+            const frac = Number(fracRaw) / Math.pow(10, fracRaw.length);
+            if (!Number.isFinite(mins) || !Number.isFinite(secs) || secs >= 60) continue;
+            out.push({ timeSeconds: mins * 60 + secs + frac, text });
+        }
+    }
+    return out.sort((a, b) => a.timeSeconds - b.timeSeconds);
+}
+
+export function activeLrcLineIndex(lines: readonly LrcLine[], positionSeconds: number): number {
+    if (!lines.length || !Number.isFinite(positionSeconds)) return -1;
+    let active = -1;
+    for (let i = 0; i < lines.length; i++) {
+        if (lines[i].timeSeconds <= positionSeconds + 0.15) active = i;
+        else break;
+    }
+    return active;
+}
+
+export const PLAYBACK_SPEEDS = [0.75, 1, 1.25, 1.5, 2] as const;
+export const SLEEP_TIMER_OPTIONS = [0, 15, 30, 45, 60] as const;
+
+export const equalizerPresetIds = ['flat', 'bass_boost', 'vocal', 'warm', 'acoustic', 'electronic'] as const;
+export type EqualizerPresetId = (typeof equalizerPresetIds)[number];
+
+export const EQUALIZER_BAND_FREQUENCIES = [60, 230, 910, 3600, 14000] as const;
+
+export const EQUALIZER_PRESETS: Record<
+    EqualizerPresetId,
+    { labelEn: string; labelFa: string; gains: readonly [number, number, number, number, number] }
+> = {
+    flat: { labelEn: 'Flat', labelFa: 'متعادل', gains: [0, 0, 0, 0, 0] },
+    bass_boost: { labelEn: 'Bass Boost', labelFa: 'باس قوی', gains: [6, 3.5, 0, 1, 2] },
+    vocal: { labelEn: 'Vocal', labelFa: 'تمرکز صدا', gains: [-2, 1, 4.5, 3.5, -1] },
+    warm: { labelEn: 'Warm', labelFa: 'گرم و نرم', gains: [3, 2, 0.5, -1.5, -2] },
+    acoustic: { labelEn: 'Acoustic', labelFa: 'آکوستیک', gains: [2.5, 1.5, 1, 2.5, 3] },
+    electronic: { labelEn: 'Electronic', labelFa: 'الکترونیک', gains: [5, 2, -1, 2.5, 4.5] },
+};
+
+function eqStorageKey(ownerKey: string): string {
+    return `roxifile.music.eq.${ownerKey}`;
+}
+
+export function loadEqualizerPreset(storage: KeyValueStorage, ownerKey: string): EqualizerPresetId {
+    const raw = storage.getItem(eqStorageKey(ownerKey));
+    return raw && (equalizerPresetIds as readonly string[]).includes(raw) ? (raw as EqualizerPresetId) : 'flat';
+}
+
+export function saveEqualizerPreset(storage: KeyValueStorage, ownerKey: string, preset: EqualizerPresetId): void {
+    storage.setItem(eqStorageKey(ownerKey), preset);
+}
+
+const AMBIENT_PALETTES = [
+    { from: '#247384', via: '#a3cad7', accent: '#123e55' },
+    { from: '#da7650', via: '#fec8a4', accent: '#86393f' },
+    { from: '#7164b7', via: '#b8b6ec', accent: '#393669' },
+    { from: '#3d937e', via: '#a2d6be', accent: '#194e51' },
+    { from: '#ba5479', via: '#edafc5', accent: '#693359' },
+    { from: '#c78639', via: '#f5d590', accent: '#764932' },
+    { from: '#5277c2', via: '#adc9f8', accent: '#2c4277' },
+] as const;
+
+// Matches Artwork.tsx record sleeve hues so ambient stage backdrops harmonize with covers.
+export function ambientArtworkPalette(seed: string): { from: string; via: string; accent: string } {
+    let variant = 0;
+    for (const letter of seed || 'roxifile') variant = (variant * 31 + letter.charCodeAt(0)) >>> 0;
+    return AMBIENT_PALETTES[variant % AMBIENT_PALETTES.length];
+}

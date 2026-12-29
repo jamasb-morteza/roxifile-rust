@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useRef, type ReactNode } from 'react';
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { mutate, type Locale } from '../../lib/catalog-ui';
 import {
     buildPlaybackFaviconDataUrl,
@@ -6,15 +6,25 @@ import {
     resolvePlayerKeyboardAction,
 } from '../../lib/media-player-engine';
 import MusicPlayerBar from './MusicPlayerBar';
+import { NowPlayingDrawer, type NowPlayingTab } from './NowPlayingDrawer';
 import { useMusicPlayer, type MusicPlayer, type PlayEventReport } from './useMusicPlayer';
 
 export const FOCUS_CURRENT_TRACK_EVENT = 'roxifile:music-focus-current';
 
 type PlaybackControls = Pick<
     MusicPlayer,
-    'select' | 'togglePlay' | 'track' | 'playing' | 'playingOffline' | 'loading'
+    | 'select'
+    | 'togglePlay'
+    | 'track'
+    | 'playing'
+    | 'playingOffline'
+    | 'loading'
+    | 'playNextInQueue'
+    | 'updateTrackMeta'
+    | 'seek'
 > & {
     requestFocusCurrent: () => void;
+    openNowPlaying: (tab?: NowPlayingTab) => void;
 };
 const Playback = createContext<PlaybackControls | null>(null);
 
@@ -47,15 +57,60 @@ export function MusicPlayback({
     }, []);
 
     const playback = useMusicPlayer({ ownerKey, onPlayReport: reportPlay });
-    const { select, togglePlay, track, playing, playingOffline, loading, position, seek, step, toggleMute } = playback;
+    const {
+        select,
+        togglePlay,
+        track,
+        playing,
+        playingOffline,
+        loading,
+        position,
+        seek,
+        step,
+        toggleMute,
+        playNextInQueue,
+        updateTrackMeta,
+    } = playback;
+
+    const [nowPlayingOpen, setNowPlayingOpen] = useState(false);
+    const [nowPlayingTab, setNowPlayingTab] = useState<NowPlayingTab>('lyrics');
+
+    const openNowPlaying = useCallback((nextTab: NowPlayingTab = 'lyrics') => {
+        setNowPlayingTab(nextTab);
+        setNowPlayingOpen(true);
+    }, []);
 
     const requestFocusCurrent = useCallback(() => {
         window.dispatchEvent(new CustomEvent(FOCUS_CURRENT_TRACK_EVENT));
     }, []);
 
     const controls = useMemo(
-        () => ({ select, togglePlay, track, playing, playingOffline, loading, requestFocusCurrent }),
-        [select, togglePlay, track, playing, playingOffline, loading, requestFocusCurrent],
+        () => ({
+            select,
+            togglePlay,
+            track,
+            playing,
+            playingOffline,
+            loading,
+            playNextInQueue,
+            updateTrackMeta,
+            seek,
+            requestFocusCurrent,
+            openNowPlaying,
+        }),
+        [
+            select,
+            togglePlay,
+            track,
+            playing,
+            playingOffline,
+            loading,
+            playNextInQueue,
+            updateTrackMeta,
+            seek,
+            requestFocusCurrent,
+            openNowPlaying,
+        ],
     );
 
     const baseTitleRef = useRef<string>(typeof document !== 'undefined' ? document.title : 'RoxiFile');
@@ -236,9 +291,25 @@ export function MusicPlayback({
             {children}
             <div data-player-slot className="shrink-0">
                 {player ?? (
-                    <div hidden={!track}>
-                        <MusicPlayerBar player={playback} locale={locale} onFocusCurrent={requestFocusCurrent} />
-                    </div>
+                    <>
+                        <div hidden={!track}>
+                            <MusicPlayerBar
+                                player={playback}
+                                locale={locale}
+                                onFocusCurrent={requestFocusCurrent}
+                                onOpenNowPlaying={openNowPlaying}
+                            />
+                        </div>
+                        {track && (
+                            <NowPlayingDrawer
+                                open={nowPlayingOpen}
+                                initialTab={nowPlayingTab}
+                                player={playback}
+                                locale={locale}
+                                onClose={() => setNowPlayingOpen(false)}
+                            />
+                        )}
+                    </>
                 )}
             </div>
         </Playback.Provider>

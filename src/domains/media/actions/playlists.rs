@@ -101,8 +101,13 @@ async fn evaluate_smart_tracks(owner_id: i64, rules: &SmartPlaylistRules) -> lar
                 FROM discovery_tag_assignments dta
                 JOIN discovery_tags dt ON dt.user_id = dta.user_id AND dt.id = dta.tag_id
                 WHERE dta.user_id = t.user_id AND dta.target_kind = 'track' AND dta.target_id = t.id
-            ), '[]'::jsonb)::text AS tags
+            ), '[]'::jsonb)::text AS tags,
+            COALESCE(length(btrim(d.lyrics)) > 0, false) AS has_lyrics,
+            COALESCE(d.track_id IS NOT NULL AND (length(btrim(d.story)) > 0 OR length(btrim(d.headline)) > 0 OR length(btrim(d.artist_bio)) > 0 OR jsonb_array_length(d.fun_facts_json) > 0 OR jsonb_array_length(d.credits_json) > 0), false) AS has_dossier,
+            COALESCE(d.is_public_showcase, false) AS is_public_showcase,
+            (SELECT count(*)::bigint FROM media_track_comments mc WHERE mc.track_id = t.id) AS comment_count
          FROM media_tracks t
+         LEFT JOIN media_track_dossiers d ON d.track_id = t.id
          WHERE t.user_id = {owner_id}
            AND ({source_kind}::text IS NULL OR t.source_kind = {source_kind}::text)
            AND ({favorite}::boolean IS NULL OR t.favorite = {favorite}::boolean)
@@ -142,9 +147,14 @@ async fn load_manual_playlist_tracks_with_meta(
                 FROM discovery_tag_assignments dta
                 JOIN discovery_tags dt ON dt.user_id = dta.user_id AND dt.id = dta.tag_id
                 WHERE dta.user_id = t.user_id AND dta.target_kind = 'track' AND dta.target_id = t.id
-            ), '[]'::jsonb)::text AS tags
+            ), '[]'::jsonb)::text AS tags,
+            COALESCE(length(btrim(d.lyrics)) > 0, false) AS has_lyrics,
+            COALESCE(d.track_id IS NOT NULL AND (length(btrim(d.story)) > 0 OR length(btrim(d.headline)) > 0 OR length(btrim(d.artist_bio)) > 0 OR jsonb_array_length(d.fun_facts_json) > 0 OR jsonb_array_length(d.credits_json) > 0), false) AS has_dossier,
+            COALESCE(d.is_public_showcase, false) AS is_public_showcase,
+            (SELECT count(*)::bigint FROM media_track_comments mc WHERE mc.track_id = t.id) AS comment_count
          FROM media_playlist_tracks pt
          JOIN media_tracks t ON t.id = pt.track_id
+         LEFT JOIN media_track_dossiers d ON d.track_id = t.id
          WHERE pt.playlist_id = {playlist_id}
          ORDER BY pt.position ASC, pt.track_id ASC"
     )

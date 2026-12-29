@@ -56,6 +56,21 @@ const MESSAGE_MAP_FA: ReadonlyArray<readonly [RegExp, string]> = [
     ],
     [/^Unknown consent purpose\.?$/i, 'موضوع رضایت نامعتبر است.'],
     [
+        /^Protected \(ROXIF001\) tracks cannot be published to the public music showcase\.?$/i,
+        'قطعات محافظت‌شده (ROXIF001) را نمی‌توان در معرفی عمومی موسیقی منتشر کرد.',
+    ],
+    [
+        /^Protected \(ROXIF001\) tracks cannot be sent to AI drafting\.?$/i,
+        'قطعات محافظت‌شده (ROXIF001) را نمی‌توان برای پیش‌نویس هوش مصنوعی ارسال کرد.',
+    ],
+    [
+        /^Enable AI processing in Consent Center or AI preferences before generating a music story draft\.?$/i,
+        'پیش از تولید پیش‌نویس معرفی موسیقی، پردازش هوش مصنوعی را در مرکز رضایت یا تنظیمات AI فعال کنید.',
+    ],
+    [/^Release year must be between 1850 and 2100\.?$/i, 'سال انتشار باید بین ۱۸۵۰ تا ۲۱۰۰ باشد.'],
+    [/^Lyrics format must be plain or lrc\.?$/i, 'قالب متن شعر باید plain یا lrc باشد.'],
+    [/^Comment cannot be empty\.?$/i, 'متن دیدگاه نمی‌تواند خالی باشد.'],
+    [
         /^Policy version is outdated; review the current version before granting consent\.?$/i,
         'نسخهٔ سیاست قدیمی است؛ پیش از تأیید، نسخهٔ فعلی را بررسی کنید.',
     ],

@@ -357,3 +357,350 @@ async fn music_page_requires_auth_and_renders_inertia(app: Application) -> larav
 
     Ok(())
 }
+
+#[laravel::test]
+async fn track_dossier_crud_lrc_lyrics_and_owner_isolation(app: Application) -> laravel::Result<()> {
+    let owner = User::factory().create().await?;
+    let stranger = User::factory().create().await?;
+    let owner_id = i64::try_from(owner.id)?;
+
+    let file_id = create_verified_audio_file(owner_id, "saffron_rain.mp3", 101).await?;
+    let track_res = app
+        .post("/media/tracks/from-file")
+        .acting_as(&owner)
+        .json(json!({
+            "file_id": file_id,
+            "title": "Saffron Rain",
+            "artist": "Ensemble Tehran",
+            "album": "Autumn Tape",
+            "genre": "Fusion",
+            "duration_seconds": 215
+        }))
+        .await;
+    track_res.assert_created();
+    let track_id = track_res.json()["id"].as_str().unwrap().to_owned();
+
+    // Validation guards.
+    app.put(format!("/media/tracks/{track_id}/dossier"))
+        .acting_as(&owner)
+        .json(json!({ "release_year": 1700 }))
+        .await
+        .assert_status(422);
+
+    app.put(format!("/media/tracks/{track_id}/dossier"))
+        .acting_as(&owner)
+        .json(json!({ "lyrics_format": "srt" }))
+        .await
+        .assert_status(422);
+
+    let saved = app
+        .put(format!("/media/tracks/{track_id}/dossier"))
+        .acting_as(&owner)
+        .json(json!({
+            "is_public_showcase": false,
+            "headline": "Recorded live in one rainy evening",
+            "story": "An improvised session blending kamancheh with warm analog delay.",
+            "artist_bio": "Ensemble Tehran focuses on nocturnal acoustic fusion.",
+            "fun_facts": ["First take was kept untouched.", "Rain on the skylight is audible at 01:12."],
+            "credits": [
+                { "role": "Kamancheh", "name": "Sara" },
+                { "role": "Mixing", "name": "Arash" }
+            ],
+            "release_year": 2024,
+            "mood": "Nocturnal",
+            "instruments": "Kamancheh, Rhodes, Tape Delay",
+            "lyrics": "[00:05.00] Rain falls gently\n[00:14.25] Amber lights fade",
+            "lyrics_format": "lrc"
+        }))
+        .await;
+    saved.assert_ok();
+    assert_eq!(saved.json()["dossier"]["is_public_showcase"].as_bool(), Some(false));
+    assert_eq!(saved.json()["dossier"]["has_lyrics"].as_bool(), Some(true));
+    assert_eq!(saved.json()["dossier"]["lyrics_format"].as_str(), Some("lrc"));
+    assert_eq!(saved.json()["dossier"]["fun_facts"].as_array().unwrap().len(), 2);
+    assert_eq!(saved.json()["dossier"]["credits"].as_array().unwrap().len(), 2);
+    assert_eq!(saved.json()["dossier"]["release_year"].as_i64(), Some(2024));
+    assert_eq!(saved.json()["dossier"]["can_play"].as_bool(), Some(true));
+
+    // Library listing exposes summary flags without loading full story bodies.
+    let list = app.get("/media/tracks").acting_as(&owner).await;
+    list.assert_ok();
+    assert_eq!(list.json()["data"][0]["has_lyrics"].as_bool(), Some(true));
+    assert_eq!(list.json()["data"][0]["has_dossier"].as_bool(), Some(true));
+    assert_eq!(list.json()["data"][0]["is_public_showcase"].as_bool(), Some(false));
+
+    // Private dossier is invisible to strangers and absent from public showcase.
+    app.get(format!("/media/tracks/{track_id}/dossier"))
+        .acting_as(&stranger)
+        .await
+        .assert_not_found();
+
+    let showcase = app.get("/media/showcase").acting_as(&stranger).await;
+    showcase.assert_ok();
+    assert_eq!(showcase.json()["total"].as_i64(), Some(0));
+
+    // Owner preference updates sync into showcase reactions and dossier summary.
+    app.patch(format!("/media/tracks/{track_id}/preferences"))
+        .acting_as(&owner)
+        .json(json!({ "favorite": true, "rating": 4 }))
+        .await
+        .assert_ok();
+    let synced = app
+        .get(format!("/media/tracks/{track_id}/dossier"))
+        .acting_as(&owner)
+        .await;
+    synced.assert_ok();
+    assert_eq!(synced.json()["dossier"]["actor_liked"].as_bool(), Some(true));
+    assert_eq!(synced.json()["dossier"]["actor_rating"].as_i64(), Some(4));
+    assert!(synced.json()["dossier"]["like_count"].as_i64().unwrap_or(0) >= 1);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn protected_track_blocks_public_showcase_and_ai_draft_and_draft_requires_consent(
+    app: Application,
+) -> laravel::Result<()> {
+    let owner = User::factory().create().await?;
+    let owner_id = i64::try_from(owner.id)?;
+
+    // Chat-sourced track masquerading with ROXIF001 encrypted mime type.
+    let chat = app
+        .post("/media/chats")
+        .acting_as(&owner)
+        .json(json!({
+            "peer_kind": "channel",
+            "external_chat_id": "-10099887766",
+            "title": "Protected Channel"
+        }))
+        .await;
+    chat.assert_created();
+    let chat_id = chat.json()["id"].as_str().unwrap().to_owned();
+    app.post(format!("/media/chats/{chat_id}/sync"))
+        .acting_as(&owner)
+        .json(json!({
+            "tracks": [{
+                "external_message_id": 1,
+                "title": "vault_track.roxif",
+                "artist": "Hidden",
+                "duration_seconds": 120,
+                "size_bytes": 2048,
+                "mime_type": "application/x-roxifile-encrypted"
+            }]
+        }))
+        .await
+        .assert_ok();
+    let protected_track_id = app.get("/media/tracks").acting_as(&owner).await.json()["data"][0]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    // Protected track cannot publish to public showcase or send metadata to AI drafting.
+    app.put(format!("/media/tracks/{protected_track_id}/dossier"))
+        .acting_as(&owner)
+        .json(json!({ "is_public_showcase": true, "headline": "Should fail" }))
+        .await
+        .assert_status(422);
+
+    app.post(format!("/media/tracks/{protected_track_id}/dossier/draft"))
+        .acting_as(&owner)
+        .json(json!({ "locale": "fa" }))
+        .await
+        .assert_status(422);
+
+    // Ordinary track requires AI consent or enabled preference before drafting.
+    let file_id = create_verified_audio_file(owner_id, "amber_dusk.mp3", 102).await?;
+    let plain_track_id = app
+        .post("/media/tracks/from-file")
+        .acting_as(&owner)
+        .json(json!({
+            "file_id": file_id,
+            "title": "Amber Dusk",
+            "artist": "Nava",
+            "genre": "Ambient",
+            "duration_seconds": 180
+        }))
+        .await
+        .json()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    app.post(format!("/media/tracks/{plain_track_id}/dossier/draft"))
+        .acting_as(&owner)
+        .json(json!({ "locale": "en" }))
+        .await
+        .assert_status(403);
+
+    // Opt in via Consent Center (ai_processing v1) -> local_template fallback succeeds cleanly.
+    app.put("/account/consent-center/purposes/ai_processing")
+        .acting_as(&owner)
+        .json(json!({ "granted": true, "policy_version": 1 }))
+        .await
+        .assert_ok();
+
+    let draft = app
+        .post(format!("/media/tracks/{plain_track_id}/dossier/draft"))
+        .acting_as(&owner)
+        .json(json!({ "locale": "fa" }))
+        .await;
+    draft.assert_ok();
+    assert_eq!(draft.json()["source"].as_str(), Some("local_template"));
+    assert!(draft.json()["headline"].as_str().unwrap().contains("Amber Dusk"));
+    assert_eq!(draft.json()["fun_facts"].as_array().unwrap().len(), 3);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn public_showcase_strips_private_ids_supports_reactions_comments_and_account_deletion(
+    app: Application,
+) -> laravel::Result<()> {
+    let owner = User::factory().create().await?;
+    let listener = User::factory().create().await?;
+    let bystander = User::factory().create().await?;
+    let owner_id = i64::try_from(owner.id)?;
+    let listener_id = i64::try_from(listener.id)?;
+
+    let cover_file_id = create_verified_audio_file(owner_id, "cover_placeholder.mp3", 201).await?;
+    let audio_file_id = create_verified_audio_file(owner_id, "horizon_line.mp3", 202).await?;
+    let track_id = app
+        .post("/media/tracks/from-file")
+        .acting_as(&owner)
+        .json(json!({
+            "file_id": audio_file_id,
+            "title": "Horizon Line",
+            "artist": "Mina",
+            "album": "Seaward",
+            "genre": "Indie",
+            "duration_seconds": 240
+        }))
+        .await
+        .json()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let track_id_i64: i64 = track_id.parse().unwrap();
+    db::query!("UPDATE media_tracks SET cover_file_id = {cover_file_id} WHERE id = {track_id_i64}")
+        .update()
+        .await?;
+
+    app.put(format!("/media/tracks/{track_id}/dossier"))
+        .acting_as(&owner)
+        .json(json!({
+            "is_public_showcase": true,
+            "headline": "A coastal sunrise anthem",
+            "story": "Written beside the Caspian coast in early spring.",
+            "mood": "Hopeful",
+            "lyrics": "Sea air and morning light"
+        }))
+        .await
+        .assert_ok();
+
+    // Non-owner sees the public showcase entry without private cover_file_id or playback permission.
+    let list = app
+        .get("/media/showcase?q=horizon&genre=Indie&mood=Hopeful")
+        .acting_as(&listener)
+        .await;
+    list.assert_ok();
+    assert_eq!(list.json()["total"].as_i64(), Some(1));
+    let item = &list.json()["data"][0];
+    assert_eq!(item["is_owner"].as_bool(), Some(false));
+    assert_eq!(item["can_play"].as_bool(), Some(false));
+    assert!(item["cover_file_id"].is_null());
+
+    // Owner reaction syncs to media_tracks.{favorite,rating}.
+    let owner_react = app
+        .put(format!("/media/tracks/{track_id}/showcase-reaction"))
+        .acting_as(&owner)
+        .json(json!({ "liked": true, "rating": 5 }))
+        .await;
+    owner_react.assert_ok();
+    assert_eq!(owner_react.json()["like_count"].as_i64(), Some(1));
+    assert_eq!(owner_react.json()["rating_average"].as_f64(), Some(5.0));
+
+    let owner_track = app.get("/media/tracks").acting_as(&owner).await;
+    assert_eq!(owner_track.json()["data"][0]["favorite"].as_bool(), Some(true));
+    assert_eq!(owner_track.json()["data"][0]["rating"].as_i64(), Some(5));
+
+    // Listener reacts independently.
+    let listener_react = app
+        .put(format!("/media/tracks/{track_id}/showcase-reaction"))
+        .acting_as(&listener)
+        .json(json!({ "liked": true, "rating": 4 }))
+        .await;
+    listener_react.assert_ok();
+    assert_eq!(listener_react.json()["like_count"].as_i64(), Some(2));
+    assert_eq!(listener_react.json()["rating_count"].as_i64(), Some(2));
+    assert_eq!(listener_react.json()["rating_average"].as_f64(), Some(4.5));
+
+    // Timestamped comments & moderation.
+    app.post(format!("/media/tracks/{track_id}/comments"))
+        .acting_as(&listener)
+        .json(json!({ "body": "   " }))
+        .await
+        .assert_status(422);
+
+    let comment_res = app
+        .post(format!("/media/tracks/{track_id}/comments"))
+        .acting_as(&listener)
+        .json(json!({ "body": "Love the guitar swell here", "timestamp_seconds": 68 }))
+        .await;
+    comment_res.assert_created();
+    let comment_id = comment_res.json()["id"].as_str().unwrap().to_owned();
+    assert_eq!(comment_res.json()["timestamp_seconds"].as_i64(), Some(68));
+
+    // Bystander cannot delete listener's comment.
+    app.delete(format!("/media/tracks/{track_id}/comments/{comment_id}"))
+        .acting_as(&bystander)
+        .await
+        .assert_not_found();
+
+    // Track owner can moderate (delete) comment on their track.
+    app.delete(format!("/media/tracks/{track_id}/comments/{comment_id}"))
+        .acting_as(&owner)
+        .await
+        .assert_ok();
+
+    // Recreate a listener comment, then delete listener's account and confirm cleanup.
+    app.post(format!("/media/tracks/{track_id}/comments"))
+        .acting_as(&listener)
+        .json(json!({ "body": "Second note" }))
+        .await
+        .assert_created();
+
+    app.delete("/account")
+        .acting_as(&listener)
+        .header("accept", "application/json")
+        .json(json!({ "password": "password", "confirmation": "DELETE" }))
+        .await
+        .assert_ok();
+
+    let remaining_listener_reactions =
+        db::query!("SELECT count(*)::bigint FROM media_track_showcase_reactions WHERE user_id = {listener_id}")
+            .scalar::<i64>()
+            .await?
+            .unwrap_or(-1);
+    let remaining_listener_comments =
+        db::query!("SELECT count(*)::bigint FROM media_track_comments WHERE user_id = {listener_id}")
+            .scalar::<i64>()
+            .await?
+            .unwrap_or(-1);
+    assert_eq!(remaining_listener_reactions, 0);
+    assert_eq!(remaining_listener_comments, 0);
+
+    // Deleting track owner clears their dossier completely too.
+    app.delete("/account")
+        .acting_as(&owner)
+        .header("accept", "application/json")
+        .json(json!({ "password": "password", "confirmation": "DELETE" }))
+        .await
+        .assert_ok();
+    let remaining_dossiers = db::query!("SELECT count(*)::bigint FROM media_track_dossiers WHERE user_id = {owner_id}")
+        .scalar::<i64>()
+        .await?
+        .unwrap_or(-1);
+    assert_eq!(remaining_dossiers, 0);
+
+    Ok(())
+}

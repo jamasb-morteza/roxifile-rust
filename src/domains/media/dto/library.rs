@@ -119,6 +119,14 @@ pub struct TrackSummary {
     pub skip_count: i64,
     pub last_played_at_unix: Option<String>,
     pub tags: Vec<String>,
+    #[serde(default)]
+    pub has_lyrics: bool,
+    #[serde(default)]
+    pub has_dossier: bool,
+    #[serde(default)]
+    pub is_public_showcase: bool,
+    #[serde(default)]
+    pub comment_count: i64,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]

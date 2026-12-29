@@ -2,13 +2,16 @@ import {
     ArrowDown,
     ArrowUp,
     AudioLines,
+    BookOpen,
     Clock3,
     Copy,
     Ellipsis,
     HardDriveDownload,
     Heart,
+    ListEnd,
     ListPlus,
     LoaderCircle,
+    MessageSquare,
     Pause,
     Play,
     Star,
@@ -53,6 +56,8 @@ type Props = {
     onRemove?: (track: TrackSummary) => void;
     onSaveOffline?: (track: TrackSummary) => void;
     onRemoveOffline?: (track: TrackSummary) => void;
+    onOpenDossier?: (track: TrackSummary) => void;
+    onPlayNext?: (track: TrackSummary) => void;
 };
 
 export function TrackCollection({
@@ -77,6 +82,8 @@ export function TrackCollection({
     onRemove,
     onSaveOffline,
     onRemoveOffline,
+    onOpenDossier,
+    onPlayNext,
 }: Props) {
     const t = useAccountText();
     const player = usePlayback();
@@ -130,6 +137,8 @@ export function TrackCollection({
                     const showMenu = Boolean(
                         onManage ||
                         onAdd ||
+                        onOpenDossier ||
+                        onPlayNext ||
                         allowRemove ||
                         allowCopy ||
                         (canReorder && onMoveTrack) ||
@@ -300,6 +309,24 @@ export function TrackCollection({
                                                 {t('Copy to my library', 'کپی به کتابخانه من')}
                                             </DropdownMenuItem>
                                         )}
+                                        {onPlayNext && hasSource && (
+                                            <DropdownMenuItem
+                                                data-track-play-next={track.id}
+                                                onSelect={() => onPlayNext(track)}
+                                            >
+                                                <ListEnd />
+                                                {t('Play next', 'پخش به عنوان بعدی')}
+                                            </DropdownMenuItem>
+                                        )}
+                                        {onOpenDossier && (
+                                            <DropdownMenuItem
+                                                data-track-dossier={track.id}
+                                                onSelect={() => onOpenDossier(track)}
+                                            >
+                                                <BookOpen />
+                                                {t('Story, lyrics & comments', 'معرفی‌نامه، شعر و نظرات')}
+                                            </DropdownMenuItem>
+                                        )}
                                         {onAdd && (
                                             <DropdownMenuItem
                                                 data-music-add-to={track.id}
@@ -446,6 +473,39 @@ export function TrackCollection({
                                                     {track.tags.length > 1 ? ` +${track.tags.length - 1}` : ''}
                                                 </span>
                                             )}
+                                            {!grid &&
+                                                (track.has_dossier || track.has_lyrics || track.comment_count > 0) && (
+                                                    <span className="hidden shrink-0 items-center gap-1 @min-[42rem]:inline-flex">
+                                                        {track.has_dossier && (
+                                                            <span
+                                                                className="inline-flex items-center gap-0.5 rounded bg-amber-500/12 px-1 text-[10px] font-medium text-amber-700 dark:text-amber-300"
+                                                                title={t('Has music guide story', 'دارای معرفی‌نامه')}
+                                                            >
+                                                                <BookOpen className="size-2.5" aria-hidden="true" />
+                                                            </span>
+                                                        )}
+                                                        {track.has_lyrics && (
+                                                            <span
+                                                                className="inline-flex items-center gap-0.5 rounded bg-sky-500/12 px-1 text-[10px] font-medium text-sky-700 dark:text-sky-300"
+                                                                title={t('Has lyrics', 'دارای متن شعر')}
+                                                            >
+                                                                LRC
+                                                            </span>
+                                                        )}
+                                                        {track.comment_count > 0 && (
+                                                            <span
+                                                                className="inline-flex items-center gap-0.5 text-[10px] tabular-nums text-muted-foreground"
+                                                                title={t('Comments', 'نظرات')}
+                                                            >
+                                                                <MessageSquare
+                                                                    className="size-2.5"
+                                                                    aria-hidden="true"
+                                                                />
+                                                                {track.comment_count}
+                                                            </span>
+                                                        )}
+                                                    </span>
+                                                )}
                                         </span>
                                     </span>
                                 </button>

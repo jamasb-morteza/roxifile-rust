@@ -3,12 +3,15 @@ import { useEffect, useRef, useState } from 'react';
 import {
     AudioWaveform,
     Blend,
-    LoaderCircle,
+    BookOpen,
     ChevronDown,
     ChevronUp,
     HardDriveDownload,
+    Heart,
     ListMusic,
+    LoaderCircle,
     LocateFixed,
+    Maximize2,
     Music2,
     Pause,
     Play,
@@ -22,13 +25,15 @@ import {
     VolumeX,
     X,
 } from 'lucide-react';
-import type { Locale } from '../../lib/catalog-ui';
+import { toast } from '@ui-sdk/react/toast';
+import { errorLabel, mutate, type Locale } from '../../lib/catalog-ui';
 import type { VisualizerMode } from '../../lib/media-player-engine';
 import { Button } from '../ui/button';
 import { AppSelect } from '../ui/select';
 import { TelegramWarningPopover } from '../telegram/TelegramWarningPopover';
 import { TELEGRAM_ATTENTION_EVENT } from '../telegram/telegram-warning-helpers';
 import Artwork from './Artwork';
+import type { NowPlayingTab } from './NowPlayingDrawer';
 import { nextTrack, timeLabel } from './player-state';
 import type { MusicPlayer } from './useMusicPlayer';
 import { WaveSample } from './Waveform';
@@ -162,14 +167,31 @@ export default function MusicPlayerBar({
     player: p,
     locale,
     onFocusCurrent,
+    onOpenNowPlaying,
 }: {
     player: MusicPlayer;
     locale: Locale;
     onFocusCurrent?: () => void;
+    onOpenNowPlaying?: (tab?: NowPlayingTab) => void;
 }) {
     const t = (en: string, fa: string) => (locale === 'fa' ? fa : en);
     const [waveError, setWaveError] = useState(false);
+    const [liking, setLiking] = useState(false);
     const { track } = p;
+    const isRealTrack = Boolean(track && /^[1-9]\d*$/.test(track.id));
+    const toggleTrackLike = async () => {
+        if (!track || !isRealTrack || liking) return;
+        const nextFav = !track.favorite;
+        setLiking(true);
+        try {
+            await mutate(`/media/tracks/${track.id}/preferences`, 'PATCH', { favorite: nextFav });
+            p.updateTrackMeta(track.id, { favorite: nextFav });
+        } catch (err) {
+            toast.error(errorLabel(err, locale));
+        } finally {
+            setLiking(false);
+        }
+    };
     const ids = p.queue.map((item) => item.id);
     const canPrevious = track && nextTrack(ids, track.id, -1, p.repeat) !== null;
     const canNext = track && nextTrack(ids, track.id, 1, p.repeat) !== null;
@@ -304,42 +326,85 @@ export default function MusicPlayerBar({
     );
 
     return (
-        <div ref={root} data-music-player className="@container relative min-w-0 border-t bg-card">
+        <div
+            ref={root}
+            data-music-player
+            className="@container relative min-w-0 border-t bg-card/95 backdrop-blur-md shadow-[0_-6px_24px_-12px_rgba(0,0,0,0.14)]"
+        >
             <audio ref={p.audio} preload="metadata" {...p.events} />
             <audio ref={p.crossfadeAudio} data-crossfade-deck preload="auto" />
 
-            <div className="grid grid-cols-[minmax(0,1fr)_auto_auto] items-center gap-x-1 px-2 py-1 @min-[44rem]:grid-cols-[minmax(8rem,0.65fr)_auto_minmax(0,1.6fr)_auto] @min-[44rem]:gap-x-3 @min-[44rem]:px-4 @min-[44rem]:py-1.5">
-                <div className="flex min-w-0 items-center gap-2">
-                    <Artwork
-                        source={track?.artwork}
-                        seed={track?.album || track?.artist || track?.title}
-                        className="size-8 @min-[44rem]:size-9"
-                    />
-                    <div className="min-w-0">
-                        <div title={track?.title} className="truncate text-[13px] leading-5 font-semibold">
-                            <bdi>{track?.title ?? t('Nothing playing', 'در حال حاضر پخشی نیست')}</bdi>
-                        </div>
-                        <div className="flex items-center gap-1.5 truncate text-xs leading-4 text-muted-foreground">
-                            {p.loading ? (
-                                <span role="status">{t('Loading…', 'در حال بارگذاری…')}</span>
-                            ) : (
-                                <>
-                                    <bdi className="truncate">
-                                        {track?.artist || track?.album || t('Unknown artist', 'هنرمند نامشخص')}
-                                    </bdi>
-                                    {p.playingOffline && (
-                                        <span
-                                            data-playing-offline="true"
-                                            className="inline-flex shrink-0 items-center gap-0.5 rounded bg-emerald-500/15 px-1 text-[10px] font-medium text-emerald-700 dark:text-emerald-300"
-                                        >
-                                            <HardDriveDownload className="size-2.5 shrink-0" aria-hidden="true" />
-                                            {t('Offline', 'آفلاین')}
-                                        </span>
-                                    )}
-                                </>
-                            )}
-                        </div>
-                    </div>
+            <div className="grid grid-cols-[minmax(0,1fr)_auto_auto] items-center gap-x-1 px-2 py-1 @min-[44rem]:grid-cols-[minmax(8rem,0.75fr)_auto_minmax(0,1.5fr)_auto] @min-[44rem]:gap-x-3 @min-[44rem]:px-4 @min-[44rem]:py-1.5">
+                <div className="flex min-w-0 items-center gap-1.5">
+                    <button
+                        type="button"
+                        disabled={!track || !onOpenNowPlaying}
+                        data-open-now-playing
+                        aria-label={t('Expand Now Playing', 'باز کردن صفحه پخش')}
+                        onClick={() => onOpenNowPlaying?.('lyrics')}
+                        className="flex min-w-0 flex-1 items-center gap-2 rounded-lg p-0.5 text-start transition-colors hover:bg-muted/60 focus-visible:outline-2 focus-visible:outline-ring disabled:pointer-events-none"
+                    >
+                        <Artwork
+                            source={track?.artwork}
+                            seed={track?.album || track?.artist || track?.title}
+                            className="size-8 shrink-0 rounded-lg shadow-xs @min-[44rem]:size-9"
+                        />
+                        <span className="min-w-0 flex-1">
+                            <span title={track?.title} className="block truncate text-[13px] leading-5 font-semibold">
+                                <bdi>{track?.title ?? t('Nothing playing', 'در حال حاضر پخشی نیست')}</bdi>
+                            </span>
+                            <span className="flex items-center gap-1.5 truncate text-xs leading-4 text-muted-foreground">
+                                {p.loading ? (
+                                    <span role="status">{t('Loading…', 'در حال بارگذاری…')}</span>
+                                ) : (
+                                    <>
+                                        <bdi className="truncate">
+                                            {track?.artist || track?.album || t('Unknown artist', 'هنرمند نامشخص')}
+                                        </bdi>
+                                        {p.playingOffline && (
+                                            <span
+                                                data-playing-offline="true"
+                                                className="inline-flex shrink-0 items-center gap-0.5 rounded bg-emerald-500/15 px-1 text-[10px] font-medium text-emerald-700 dark:text-emerald-300"
+                                            >
+                                                <HardDriveDownload className="size-2.5 shrink-0" aria-hidden="true" />
+                                                {t('Offline', 'آفلاین')}
+                                            </span>
+                                        )}
+                                        {p.playbackRate !== 1 && (
+                                            <span className="hidden shrink-0 rounded bg-primary/12 px-1 font-mono text-[10px] font-medium text-primary @min-[44rem]:inline">
+                                                {p.playbackRate}×
+                                            </span>
+                                        )}
+                                    </>
+                                )}
+                            </span>
+                        </span>
+                    </button>
+                    {isRealTrack && (
+                        <Button
+                            type="button"
+                            size="icon"
+                            variant="ghost"
+                            disabled={liking}
+                            aria-pressed={Boolean(track?.favorite)}
+                            aria-label={
+                                track?.favorite
+                                    ? t('Remove from favorites', 'حذف از علاقه‌مندی‌ها')
+                                    : t('Favorite track', 'افزودن به علاقه‌مندی‌ها')
+                            }
+                            onClick={() => void toggleTrackLike()}
+                            className="hidden size-7 shrink-0 rounded-full @min-[44rem]:inline-flex"
+                        >
+                            <Heart
+                                className={
+                                    track?.favorite
+                                        ? 'size-3.5 fill-rose-500 text-rose-500'
+                                        : 'size-3.5 text-muted-foreground'
+                                }
+                                aria-hidden="true"
+                            />
+                        </Button>
+                    )}
                 </div>
                 {transport}
                 <div className="order-last col-span-full flex min-w-0 items-center gap-1 @min-[44rem]:order-none @min-[44rem]:col-span-1 @min-[44rem]:gap-2">
@@ -392,6 +457,32 @@ export default function MusicPlayerBar({
                 </div>
                 <div className="flex shrink-0 items-center">
                     <div className="me-2 hidden w-28 @min-[55rem]:block">{volume}</div>
+                    {onOpenNowPlaying && (
+                        <>
+                            <Button
+                                size="icon"
+                                variant="ghost"
+                                className={`${icon} hidden @min-[50rem]:inline-flex`}
+                                aria-label={t('Lyrics & story', 'متن شعر و معرفی‌نامه')}
+                                title={t('Lyrics & story', 'متن شعر و معرفی‌نامه')}
+                                disabled={!track}
+                                onClick={() => onOpenNowPlaying('story')}
+                            >
+                                <BookOpen className="size-4" />
+                            </Button>
+                            <Button
+                                size="icon"
+                                variant="ghost"
+                                className={icon}
+                                aria-label={t('Full-screen Now Playing', 'نمای کامل پخش')}
+                                title={t('Full-screen Now Playing', 'نمای کامل پخش')}
+                                disabled={!track}
+                                onClick={() => onOpenNowPlaying('lyrics')}
+                            >
+                                <Maximize2 className="size-3.5" />
+                            </Button>
+                        </>
+                    )}
                     <Button
                         ref={queueButton}
                         size="icon"

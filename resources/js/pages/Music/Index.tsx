@@ -1,5 +1,6 @@
 import { Head, router, usePage } from '@inertiajs/react';
 import {
+    BookOpen,
     ArrowLeft,
     CheckSquare,
     Compass,
@@ -27,6 +28,7 @@ import {
     RefreshCw,
     SlidersHorizontal,
     Sparkles,
+    Star,
 } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { AccountField, useAccountText } from '@/components/account/AccountFields';
@@ -66,7 +68,10 @@ import { useLocale } from '@/lib/ui-preferences';
 
 import { TrackCollection } from '@/components/music/TrackCollection';
 import { MusicFiltersDialog, emptyMusicFilters } from '@/components/music/MusicFiltersDialog';
+import { MusicShowcaseView } from '@/components/music/MusicShowcaseView';
 import { PlaylistTracksDialog, type PlaylistTarget } from '@/components/music/PlaylistTracksDialog';
+import { TrackDossierSheet } from '@/components/music/TrackDossierSheet';
+import { TRACK_META_UPDATED_EVENT, type TrackMetaPatch } from '@/components/music/useMusicPlayer';
 import { toast } from '@ui-sdk/react/toast';
 import {
     Dialog,
@@ -118,6 +123,10 @@ export type TrackSummary = {
     skip_count: number;
     last_played_at_unix: string | null;
     tags: string[];
+    has_lyrics: boolean;
+    has_dossier: boolean;
+    is_public_showcase: boolean;
+    comment_count: number;
 };
 
 export type TrackListResponse = {
@@ -166,11 +175,18 @@ export type ListeningStatsSummary = {
     recent_events: ListeningEventSummary[];
 };
 
-type MusicView = 'library' | 'favorites' | 'recent' | 'offline' | 'playlists' | 'stats';
+type MusicView = 'library' | 'favorites' | 'recent' | 'offline' | 'playlists' | 'showcase' | 'stats';
 
 function parseView(url: string): MusicView {
     const view = new URLSearchParams(url.split('?')[1]).get('view');
-    if (view === 'favorites' || view === 'recent' || view === 'offline' || view === 'playlists' || view === 'stats') {
+    if (
+        view === 'favorites' ||
+        view === 'recent' ||
+        view === 'offline' ||
+        view === 'playlists' ||
+        view === 'showcase' ||
+        view === 'stats'
+    ) {
         return view;
     }
     return 'library';
@@ -211,6 +227,10 @@ function offlineRecordToTrackSummary(rec: OfflineTrackRecord, owner: string): Tr
         skip_count: 0,
         last_played_at_unix: null,
         tags: [],
+        has_lyrics: false,
+        has_dossier: false,
+        is_public_showcase: false,
+        comment_count: 0,
     };
 }
 
@@ -271,6 +291,7 @@ export default function MusicIndex() {
     const [loadingTags, setLoadingTags] = useState(false);
     const tagsLoadedRef = useRef(false);
     const [managedTrack, setManagedTrack] = useState<TrackSummary | null>(null);
+    const [dossierTrack, setDossierTrack] = useState<{ id: string; mode: 'read' | 'edit' } | null>(null);
 
     // Register storage track & Telegram sync modals
     const [registerOpen, setRegisterOpen] = useState(false);
@@ -420,6 +441,31 @@ export default function MusicIndex() {
         return () => window.removeEventListener(FOCUS_CURRENT_TRACK_EVENT, handler);
     }, [focusCurrentTrack]);
 
+    useEffect(() => {
+        const onMetaUpdated = (event: Event) => {
+            const detail = (event as CustomEvent<{ trackId: string; patch: TrackMetaPatch }>).detail;
+            if (!detail?.trackId || !detail.patch) return;
+            const patchTrack = (tr: TrackSummary): TrackSummary =>
+                tr.id !== detail.trackId
+                    ? tr
+                    : {
+                          ...tr,
+                          ...(detail.patch.favorite !== undefined ? { favorite: detail.patch.favorite } : {}),
+                          ...(detail.patch.rating !== undefined ? { rating: detail.patch.rating } : {}),
+                          ...(detail.patch.hasLyrics !== undefined ? { has_lyrics: detail.patch.hasLyrics } : {}),
+                          ...(detail.patch.hasDossier !== undefined ? { has_dossier: detail.patch.hasDossier } : {}),
+                          ...(detail.patch.commentCount !== undefined
+                              ? { comment_count: detail.patch.commentCount }
+                              : {}),
+                      };
+            setTracks((prev) => prev.map(patchTrack));
+            setManagedTrack((prev) => (prev ? patchTrack(prev) : null));
+            setSelectedPlaylist((prev) => (prev ? { ...prev, tracks: prev.tracks.map(patchTrack) } : prev));
+        };
+        window.addEventListener(TRACK_META_UPDATED_EVENT, onMetaUpdated);
+        return () => window.removeEventListener(TRACK_META_UPDATED_EVENT, onMetaUpdated);
+    }, []);
+
     useNavigationGuard(busy);
 
     const loadData = useCallback(async () => {
@@ -432,6 +478,16 @@ export default function MusicIndex() {
         try {
             if (view === 'offline') {
                 await refreshOfflineMusic();
+                return;
+            }
+            if (view === 'showcase') {
+                const tracksRes = await json<TrackListResponse>('/media/tracks?per_page=25&page=1', { signal }).catch(
+                    () => null,
+                );
+                if (!signal.aborted && tracksRes) {
+                    setTracks(tracksRes.data);
+                    setTotalTracks(tracksRes.total);
+                }
                 return;
             }
             if (view === 'stats' || view === 'recent') {
@@ -532,6 +588,12 @@ export default function MusicIndex() {
                     title: item.title,
                     artist: item.artist || t('Unknown artist', 'هنرمند نامشخص'),
                     album: item.album,
+                    genre: item.genre,
+                    favorite: item.favorite,
+                    rating: item.rating,
+                    hasLyrics: item.has_lyrics,
+                    hasDossier: item.has_dossier,
+                    commentCount: item.comment_count,
                     duration: item.duration_seconds,
                     source,
                     ...(item.cover_file_id ? { artwork: `/files/${item.cover_file_id}/preview` } : {}),
@@ -551,6 +613,41 @@ export default function MusicIndex() {
         }
         setError(null);
         player.select(selected, queue);
+    }
+
+    function handlePlayNext(item: TrackSummary) {
+        const source = item.file_id
+            ? `/files/${item.file_id}/preview`
+            : item.telegram_document_id
+              ? `/telegram/documents/${item.telegram_document_id}/stream`
+              : offlineIds.has(item.id)
+                ? `/media/offline/${item.id}`
+                : null;
+        if (!source) {
+            setError(
+                t(
+                    'Sync this track or add it to storage before playback.',
+                    'برای پخش، قطعه را همگام‌سازی یا به فایل‌ها اضافه کنید.',
+                ),
+            );
+            return;
+        }
+        player.playNextInQueue({
+            id: item.id,
+            title: item.title,
+            artist: item.artist || t('Unknown artist', 'هنرمند نامشخص'),
+            album: item.album,
+            genre: item.genre,
+            favorite: item.favorite,
+            rating: item.rating,
+            hasLyrics: item.has_lyrics,
+            hasDossier: item.has_dossier,
+            commentCount: item.comment_count,
+            duration: item.duration_seconds,
+            source,
+            ...(item.cover_file_id ? { artwork: `/files/${item.cover_file_id}/preview` } : {}),
+        });
+        toast.success(t('Added to play next.', 'به عنوان قطعهٔ بعدی در صف قرار گرفت.'));
     }
 
     function applyTrackUpdate(updated: TrackSummary) {
@@ -825,9 +922,11 @@ export default function MusicIndex() {
                 ? t('Offline music', 'موسیقی آفلاین')
                 : view === 'playlists'
                   ? t('Playlists', 'لیست‌های پخش')
-                  : view === 'stats'
-                    ? t('Listening statistics', 'آمار گوش دادن')
-                    : t('Music library', 'کتابخانه موسیقی');
+                  : view === 'showcase'
+                    ? t('Music guide', 'معرفی موسیقی')
+                    : view === 'stats'
+                      ? t('Listening statistics', 'آمار گوش دادن')
+                      : t('Music library', 'کتابخانه موسیقی');
 
     const editable = canAddPlaylistTracks(selectedPlaylist);
     const canEditMeta = canEditPlaylistMeta(selectedPlaylist);
@@ -841,6 +940,7 @@ export default function MusicIndex() {
         ['recent', t('Recent', 'اخیر')],
         ['offline', t('Offline', 'آفلاین')],
         ['playlists', t('Playlists', 'لیست‌های پخش')],
+        ['showcase', t('Guide', 'معرفی')],
         ['stats', t('Stats', 'آمار')],
     ];
     const sourceLabels: Record<string, string> = {
@@ -1026,6 +1126,44 @@ export default function MusicIndex() {
                     onUpdated={applyTrackUpdate}
                 />
 
+                <TrackDossierSheet
+                    trackId={dossierTrack?.id ?? null}
+                    initialMode={dossierTrack?.mode ?? 'read'}
+                    onClose={() => setDossierTrack(null)}
+                    onSeekTimestamp={(seconds) => player.seek(seconds)}
+                    onFilterByName={(name) => {
+                        setDossierTrack(null);
+                        setSearch(name);
+                        setQuery(name);
+                        setPage(1);
+                        if (!isLibrary) router.visit('/music');
+                    }}
+                    onSaved={({ dossier }) => {
+                        const patch = (tr: TrackSummary): TrackSummary =>
+                            tr.id !== dossier.track_id
+                                ? tr
+                                : {
+                                      ...tr,
+                                      has_lyrics: dossier.has_lyrics,
+                                      has_dossier: Boolean(
+                                          dossier.headline ||
+                                          dossier.story ||
+                                          dossier.artist_bio ||
+                                          dossier.fun_facts.length ||
+                                          dossier.credits.length ||
+                                          dossier.has_lyrics,
+                                      ),
+                                      is_public_showcase: dossier.is_public_showcase,
+                                      comment_count: dossier.comment_count,
+                                      ...(dossier.is_owner
+                                          ? { favorite: dossier.actor_liked, rating: dossier.actor_rating }
+                                          : {}),
+                                  };
+                        setTracks((prev) => prev.map(patch));
+                        setSelectedPlaylist((prev) => (prev ? { ...prev, tracks: prev.tracks.map(patch) } : prev));
+                    }}
+                />
+
                 {filtersOpen && (
                     <MusicFiltersDialog
                         filters={filters}
@@ -1133,6 +1271,61 @@ export default function MusicIndex() {
                                 </Button>
                             </div>
                         </div>
+                        {view === 'library' && (
+                            <div
+                                className="flex flex-wrap items-center gap-1.5"
+                                aria-label={t('Quick filters', 'فیلترهای سریع')}
+                            >
+                                <Button
+                                    type="button"
+                                    size="sm"
+                                    variant={!filters.min_rating ? 'secondary' : 'outline'}
+                                    className="h-7 rounded-full text-xs"
+                                    onClick={() => {
+                                        setFilters((prev) => ({ ...prev, min_rating: '' }));
+                                        setPage(1);
+                                    }}
+                                >
+                                    {t('All tracks', 'همه قطعات')}
+                                </Button>
+                                <Button
+                                    type="button"
+                                    size="sm"
+                                    variant="outline"
+                                    className="h-7 rounded-full text-xs"
+                                    onClick={() => router.visit('/music?view=favorites')}
+                                >
+                                    <Heart className="size-3 text-rose-500" aria-hidden="true" />
+                                    {t('Favorites', 'علاقه‌مندی‌ها')}
+                                </Button>
+                                <Button
+                                    type="button"
+                                    size="sm"
+                                    variant={filters.min_rating === '4' ? 'secondary' : 'outline'}
+                                    className="h-7 rounded-full text-xs"
+                                    onClick={() => {
+                                        setFilters((prev) => ({
+                                            ...prev,
+                                            min_rating: prev.min_rating === '4' ? '' : '4',
+                                        }));
+                                        setPage(1);
+                                    }}
+                                >
+                                    <Star className="size-3 text-amber-500" aria-hidden="true" />
+                                    {t('4★+', '۴ ستاره+')}
+                                </Button>
+                                <Button
+                                    type="button"
+                                    size="sm"
+                                    variant="ghost"
+                                    className="ms-auto h-7 rounded-full text-xs text-amber-600 hover:text-amber-700 dark:text-amber-400"
+                                    onClick={() => router.visit('/music?view=showcase')}
+                                >
+                                    <BookOpen className="size-3.5" aria-hidden="true" />
+                                    {t('Music guide', 'معرفی موسیقی')}
+                                </Button>
+                            </div>
+                        )}
                         {activeFilterCount > 0 && (
                             <div className="flex flex-wrap items-center gap-1.5">
                                 {Object.entries(filters).map(
@@ -1168,6 +1361,8 @@ export default function MusicIndex() {
                                 offlineIds={offlineIds}
                                 downloadingTrack={downloadingTrack}
                                 onPlay={(track) => startTrack(track)}
+                                onPlayNext={handlePlayNext}
+                                onOpenDossier={(track) => setDossierTrack({ id: track.id, mode: 'read' })}
                                 onFavorite={handleToggleFavorite}
                                 onManage={setManagedTrack}
                                 onAdd={(track) => setPicker({ track })}
@@ -1774,6 +1969,8 @@ export default function MusicIndex() {
                                             }
                                             onCopyTrack={(tr) => void handleCopyTrack(tr)}
                                             onPlay={(track) => startTrack(track, selectedPlaylist.tracks, playlistId)}
+                                            onPlayNext={handlePlayNext}
+                                            onOpenDossier={(track) => setDossierTrack({ id: track.id, mode: 'read' })}
                                             onRemove={
                                                 selectedPlaylist.playlist.kind === 'manual' ? removeTrack : undefined
                                             }
@@ -2057,6 +2254,7 @@ export default function MusicIndex() {
                                                 busy={busy}
                                                 offlineIds={offlineIds}
                                                 onPlay={(track) => startTrack(track, offlineSummaries)}
+                                                onPlayNext={handlePlayNext}
                                                 onRemoveOffline={(track) => void handleRemoveTrackOffline(track)}
                                             />
                                         )}
@@ -2103,6 +2301,9 @@ export default function MusicIndex() {
                         );
                     })()}
 
+                {view === 'showcase' && (
+                    <MusicShowcaseView ownerTracks={tracks} onRequestPickTrack={() => router.visit('/music')} />
+                )}
                 {view === 'stats' && (
                     <section aria-label={t('Listening statistics', 'آمار گوش دادن')} className="space-y-4">
                         {stats ? (

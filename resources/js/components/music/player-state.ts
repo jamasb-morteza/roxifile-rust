@@ -7,6 +7,12 @@ export type MusicTrack = {
     source: string;
     artwork?: string;
     playlistId?: string | null;
+    genre?: string;
+    favorite?: boolean;
+    rating?: number | null;
+    hasLyrics?: boolean;
+    hasDossier?: boolean;
+    commentCount?: number;
 };
 export type RepeatMode = 'off' | 'all' | 'one';
 export function nextTrack(

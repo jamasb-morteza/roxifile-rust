@@ -2,16 +2,22 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { bufferedSegments } from '../../resources/js/components/music/player-state.ts';
 import {
+    activeLrcLineIndex,
+    ambientArtworkPalette,
     buildPlaybackFaviconDataUrl,
     clearPlaybackResume,
     computeCrossfadeGains,
+    EQUALIZER_PRESETS,
     formatPlaybackDocumentTitle,
+    loadEqualizerPreset,
     loadPlaybackResume,
     loadVisualizerPreferences,
     OfflineMusicStore,
+    parseLrcLyrics,
     parsePlaybackSyncEvent,
     resolvePlayerKeyboardAction,
     sampleVisualizerFrame,
+    saveEqualizerPreset,
     savePlaybackResume,
     saveVisualizerPreferences,
     syncMediaSession,
@@ -316,4 +322,49 @@ void test('OfflineMusicStore caches storage/chat tracks with progress, verifies 
     await store.evictTrack('t2');
     const afterEvict = await store.summarizeStorage();
     assert.equal(afterEvict.totalTracks, 1);
+});
+
+void test('parseLrcLyrics and activeLrcLineIndex handle multi-tag, fractional, and unsorted LRC lines', () => {
+    const raw = [
+        '[ar:Test Artist]',
+        '[00:12.50][01:02.00] Chorus line',
+        '[00:05.0] Opening line',
+        '[00:65.00] Invalid seconds ignored',
+        '[00:18.250]   ',
+        'Plain non-timed line ignored',
+    ].join('\n');
+
+    const lines = parseLrcLyrics(raw);
+    assert.deepEqual(lines, [
+        { timeSeconds: 5, text: 'Opening line' },
+        { timeSeconds: 12.5, text: 'Chorus line' },
+        { timeSeconds: 62, text: 'Chorus line' },
+    ]);
+
+    assert.equal(activeLrcLineIndex([], 10), -1);
+    assert.equal(activeLrcLineIndex(lines, 1), -1);
+    assert.equal(activeLrcLineIndex(lines, 4.9), 0);
+    assert.equal(activeLrcLineIndex(lines, 13), 1);
+    assert.equal(activeLrcLineIndex(lines, 99), 2);
+});
+
+void test('equalizer presets persist per owner and ambient artwork palettes remain deterministic', () => {
+    assert.equal(EQUALIZER_PRESETS.flat.gains.length, 5);
+    assert.deepEqual(EQUALIZER_PRESETS.flat.gains, [0, 0, 0, 0, 0]);
+    assert.ok(EQUALIZER_PRESETS.bass_boost.gains[0] > 0);
+
+    const storage = memoryKeyValueStorage();
+    assert.equal(loadEqualizerPreset(storage, 'user:1'), 'flat');
+    saveEqualizerPreset(storage, 'user:1', 'vocal');
+    assert.equal(loadEqualizerPreset(storage, 'user:1'), 'vocal');
+    assert.equal(loadEqualizerPreset(storage, 'user:2'), 'flat');
+    storage.setItem('roxifile.music.eq.user:3', 'unknown-preset');
+    assert.equal(loadEqualizerPreset(storage, 'user:3'), 'flat');
+
+    const p1 = ambientArtworkPalette('Midnight Echo');
+    const p2 = ambientArtworkPalette('Midnight Echo');
+    assert.deepEqual(p1, p2);
+    assert.match(p1.from, /^#[0-9a-f]{6}$/i);
+    assert.match(p1.via, /^#[0-9a-f]{6}$/i);
+    assert.match(p1.accent, /^#[0-9a-f]{6}$/i);
 });

@@ -1,6 +1,7 @@
 import { Link, router, usePage } from '@inertiajs/react';
 import {
     BarChart3,
+    BookOpen,
     ChevronUp,
     CircleHelp,
     Clock,
@@ -271,6 +272,13 @@ export default function AppShell({
             icon: BarChart3,
             tone: 'emerald',
             active: page.component === 'Music/Index' && musicView === 'stats',
+        },
+        {
+            href: '/music?view=showcase',
+            label: t('Music guide', 'معرفی موسیقی'),
+            icon: BookOpen,
+            tone: 'amber',
+            active: page.component === 'Music/Index' && musicView === 'showcase',
         },
     ];
     const galleryParams = new URLSearchParams(page.url.split('?')[1]);

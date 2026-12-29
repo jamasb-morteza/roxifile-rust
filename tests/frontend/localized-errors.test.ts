@@ -284,3 +284,25 @@ void test('Local volume storage errors map to accurate Persian guidance', () => 
     );
     assert.match(localizeServerError(403, 'This MCP token is read-only.', 'fa'), /فقط‌خواندنی/);
 });
+
+void test('Music dossier and showcase errors map to accurate Persian guidance', () => {
+    assert.match(
+        localizeServerError(422, 'Protected (ROXIF001) tracks cannot be published to the public music showcase.', 'fa'),
+        /ROXIF001/,
+    );
+    assert.match(
+        localizeServerError(422, 'Protected (ROXIF001) tracks cannot be sent to AI drafting.', 'fa'),
+        /پیش‌نویس هوش مصنوعی/,
+    );
+    assert.match(
+        localizeServerError(
+            403,
+            'Enable AI processing in Consent Center or AI preferences before generating a music story draft.',
+            'fa',
+        ),
+        /مرکز رضایت/,
+    );
+    assert.match(localizeServerError(422, 'Release year must be between 1850 and 2100.', 'fa'), /۱۸۵۰/);
+    assert.match(localizeServerError(422, 'Lyrics format must be plain or lrc.', 'fa'), /plain یا lrc/);
+    assert.match(localizeServerError(422, 'Comment cannot be empty.', 'fa'), /دیدگاه/);
+});

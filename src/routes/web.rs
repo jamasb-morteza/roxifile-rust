@@ -1217,6 +1217,48 @@ pub fn routes(route: &mut Router) {
         crate::domains::media::http::handlers::library::listening_stats,
     );
     route.get(
+        "/media/showcase",
+        crate::domains::media::http::handlers::dossier::showcase_index,
+    );
+    route.get(
+        "/media/tracks/{id}/dossier",
+        crate::domains::media::http::handlers::dossier::show,
+    );
+    route
+        .put(
+            "/media/tracks/{id}/dossier",
+            crate::domains::media::http::handlers::dossier::upsert,
+        )
+        .middleware(Throttle::per_minute(30).bucket("media-dossier-write"))
+        .middleware(LimitBody::bytes(65536));
+    route
+        .post(
+            "/media/tracks/{id}/dossier/draft",
+            crate::domains::media::http::handlers::dossier::draft,
+        )
+        .middleware(Throttle::per_minute(10).bucket("media-dossier-draft"))
+        .middleware(LimitBody::bytes(512));
+    route
+        .put(
+            "/media/tracks/{id}/showcase-reaction",
+            crate::domains::media::http::handlers::dossier::react,
+        )
+        .middleware(Throttle::per_minute(60).bucket("media-showcase-react"))
+        .middleware(LimitBody::bytes(512));
+    route
+        .post(
+            "/media/tracks/{id}/comments",
+            crate::domains::media::http::handlers::dossier::store_comment,
+        )
+        .middleware(Throttle::per_minute(30).bucket("media-comments-write"))
+        .middleware(LimitBody::bytes(4096));
+    route
+        .delete(
+            "/media/tracks/{id}/comments/{comment_id}",
+            crate::domains::media::http::handlers::dossier::destroy_comment,
+        )
+        .middleware(LimitBody::bytes(256));
+    route.get(
         "/media/playlist-folders",
         crate::domains::media::http::handlers::playlists::list_folders,
     );

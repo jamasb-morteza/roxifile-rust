@@ -3,12 +3,17 @@ import {
     clearPlaybackResume,
     computeCrossfadeGains,
     DEFAULT_VISUALIZER_PREFERENCES,
+    EQUALIZER_BAND_FREQUENCIES,
+    EQUALIZER_PRESETS,
+    loadEqualizerPreset,
     loadPlaybackResume,
     loadVisualizerPreferences,
+    saveEqualizerPreset,
     savePlaybackResume,
     saveVisualizerPreferences,
     syncMediaSession,
     parsePlaybackSyncEvent,
+    type EqualizerPresetId,
     type MediaSessionLike,
     type VisualizerPreferences,
 } from '../../lib/media-player-engine';
@@ -29,6 +34,17 @@ export type UseMusicPlayerOptions = {
 };
 
 const OWNER_EVENT = 'roxifile:offline-owner-change';
+export const TRACK_META_UPDATED_EVENT = 'roxifile:music-track-updated';
+
+export type TrackMetaPatch = {
+    favorite?: boolean;
+    rating?: number | null;
+    hasLyrics?: boolean;
+    hasDossier?: boolean;
+    commentCount?: number;
+};
+
+export type SleepTimerMode = 'off' | 'minutes' | 'end_of_track';
 
 function safeStorage(): Storage | null {
     try {
@@ -45,7 +61,7 @@ export function useMusicPlayer(options?: UseMusicPlayerOptions) {
 
     const audio = useRef<HTMLAudioElement>(null);
     const crossfadeAudio = useRef<HTMLAudioElement>(null);
-    const graph = useRef<{ context: AudioContext; analyser: AnalyserNode } | null>(null);
+    const graph = useRef<{ context: AudioContext; analyser: AnalyserNode; eqFilters: BiquadFilterNode[] } | null>(null);
     const sequence = useRef(0);
     const tabId = useRef(
         typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
@@ -72,6 +88,14 @@ export function useMusicPlayer(options?: UseMusicPlayerOptions) {
     const [repeat, setRepeat] = useState<RepeatMode>('off');
     const [shuffle, setShuffle] = useState(false);
     const [crossfadeSeconds, setCrossfadeSecondsState] = useState(0);
+    const [playbackRate, setPlaybackRateState] = useState(1);
+    const [eqPreset, setEqPresetState] = useState<EqualizerPresetId>(() => {
+        const storage = safeStorage();
+        return ownerKey && storage ? loadEqualizerPreset(storage, ownerKey) : 'flat';
+    });
+    const [sleepTimerMode, setSleepTimerMode] = useState<SleepTimerMode>('off');
+    const [sleepTimerEndsAtMs, setSleepTimerEndsAtMs] = useState<number | null>(null);
+    const [sleepTimerRemainingSeconds, setSleepTimerRemainingSeconds] = useState<number | null>(null);
     const [panel, setPanel] = useState<'queue' | 'player' | null>(null);
     const [analyser, setAnalyser] = useState<AnalyserNode | null>(null);
     const [visualizerPrefs, setVisualizerPrefs] = useState<VisualizerPreferences>(() => {
@@ -89,6 +113,9 @@ export function useMusicPlayer(options?: UseMusicPlayerOptions) {
     const repeatRef = useRef<RepeatMode>('off');
     const shuffleRef = useRef(false);
     const crossfadeRef = useRef(0);
+    const playbackRateRef = useRef(1);
+    const eqPresetRef = useRef<EqualizerPresetId>(eqPreset);
+    const sleepTimerModeRef = useRef<SleepTimerMode>('off');
 
     trackRef.current = track;
     queueRef.current = queue;
@@ -100,6 +127,9 @@ export function useMusicPlayer(options?: UseMusicPlayerOptions) {
     repeatRef.current = repeat;
     shuffleRef.current = shuffle;
     crossfadeRef.current = crossfadeSeconds;
+    playbackRateRef.current = playbackRate;
+    eqPresetRef.current = eqPreset;
+    sleepTimerModeRef.current = sleepTimerMode;
 
     const effectiveVolume = useCallback(() => (mutedRef.current ? 0 : volumeRef.current), []);
 
@@ -213,12 +243,39 @@ export function useMusicPlayer(options?: UseMusicPlayerOptions) {
         setPanel(null);
         setRepeat('off');
         setShuffle(false);
+        setSleepTimerMode('off');
+        setSleepTimerEndsAtMs(null);
+        setSleepTimerRemainingSeconds(null);
     }, [cancelCrossfade, ownerKey, revokeBlobUrl]);
+
+    useEffect(() => {
+        if (sleepTimerMode !== 'minutes' || sleepTimerEndsAtMs === null) {
+            setSleepTimerRemainingSeconds(null);
+            return;
+        }
+        const tick = () => {
+            const left = Math.max(0, Math.ceil((sleepTimerEndsAtMs - Date.now()) / 1000));
+            setSleepTimerRemainingSeconds(left);
+            if (left <= 0) {
+                cancelCrossfade();
+                audio.current?.pause();
+                setPlaying(false);
+                setLoading(false);
+                setSleepTimerMode('off');
+                setSleepTimerEndsAtMs(null);
+                persistSnapshot({ isPlaying: false });
+            }
+        };
+        tick();
+        const id = window.setInterval(tick, 1000);
+        return () => window.clearInterval(id);
+    }, [cancelCrossfade, persistSnapshot, sleepTimerEndsAtMs, sleepTimerMode]);
 
     useEffect(() => {
         const storage = safeStorage();
         if (!ownerKey || !storage) return;
         setVisualizerPrefs(loadVisualizerPreferences(storage, ownerKey));
+        setEqPresetState(loadEqualizerPreset(storage, ownerKey));
         const snapshot = loadPlaybackResume(storage, ownerKey);
         if (!snapshot) return;
         setVolume(snapshot.volume);
@@ -379,11 +436,30 @@ export function useMusicPlayer(options?: UseMusicPlayerOptions) {
                 const node = pending.createAnalyser();
                 node.fftSize = visualizerPrefs.fftSize;
                 node.smoothingTimeConstant = visualizerPrefs.smoothing;
+                const gains = EQUALIZER_PRESETS[eqPresetRef.current].gains;
+                const eqFilters = EQUALIZER_BAND_FREQUENCIES.map((freq, idx) => {
+                    const filter = pending!.createBiquadFilter();
+                    filter.type =
+                        idx === 0
+                            ? 'lowshelf'
+                            : idx === EQUALIZER_BAND_FREQUENCIES.length - 1
+                              ? 'highshelf'
+                              : 'peaking';
+                    filter.frequency.value = freq;
+                    filter.Q.value = 1.0;
+                    filter.gain.value = gains[idx];
+                    return filter;
+                });
+                for (let i = 0; i < eqFilters.length - 1; i++) {
+                    eqFilters[i].connect(eqFilters[i + 1]);
+                }
+                eqFilters[eqFilters.length - 1].connect(node);
                 node.connect(pending.destination);
-                pending.createMediaElementSource(element).connect(node);
-                graph.current = { context: pending, analyser: node };
+                pending.createMediaElementSource(element).connect(eqFilters[0]);
+                graph.current = { context: pending, analyser: node, eqFilters };
                 setAnalyser(node);
-                if (crossfadeAudio.current) pending.createMediaElementSource(crossfadeAudio.current).connect(node);
+                if (crossfadeAudio.current)
+                    pending.createMediaElementSource(crossfadeAudio.current).connect(eqFilters[0]);
             } else {
                 await graph.current.context.resume();
             }
@@ -460,6 +536,7 @@ export function useMusicPlayer(options?: UseMusicPlayerOptions) {
                 audio.current.src = resolved.src;
                 audio.current.volume = volumeRef.current;
                 audio.current.muted = mutedRef.current;
+                audio.current.playbackRate = playbackRateRef.current;
                 play(audio.current, token);
             });
         },
@@ -668,6 +745,7 @@ export function useMusicPlayer(options?: UseMusicPlayerOptions) {
         secondary.src = incoming.source;
         secondary.volume = 0;
         secondary.muted = mutedRef.current;
+        secondary.playbackRate = playbackRateRef.current;
         const startedAt = Date.now();
 
         void secondary
@@ -712,6 +790,7 @@ export function useMusicPlayer(options?: UseMusicPlayerOptions) {
                         audio.current.src = incoming.source;
                         audio.current.volume = volumeRef.current;
                         audio.current.muted = mutedRef.current;
+                        audio.current.playbackRate = playbackRateRef.current;
                         persistSnapshot({ track: incoming, positionSeconds: resumePos, isPlaying: true });
                         play(audio.current, token);
                     }
@@ -762,6 +841,115 @@ export function useMusicPlayer(options?: UseMusicPlayerOptions) {
             ) as MediaSessionLike | undefined;
             syncMediaSession(session, null, false);
         };
+    }, []);
+
+    const setPlaybackRate = useCallback((rate: number) => {
+        if (!Number.isFinite(rate)) return;
+        const clamped = Math.max(0.5, Math.min(2.5, Math.round(rate * 100) / 100));
+        setPlaybackRateState(clamped);
+        playbackRateRef.current = clamped;
+        if (audio.current) audio.current.playbackRate = clamped;
+        if (crossfadeAudio.current) crossfadeAudio.current.playbackRate = clamped;
+    }, []);
+
+    const setEqPreset = useCallback(
+        (preset: EqualizerPresetId) => {
+            setEqPresetState(preset);
+            eqPresetRef.current = preset;
+            const gains = EQUALIZER_PRESETS[preset].gains;
+            if (graph.current) {
+                graph.current.eqFilters.forEach((filter, idx) => {
+                    filter.gain.value = gains[idx];
+                });
+            } else if (preset !== 'flat') {
+                void enableWaveform();
+            }
+            if (ownerKey) {
+                const storage = safeStorage();
+                if (storage) {
+                    try {
+                        saveEqualizerPreset(storage, ownerKey, preset);
+                    } catch {
+                        // Ignore storage errors.
+                    }
+                }
+            }
+        },
+        [enableWaveform, ownerKey],
+    );
+
+    const setSleepTimerMinutes = useCallback((minutes: number) => {
+        if (!Number.isFinite(minutes) || minutes <= 0) {
+            setSleepTimerMode('off');
+            setSleepTimerEndsAtMs(null);
+            setSleepTimerRemainingSeconds(null);
+            return;
+        }
+        const mins = Math.min(240, Math.round(minutes));
+        setSleepTimerMode('minutes');
+        setSleepTimerEndsAtMs(Date.now() + mins * 60_000);
+        setSleepTimerRemainingSeconds(mins * 60);
+    }, []);
+
+    const setSleepTimerEndOfTrack = useCallback(() => {
+        setSleepTimerMode('end_of_track');
+        setSleepTimerEndsAtMs(null);
+        setSleepTimerRemainingSeconds(null);
+    }, []);
+
+    const playNextInQueue = useCallback((item: MusicTrack) => {
+        setQueue((prev) => {
+            const current = trackRef.current;
+            if (!current) {
+                original.current = [item];
+                return [item];
+            }
+            if (item.id === current.id) return prev;
+            const without = prev.filter((t) => t.id !== item.id);
+            const idx = without.findIndex((t) => t.id === current.id);
+            const next =
+                idx >= 0 ? [...without.slice(0, idx + 1), item, ...without.slice(idx + 1)] : [...without, item];
+            original.current = next;
+            return next;
+        });
+    }, []);
+
+    const removeFromQueue = useCallback((trackId: string) => {
+        if (trackRef.current?.id === trackId) return;
+        setQueue((prev) => {
+            const next = prev.filter((t) => t.id !== trackId);
+            original.current = original.current.filter((t) => t.id !== trackId);
+            return next;
+        });
+    }, []);
+
+    const moveInQueue = useCallback((trackId: string, direction: 'up' | 'down') => {
+        setQueue((prev) => {
+            const idx = prev.findIndex((t) => t.id === trackId);
+            if (idx < 0) return prev;
+            const swap = direction === 'up' ? idx - 1 : idx + 1;
+            if (swap < 0 || swap >= prev.length) return prev;
+            const next = [...prev];
+            [next[idx], next[swap]] = [next[swap], next[idx]];
+            original.current = next;
+            return next;
+        });
+    }, []);
+
+    const clearUpcomingQueue = useCallback(() => {
+        const current = trackRef.current;
+        if (!current) return;
+        setQueue([current]);
+        original.current = [current];
+    }, []);
+
+    const updateTrackMeta = useCallback((trackId: string, patch: TrackMetaPatch) => {
+        setTrack((prev) => (prev && prev.id === trackId ? { ...prev, ...patch } : prev));
+        setQueue((prev) => prev.map((t) => (t.id === trackId ? { ...t, ...patch } : t)));
+        original.current = original.current.map((t) => (t.id === trackId ? { ...t, ...patch } : t));
+        if (typeof window !== 'undefined') {
+            window.dispatchEvent(new CustomEvent(TRACK_META_UPDATED_EVENT, { detail: { trackId, ...patch } }));
+        }
     }, []);
 
     // Read authoritative media events rather than estimating playback time.
@@ -815,6 +1003,15 @@ export function useMusicPlayer(options?: UseMusicPlayerOptions) {
                     skipped: false,
                 });
             }
+            if (sleepTimerModeRef.current === 'end_of_track') {
+                cancelCrossfade();
+                setPlaying(false);
+                setLoading(false);
+                setSleepTimerMode('off');
+                setSleepTimerEndsAtMs(null);
+                persistSnapshot({ isPlaying: false });
+                return;
+            }
             step(1, true);
         },
         onError: () => {
@@ -843,6 +1040,10 @@ export function useMusicPlayer(options?: UseMusicPlayerOptions) {
         repeat,
         shuffle,
         crossfadeSeconds,
+        playbackRate,
+        eqPreset,
+        sleepTimerMode,
+        sleepTimerRemainingSeconds,
         panel,
         analyser,
         visualizerPrefs,
@@ -855,6 +1056,15 @@ export function useMusicPlayer(options?: UseMusicPlayerOptions) {
         toggleMute,
         toggleShuffle,
         setCrossfadeSeconds,
+        setPlaybackRate,
+        setEqPreset,
+        setSleepTimerMinutes,
+        setSleepTimerEndOfTrack,
+        playNextInQueue,
+        removeFromQueue,
+        moveInQueue,
+        clearUpcomingQueue,
+        updateTrackMeta,
         updateVisualizerPrefs,
         setPanel,
         enableWaveform,
