@@ -4748,7 +4748,7 @@ try {
     await wait(row('file:7') + '?.innerText.includes("Renamed.txt") && !document.querySelector("dialog")');
     await clickRow('file:7');
     await button('Properties');
-    await wait('document.querySelector("dialog")?.innerText.includes("Not managed by RoxiFile")');
+    await wait('document.querySelector("dialog")?.innerText.includes("Standard (server-searchable)")');
     await wait('document.querySelector("dialog")?.innerText.includes("#42")');
     await button('Add field', 'document.querySelector("dialog")');
     await input('dialog input[dir="ltr"]', 'project');

@@ -9,6 +9,7 @@ import {
     galleryDayKey,
     galleryItemTimestamp,
     groupGalleryItemsByDate,
+    normalizeGalleryDensity,
     type GalleryExifSummary,
     type GalleryItemSummary,
 } from '../../resources/js/lib/gallery-helpers.ts';
@@ -106,4 +107,11 @@ void test('EXIF formatters deduplicate make/model and omit absent fields', () =>
     assert.equal(formatExifExposure(empty), null);
     assert.equal(formatExifDimensions(empty), null);
     assert.equal(formatExifCoordinates(empty), null);
+});
+
+void test('normalizeGalleryDensity accepts cozy/compact and falls back safely', () => {
+    assert.equal(normalizeGalleryDensity('compact'), 'compact');
+    assert.equal(normalizeGalleryDensity('cozy'), 'cozy');
+    assert.equal(normalizeGalleryDensity('dense'), 'cozy');
+    assert.equal(normalizeGalleryDensity(null, 'compact'), 'compact');
 });

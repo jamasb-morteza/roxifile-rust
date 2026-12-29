@@ -2123,7 +2123,7 @@ function FileManager({
                         </div>
                     </div>
                     <div
-                        className="flex h-10 items-center gap-1 rounded-xl border border-border/75 bg-card/95 px-1.5 shadow-2xs backdrop-blur-sm sm:gap-1.5"
+                        className="flex h-10 items-center gap-0.5 rounded-xl border border-border/75 bg-card/95 px-1 shadow-2xs backdrop-blur-sm sm:gap-1.5 sm:px-1.5"
                         role="toolbar"
                         aria-label={t('File actions', 'عملیات فایل')}
                     >
@@ -2131,6 +2131,7 @@ function FileManager({
                             <IconButton
                                 label={t('Active files', 'فایل‌های فعال')}
                                 icon={ArrowLeft}
+                                className="max-[360px]:size-7"
                                 disabled={unavailable || !!action}
                                 onClick={() => go(directory, false)}
                             />
@@ -2143,7 +2144,7 @@ function FileManager({
                                     variant="default"
                                     aria-label={t('Upload', 'بارگذاری')}
                                     title={t('Upload', 'بارگذاری')}
-                                    className="h-8 shrink-0 gap-1.5 rounded-lg px-2.5 shadow-2xs max-md:size-8 max-md:px-0"
+                                    className="h-8 shrink-0 gap-1.5 rounded-lg px-2.5 shadow-2xs max-md:size-8 max-md:px-0 max-[360px]:size-7"
                                     disabled={unavailable || !!action}
                                     onClick={() => window.dispatchEvent(new Event('roxifile:open-upload'))}
                                 >
@@ -2156,14 +2157,17 @@ function FileManager({
                                     variant="outline"
                                     aria-label={label('create')}
                                     title={label('create')}
-                                    className="h-8 shrink-0 gap-1.5 rounded-lg border-amber-500/30 bg-amber-500/[0.06] px-2.5 text-amber-700 hover:bg-amber-500/12 hover:text-amber-800 max-md:size-8 max-md:px-0 dark:text-amber-300"
+                                    className="h-8 shrink-0 gap-1.5 rounded-lg border-amber-500/30 bg-amber-500/[0.06] px-2.5 text-amber-700 hover:bg-amber-500/12 hover:text-amber-800 max-md:size-8 max-md:px-0 max-[360px]:size-7 dark:text-amber-300"
                                     disabled={unavailable || !!action}
                                     onClick={() => begin({ kind: 'create' })}
                                 >
                                     <FolderPlus className="size-3.5 shrink-0" aria-hidden="true" />
                                     <span className="max-md:sr-only">{label('create')}</span>
                                 </Button>
-                                <span aria-hidden="true" className="mx-0.5 h-4 w-px shrink-0 bg-border/80" />
+                                <span
+                                    aria-hidden="true"
+                                    className="mx-0.5 h-4 w-px shrink-0 bg-border/80 max-[360px]:mx-0"
+                                />
                             </>
                         )}
                         {!trash && (
@@ -2171,18 +2175,21 @@ function FileManager({
                                 <IconButton
                                     label={label('copy')}
                                     icon={Copy}
+                                    className="max-[360px]:size-7"
                                     disabled={unavailable || !selection.length}
                                     onClick={() => bulk('copy')}
                                 />
                                 <IconButton
                                     label={label('move')}
                                     icon={FolderInput}
+                                    className="max-[360px]:size-7"
                                     disabled={unavailable || !selection.length}
                                     onClick={() => bulk('move')}
                                 />
                                 <IconButton
                                     label={label('rename')}
                                     icon={Pencil}
+                                    className="max-[360px]:size-7"
                                     disabled={unavailable || selection.length !== 1}
                                     onClick={() => begin({ kind: 'rename', item: selection[0] })}
                                 />
@@ -2191,6 +2198,7 @@ function FileManager({
                         <IconButton
                             label={label(trash ? 'restore' : 'trash')}
                             icon={trash ? RotateCcw : Trash2}
+                            className="max-[360px]:size-7"
                             disabled={unavailable || !selection.length}
                             onClick={() => bulk(trash ? 'restore' : 'trash')}
                         />
@@ -2198,12 +2206,12 @@ function FileManager({
                             <IconButton
                                 label={label('purge')}
                                 icon={Trash2}
-                                className="text-danger-text"
+                                className="text-danger-text max-[360px]:size-7"
                                 disabled={unavailable || !selection.length}
                                 onClick={() => bulk('purge')}
                             />
                         )}
-                        <div className="ms-auto flex items-center gap-1">
+                        <div className="ms-auto flex items-center gap-0.5 sm:gap-1">
                             {entries.length > 0 && (
                                 <div className="relative hidden w-36 lg:block xl:w-48">
                                     <Search
@@ -2273,6 +2281,7 @@ function FileManager({
                             <IconButton
                                 label={t('Refresh', 'تازه‌سازی')}
                                 icon={RefreshCw}
+                                className="max-[360px]:size-7"
                                 disabled={busy || !!action}
                                 onClick={refresh}
                             />
@@ -2280,7 +2289,7 @@ function FileManager({
                         <DropdownMenu>
                             <DropdownMenuTrigger
                                 render={<Button type="button" variant="ghost" size="icon" />}
-                                className="size-8 shrink-0"
+                                className="size-8 shrink-0 max-[360px]:size-7"
                                 aria-label={t('File tools', 'ابزارهای فایل')}
                                 title={t('File tools', 'ابزارهای فایل')}
                                 disabled={unavailable || !!action}

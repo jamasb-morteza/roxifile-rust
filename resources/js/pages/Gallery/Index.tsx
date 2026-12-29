@@ -6,17 +6,23 @@ import {
     Download,
     Folder,
     FolderPlus,
+    Grid3x3,
     HardDriveDownload,
     Heart,
     Image as ImageIcon,
     Images,
     Info,
+    LayoutGrid,
     Pencil,
+    Play,
     RefreshCw,
     ScanSearch,
+    Search,
     Trash2,
     Video,
     X,
+    ZoomIn,
+    ZoomOut,
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { toast } from '@ui-sdk/react/toast';
@@ -26,9 +32,12 @@ import { Badge } from '@/components/ui/badge';
 import { Button, buttonVariants } from '@/components/ui/button';
 import { IconBadge } from '@/components/ui/icon-badge';
 import { Input } from '@/components/ui/input';
+import { PaginationBar } from '@/components/ui/PaginationBar';
+import { SegmentedControl, SegmentedControlItem } from '@/components/ui/segmented-control';
+import { AppSelect } from '@/components/ui/select';
 import { Spinner } from '@/components/ui/spinner';
 import { useNavigationGuard } from '@/layouts/navigation-guard';
-import { errorLabel, json, mutate } from '@/lib/catalog-ui';
+import { appendUniqueById, errorLabel, json, mutate, normalizePageSize, type PageSizeOption } from '@/lib/catalog-ui';
 import {
     formatExifCamera,
     formatExifCoordinates,
@@ -37,7 +46,9 @@ import {
     formatGalleryDayHeading,
     galleryMonthKey,
     groupGalleryItemsByDate,
+    normalizeGalleryDensity,
     type GalleryAlbumSummary,
+    type GalleryDensity,
     type GalleryExifSummary,
     type GalleryItemSummary,
 } from '@/lib/gallery-helpers';
@@ -123,6 +134,28 @@ export default function GalleryIndex() {
     });
     const offlineSupported = isOfflineSupported();
 
+    const GALLERY_PER_PAGE_KEY = 'roxifile.gallery.per_page';
+    const GALLERY_DENSITY_KEY = 'roxifile.gallery.density';
+    const [perPage, setPerPage] = useState<PageSizeOption>(() => {
+        try {
+            return normalizePageSize(localStorage.getItem(GALLERY_PER_PAGE_KEY), 50);
+        } catch {
+            return 50;
+        }
+    });
+    const [density, setDensity] = useState<GalleryDensity>(() => {
+        try {
+            return normalizeGalleryDensity(localStorage.getItem(GALLERY_DENSITY_KEY), 'cozy');
+        } catch {
+            return 'cozy';
+        }
+    });
+    const [page, setPage] = useState(1);
+    const [loadedToPage, setLoadedToPage] = useState(1);
+    const [hasMore, setHasMore] = useState(false);
+    const [loadingMore, setLoadingMore] = useState(false);
+    const [autoLoadPaused, setAutoLoadPaused] = useState(false);
+    const loadMoreAbortRef = useRef<AbortController | null>(null);
     const [items, setItems] = useState<GalleryItemSummary[]>([]);
     const [albums, setAlbums] = useState<GalleryAlbumSummary[]>([]);
     const [total, setTotal] = useState(0);
@@ -133,6 +166,7 @@ export default function GalleryIndex() {
     const [search, setSearch] = useState('');
     const [monthFilter, setMonthFilter] = useState(monthParam);
     const [viewerIndex, setViewerIndex] = useState<number | null>(null);
+    const [viewerZoomed, setViewerZoomed] = useState(false);
     const [showMetadata, setShowMetadata] = useState(false);
     const [exifBusyId, setExifBusyId] = useState<string | null>(null);
     const [exifNotice, setExifNotice] = useState<string | null>(null);
@@ -158,6 +192,27 @@ export default function GalleryIndex() {
 
     useNavigationGuard(busy);
 
+    const handlePerPageChange = useCallback((next: PageSizeOption) => {
+        try {
+            localStorage.setItem(GALLERY_PER_PAGE_KEY, String(next));
+        } catch {
+            // Storage may be unavailable in private browsing.
+        }
+        setPerPage(next);
+        setPage(1);
+        setLoadedToPage(1);
+        setAutoLoadPaused(false);
+    }, []);
+
+    const handleDensityChange = useCallback((next: GalleryDensity) => {
+        setDensity(next);
+        try {
+            localStorage.setItem(GALLERY_DENSITY_KEY, next);
+        } catch {
+            // Storage may be unavailable in private browsing.
+        }
+    }, []);
+
     useEffect(() => {
         setMonthFilter(monthParam);
     }, [monthParam]);
@@ -168,6 +223,18 @@ export default function GalleryIndex() {
         setConfirmDeleteAlbum(false);
         setExifNotice(null);
     }, [activeAlbumId, albumsView, offlineOnly, kind, favoriteOnly]);
+
+    useEffect(() => {
+        setPage(1);
+        setLoadedToPage(1);
+        setAutoLoadPaused(false);
+    }, [activeAlbumId, albumsView, offlineOnly, kind, favoriteOnly, monthFilter, search]);
+
+    useEffect(() => {
+        return () => {
+            loadMoreAbortRef.current?.abort();
+        };
+    }, []);
 
     useEffect(() => {
         if (pageObj.props.offline_owner) setGalleryOwner(pageObj.props.offline_owner);
@@ -257,10 +324,14 @@ export default function GalleryIndex() {
     }, [loadAlbums, offlineOnly]);
 
     const loadGallery = useCallback(async () => {
+        loadMoreAbortRef.current?.abort();
+        setLoadingMore(false);
+        setAutoLoadPaused(false);
         if (offlineOnly) {
             setLoading(true);
             setError(null);
             await loadOfflineRecords();
+            setHasMore(false);
             setLoading(false);
             return;
         }
@@ -268,6 +339,7 @@ export default function GalleryIndex() {
             setLoading(true);
             setError(null);
             await loadAlbums();
+            setHasMore(false);
             setLoading(false);
             return;
         }
@@ -280,10 +352,13 @@ export default function GalleryIndex() {
             if (activeAlbumId) params.set('album_id', activeAlbumId);
             if (monthFilter) params.set('month', monthFilter);
             if (search.trim()) params.set('q', search.trim());
-            params.set('per_page', '48');
+            params.set('page', String(page));
+            params.set('per_page', String(perPage));
             const res = await json<GalleryListResponse>(`/media/gallery?${params.toString()}`);
             setItems(res.data);
             setTotal(res.total);
+            setHasMore(Boolean(res.has_more));
+            setLoadedToPage(res.page || page);
         } catch (err) {
             setError(errorLabel(err, locale));
         } finally {
@@ -299,6 +374,62 @@ export default function GalleryIndex() {
         locale,
         monthFilter,
         offlineOnly,
+        page,
+        perPage,
+        search,
+    ]);
+
+    const loadMoreGallery = useCallback(async () => {
+        if (loading || loadingMore || !hasMore || offlineOnly || albumsView) return;
+        loadMoreAbortRef.current?.abort();
+        const controller = new AbortController();
+        loadMoreAbortRef.current = controller;
+        setLoadingMore(true);
+        setAutoLoadPaused(false);
+        try {
+            const nextPage = loadedToPage + 1;
+            const params = new URLSearchParams();
+            if (kind) params.set('kind', kind);
+            if (favoriteOnly) params.set('favorite', 'true');
+            if (activeAlbumId) params.set('album_id', activeAlbumId);
+            if (monthFilter) params.set('month', monthFilter);
+            if (search.trim()) params.set('q', search.trim());
+            params.set('page', String(nextPage));
+            params.set('per_page', String(perPage));
+            const res = await json<GalleryListResponse>(`/media/gallery?${params.toString()}`, {
+                signal: controller.signal,
+            });
+            if (controller.signal.aborted) return;
+            if (res.data.length === 0) {
+                setHasMore(false);
+                setAutoLoadPaused(true);
+                return;
+            }
+            setItems((prev) => appendUniqueById(prev, res.data));
+            setTotal(res.total);
+            setHasMore(Boolean(res.has_more));
+            setLoadedToPage(res.page || nextPage);
+        } catch (err) {
+            if (!controller.signal.aborted) {
+                setAutoLoadPaused(true);
+                setError(errorLabel(err, locale));
+            }
+        } finally {
+            if (!controller.signal.aborted) setLoadingMore(false);
+        }
+    }, [
+        activeAlbumId,
+        albumsView,
+        favoriteOnly,
+        hasMore,
+        kind,
+        loadedToPage,
+        loading,
+        loadingMore,
+        locale,
+        monthFilter,
+        offlineOnly,
+        perPage,
         search,
     ]);
 
@@ -413,6 +544,7 @@ export default function GalleryIndex() {
 
     useEffect(() => {
         setExifNotice(null);
+        setViewerZoomed(false);
     }, [viewerItem?.id]);
 
     useEffect(() => {
@@ -743,13 +875,13 @@ export default function GalleryIndex() {
             <article
                 key={item.id}
                 data-gallery-item={item.id}
-                className={`group relative overflow-hidden rounded-xl border bg-card shadow-xs transition-all hover:border-primary/40 hover:shadow-sm ${
+                className={`group relative overflow-hidden rounded-2xl border bg-card shadow-2xs hover:border-primary/40 hover:shadow-sm ${
                     isSelected ? 'border-primary ring-2 ring-primary/30' : 'border-border/75'
                 }`}
             >
                 {!offlineOnly && (
                     <label
-                        className="absolute end-1.5 top-1.5 z-10 flex size-6 cursor-pointer items-center justify-center rounded-md bg-background/85 shadow-xs backdrop-blur-xs"
+                        className="absolute end-2 top-2 z-10 flex size-6 cursor-pointer items-center justify-center rounded-lg bg-background/90 shadow-xs ring-1 ring-border/60"
                         aria-label={t(`Select ${item.name}`, `انتخاب ${item.name}`)}
                     >
                         <input
@@ -765,34 +897,44 @@ export default function GalleryIndex() {
                     <span
                         data-gallery-offline="true"
                         aria-label={t('Available offline', 'در دسترس آفلاین')}
-                        className="pointer-events-none absolute start-1.5 top-1.5 z-10 inline-flex items-center gap-0.5 rounded-full bg-emerald-600/90 px-1.5 py-0.5 text-[10px] font-medium text-white shadow-xs"
+                        className="pointer-events-none absolute start-2 top-2 z-10 inline-flex items-center gap-0.5 rounded-full bg-emerald-600/90 px-1.5 py-0.5 text-[10px] font-medium text-white shadow-xs"
                     >
                         <HardDriveDownload className="size-2.5" aria-hidden="true" />
                     </span>
                 )}
                 <button
                     type="button"
-                    className="block aspect-square w-full overflow-hidden bg-muted/40 text-start focus-visible:outline-2 focus-visible:outline-ring"
+                    className="relative block aspect-square w-full overflow-hidden bg-muted/40 text-start focus-visible:outline-2 focus-visible:outline-ring"
                     aria-label={t(`Open ${item.name}`, `باز کردن ${item.name}`)}
                     onClick={() => {
                         setShowMetadata(false);
+                        setViewerZoomed(false);
                         setViewerIndex(idx);
                     }}
                 >
                     {isVideo ? (
-                        <div className="flex h-full w-full flex-col items-center justify-center gap-2 p-2 text-muted-foreground">
-                            <IconBadge icon={Video} tone="rose" size="lg" />
-                            <span className="max-w-full truncate text-[11px]">{item.name}</span>
+                        <div className="relative flex h-full w-full flex-col items-center justify-center gap-2 bg-gradient-to-br from-slate-900 via-slate-800 to-rose-950/90 p-2 text-white">
+                            <span className="flex size-11 items-center justify-center rounded-full bg-white/15 ring-1 ring-white/25 transition-transform duration-300 group-hover:scale-105">
+                                <Play className="size-5 translate-x-px fill-current" aria-hidden="true" />
+                            </span>
+                            <span className="rounded-md bg-black/45 px-1.5 py-0.5 font-mono text-[9px] font-semibold uppercase tracking-wider text-white/90">
+                                VIDEO
+                            </span>
                         </div>
                     ) : thumbSrc ? (
-                        <img src={thumbSrc} alt={item.name} loading="lazy" className="h-full w-full object-cover" />
+                        <img
+                            src={thumbSrc}
+                            alt={item.name}
+                            loading="lazy"
+                            className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-[1.03]"
+                        />
                     ) : (
                         <div className="flex h-full w-full items-center justify-center text-muted-foreground">
                             <Spinner className="size-4 text-primary" aria-hidden="true" />
                         </div>
                     )}
                 </button>
-                <div className="flex items-center justify-between gap-0.5 px-2 py-1.5">
+                <div className="flex items-center justify-between gap-0.5 px-2.5 py-1.5">
                     <span className="min-w-0 flex-1 truncate text-xs font-medium">{item.name}</span>
                     {activeAlbumId && !offlineOnly && (
                         <>
@@ -896,37 +1038,44 @@ export default function GalleryIndex() {
             <Head title={heading} />
             <div className="workspace-frame workspace-page">
                 <header className="workspace-heading">
-                    <div className="min-w-0 space-y-1">
-                        {activeAlbumId && (
-                            <Button
-                                type="button"
-                                size="sm"
-                                variant="ghost"
-                                className="-ms-2 mb-1 h-7 gap-1 px-2 text-xs text-muted-foreground"
-                                onClick={() => router.visit('/gallery?view=albums')}
-                            >
-                                <ArrowLeft className="size-3.5 rtl:rotate-180" aria-hidden="true" />
-                                {t('All albums', 'همه آلبوم‌ها')}
-                            </Button>
-                        )}
-                        <h1 className="page-title">{heading}</h1>
-                        <p className="text-sm text-muted-foreground">
-                            {activeAlbumId
-                                ? activeAlbum?.description ||
-                                  t(
-                                      'Removing an item from this album keeps the original file in your library.',
-                                      'حذف یک مورد از این آلبوم، فایل اصلی را در کتابخانه نگه می‌دارد.',
-                                  )
-                                : albumsView
-                                  ? t(
-                                        'Organize verified photos and videos into albums without duplicating files.',
-                                        'عکس‌ها و ویدیوهای تأییدشده را بدون کپی‌کردن فایل‌ها در آلبوم‌ها مرتب کنید.',
-                                    )
-                                  : t(
-                                        'Photos and videos from your verified storage library.',
-                                        'تصاویر و ویدیوهای تأییدشده در فضای ذخیره‌سازی شما.',
-                                    )}
-                        </p>
+                    <div className="flex min-w-0 items-start gap-2.5">
+                        <IconBadge
+                            icon={albumsView || activeAlbumId ? Folder : offlineOnly ? HardDriveDownload : Images}
+                            tone={albumsView || activeAlbumId ? 'amber' : 'emerald'}
+                            size="sm"
+                        />
+                        <div className="min-w-0 space-y-1">
+                            {activeAlbumId && (
+                                <Button
+                                    type="button"
+                                    size="sm"
+                                    variant="ghost"
+                                    className="-ms-2 mb-0.5 h-7 gap-1 px-2 text-xs text-muted-foreground"
+                                    onClick={() => router.visit('/gallery?view=albums')}
+                                >
+                                    <ArrowLeft className="size-3.5 rtl:rotate-180" aria-hidden="true" />
+                                    {t('All albums', 'همه آلبوم‌ها')}
+                                </Button>
+                            )}
+                            <h1 className="page-title">{heading}</h1>
+                            <p className="text-sm text-muted-foreground">
+                                {activeAlbumId
+                                    ? activeAlbum?.description ||
+                                      t(
+                                          'Removing an item from this album keeps the original file in your library.',
+                                          'حذف یک مورد از این آلبوم، فایل اصلی را در کتابخانه نگه می‌دارد.',
+                                      )
+                                    : albumsView
+                                      ? t(
+                                            'Organize verified photos and videos into albums without duplicating files.',
+                                            'عکس‌ها و ویدیوهای تأییدشده را بدون کپی‌کردن فایل‌ها در آلبوم‌ها مرتب کنید.',
+                                        )
+                                      : t(
+                                            'Photos and videos from your verified storage library.',
+                                            'تصاویر و ویدیوهای تأییدشده در فضای ذخیره‌سازی شما.',
+                                        )}
+                            </p>
+                        </div>
                     </div>
                     <div className="flex flex-wrap items-center gap-1.5">
                         {albumsView && (
@@ -985,7 +1134,10 @@ export default function GalleryIndex() {
                     </div>
                 </header>
 
-                <nav aria-label={t('Gallery views', 'بخش‌های گالری')} className="flex flex-wrap items-center gap-1.5">
+                <nav
+                    aria-label={t('Gallery views', 'بخش‌های گالری')}
+                    className="inline-flex w-fit max-w-full flex-wrap items-center gap-1 rounded-xl border border-border/75 bg-muted/45 p-1 shadow-2xs"
+                >
                     <Button
                         type="button"
                         size="sm"
@@ -1184,34 +1336,65 @@ export default function GalleryIndex() {
                     </div>
                 )}
 
-                <div className="flex flex-wrap items-center gap-2">
-                    <Input
-                        type="search"
-                        className="min-w-[12rem] flex-1"
-                        aria-label={t('Search gallery', 'جست‌وجو در گالری')}
-                        placeholder={
-                            albumsView
-                                ? t('Filter albums…', 'فیلتر آلبوم‌ها…')
-                                : t('Filter by filename or camera…', 'فیلتر بر اساس نام فایل یا دوربین…')
-                        }
-                        value={search}
-                        onChange={(e) => setSearch(e.target.value)}
-                    />
+                <div className="flex flex-wrap items-center gap-2 rounded-xl border border-border/75 bg-card p-2 shadow-2xs">
+                    <div className="relative min-w-[12rem] flex-1">
+                        <Search
+                            aria-hidden="true"
+                            className="pointer-events-none absolute start-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground"
+                        />
+                        <Input
+                            type="search"
+                            className="h-8 bg-muted/35 ps-8 text-xs"
+                            aria-label={t('Search gallery', 'جست‌وجو در گالری')}
+                            placeholder={
+                                albumsView
+                                    ? t('Filter albums…', 'فیلتر آلبوم‌ها…')
+                                    : t('Filter by filename or camera…', 'فیلتر بر اساس نام فایل یا دوربین…')
+                            }
+                            value={search}
+                            onChange={(e) => setSearch(e.target.value)}
+                        />
+                    </div>
                     {!offlineOnly && !albumsView && availableMonths.length > 0 && (
-                        <select
-                            data-gallery-month-filter
-                            aria-label={t('Filter by month', 'فیلتر بر اساس ماه')}
-                            value={monthFilter}
-                            onChange={(e) => setMonthFilter(e.target.value)}
-                            className="h-9 rounded-md border border-input bg-background px-2.5 text-xs text-foreground"
+                        <div className="w-36 shrink-0">
+                            <AppSelect
+                                data-gallery-month-filter
+                                aria-label={t('Filter by month', 'فیلتر بر اساس ماه')}
+                                size="sm"
+                                className="h-8 text-xs"
+                                value={monthFilter}
+                                onValueChange={setMonthFilter}
+                                options={[
+                                    { value: '', label: t('All dates', 'همه تاریخ‌ها') },
+                                    ...availableMonths.map((m) => ({ value: m, label: m })),
+                                ]}
+                            />
+                        </div>
+                    )}
+                    {!albumsView && (
+                        <SegmentedControl
+                            aria-label={t('Grid density', 'تراکم شبکه')}
+                            value={density}
+                            onValueChange={(next) => {
+                                if (next === 'cozy' || next === 'compact') handleDensityChange(next);
+                            }}
+                            className="hidden sm:inline-flex"
                         >
-                            <option value="">{t('All dates', 'همه تاریخ‌ها')}</option>
-                            {availableMonths.map((m) => (
-                                <option key={m} value={m}>
-                                    {m}
-                                </option>
-                            ))}
-                        </select>
+                            <SegmentedControlItem
+                                value="cozy"
+                                aria-label={t('Comfortable grid', 'نمای باز')}
+                                className="px-2 py-0.5"
+                            >
+                                <LayoutGrid className="size-3.5" aria-hidden="true" />
+                            </SegmentedControlItem>
+                            <SegmentedControlItem
+                                value="compact"
+                                aria-label={t('Compact grid', 'نمای فشرده')}
+                                className="px-2 py-0.5"
+                            >
+                                <Grid3x3 className="size-3.5" aria-hidden="true" />
+                            </SegmentedControlItem>
+                        </SegmentedControl>
                     )}
                     <Badge variant="secondary" className="tabular-nums">
                         {displayTotal}
@@ -1228,19 +1411,20 @@ export default function GalleryIndex() {
                         </span>
                         {albums.length > 0 ? (
                             <>
-                                <select
-                                    data-gallery-target-album
-                                    aria-label={t('Target album', 'آلبوم مقصد')}
-                                    value={targetAlbumId}
-                                    onChange={(e) => setTargetAlbumId(e.target.value)}
-                                    className="h-8 max-w-[12rem] rounded-md border border-input bg-background px-2 text-xs"
-                                >
-                                    {albums.map((album) => (
-                                        <option key={album.id} value={album.id}>
-                                            {album.name}
-                                        </option>
-                                    ))}
-                                </select>
+                                <div className="w-44 max-w-full shrink-0">
+                                    <AppSelect
+                                        data-gallery-target-album
+                                        aria-label={t('Target album', 'آلبوم مقصد')}
+                                        size="sm"
+                                        className="h-8 text-xs"
+                                        value={targetAlbumId}
+                                        onValueChange={setTargetAlbumId}
+                                        options={albums.map((album) => ({
+                                            value: album.id,
+                                            label: album.name,
+                                        }))}
+                                    />
+                                </div>
                                 <Button
                                     type="button"
                                     size="sm"
@@ -1302,29 +1486,41 @@ export default function GalleryIndex() {
                                         type="button"
                                         data-gallery-album-card={album.id}
                                         onClick={() => router.visit(`/gallery?album=${album.id}`)}
-                                        className="group overflow-hidden rounded-xl border border-border/75 bg-card text-start shadow-xs transition-all hover:border-primary/40 hover:shadow-sm focus-visible:outline-2 focus-visible:outline-ring"
+                                        className="group overflow-hidden rounded-2xl border border-border/75 bg-card text-start shadow-2xs hover:border-primary/40 hover:shadow-sm focus-visible:outline-2 focus-visible:outline-ring"
                                     >
-                                        <div className="aspect-square w-full overflow-hidden bg-muted/40">
+                                        <div className="relative aspect-square w-full overflow-hidden bg-muted/40">
                                             {album.cover_preview_url ? (
-                                                <img
-                                                    src={album.cover_preview_url}
-                                                    alt={album.name}
-                                                    loading="lazy"
-                                                    className="h-full w-full object-cover"
-                                                />
+                                                <>
+                                                    <img
+                                                        src={album.cover_preview_url}
+                                                        alt={album.name}
+                                                        loading="lazy"
+                                                        className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-[1.03]"
+                                                    />
+                                                    <div
+                                                        aria-hidden="true"
+                                                        className="pointer-events-none absolute inset-x-0 bottom-0 h-12 bg-gradient-to-t from-black/45 to-transparent"
+                                                    />
+                                                </>
                                             ) : (
                                                 <div className="flex h-full w-full items-center justify-center text-muted-foreground">
                                                     <IconBadge icon={Folder} tone="amber" size="lg" />
                                                 </div>
                                             )}
-                                        </div>
-                                        <div className="flex items-center justify-between gap-2 px-2.5 py-2">
-                                            <span className="min-w-0 flex-1 truncate text-xs font-medium">
-                                                {album.name}
-                                            </span>
-                                            <Badge variant="secondary" className="shrink-0 tabular-nums">
+                                            <Badge
+                                                variant="secondary"
+                                                className="absolute bottom-2 end-2 bg-background/90 text-[10px] tabular-nums shadow-xs"
+                                            >
                                                 {album.item_count}
                                             </Badge>
+                                        </div>
+                                        <div className="space-y-0.5 px-3 py-2.5">
+                                            <p className="truncate text-xs font-semibold">{album.name}</p>
+                                            {album.description && (
+                                                <p className="truncate text-[11px] text-muted-foreground">
+                                                    {album.description}
+                                                </p>
+                                            )}
                                         </div>
                                     </button>
                                 ))}
@@ -1364,20 +1560,57 @@ export default function GalleryIndex() {
                             </div>
                         ) : (
                             timelineGroups.map((group) => (
-                                <div key={group.key} className="space-y-2">
+                                <div key={group.key} className="space-y-2.5">
                                     {group.key !== 'flat' && (
-                                        <h2
-                                            data-gallery-date-group={group.key}
-                                            className="text-xs font-semibold text-muted-foreground"
-                                        >
-                                            {formatGalleryDayHeading(group.key, locale)}
-                                        </h2>
+                                        <div className="flex items-center gap-2 border-b border-border/50 pb-1.5">
+                                            <h2
+                                                data-gallery-date-group={group.key}
+                                                className="text-xs font-semibold text-foreground/85"
+                                            >
+                                                {formatGalleryDayHeading(group.key, locale)}
+                                            </h2>
+                                            <Badge
+                                                variant="secondary"
+                                                className="h-4.5 px-1.5 text-[10px] font-medium tabular-nums"
+                                            >
+                                                {group.items.length}
+                                            </Badge>
+                                        </div>
                                     )}
-                                    <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6">
+                                    <div
+                                        className={
+                                            density === 'compact'
+                                                ? 'grid grid-cols-3 gap-2 sm:grid-cols-4 md:grid-cols-6 lg:grid-cols-8'
+                                                : 'grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5'
+                                        }
+                                    >
                                         {group.items.map(renderMediaCard)}
                                     </div>
                                 </div>
                             ))
+                        )}
+                        {!offlineOnly && !albumsView && (total > 25 || page > 1 || hasMore) && (
+                            <div className="overflow-hidden rounded-xl border border-border/75 bg-card shadow-2xs">
+                                <PaginationBar
+                                    collapsible
+                                    total={total}
+                                    page={page}
+                                    perPage={perPage}
+                                    loadedCount={items.length}
+                                    loadedToPage={loadedToPage}
+                                    hasMore={hasMore}
+                                    loadingMore={loadingMore}
+                                    autoLoadPaused={autoLoadPaused}
+                                    disabled={loading || busy}
+                                    locale={locale}
+                                    onLoadMore={() => void loadMoreGallery()}
+                                    onPageChange={(next) => {
+                                        setPage(next);
+                                        window.scrollTo({ top: 0, behavior: 'smooth' });
+                                    }}
+                                    onPerPageChange={handlePerPageChange}
+                                />
+                            </div>
                         )}
                     </section>
                 )}
@@ -1389,21 +1622,27 @@ export default function GalleryIndex() {
                     role="dialog"
                     aria-modal="true"
                     aria-labelledby="gallery-viewer-heading"
-                    className="fixed inset-0 z-50 flex flex-col bg-background/95 p-3 sm:p-5"
+                    className="fixed inset-0 z-50 flex flex-col bg-zinc-950/95 p-3 text-zinc-100 sm:p-5"
                 >
                     <span className="sr-only" aria-live="polite">
                         {(viewerIndex ?? 0) + 1} / {displayItems.length}: {viewerItem.name}
                     </span>
-                    <div className="flex flex-wrap items-center justify-between gap-2 border-b pb-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-white/10 bg-black/45 px-3 py-2 backdrop-blur-md">
                         <div className="flex min-w-0 flex-1 items-center gap-2">
                             <h2 id="gallery-viewer-heading" className="min-w-0 truncate text-sm font-semibold">
                                 {viewerItem.name}
                             </h2>
+                            <Badge
+                                variant="outline"
+                                className="shrink-0 border-white/20 bg-white/10 text-[10px] font-mono tabular-nums text-zinc-100"
+                            >
+                                {(viewerIndex ?? 0) + 1} / {displayItems.length}
+                            </Badge>
                             {viewerOfflineRecord && (
                                 <Badge
                                     data-gallery-viewer-offline-badge="true"
                                     variant="secondary"
-                                    className="shrink-0 gap-1 border-emerald-500/25 bg-emerald-500/12 text-emerald-700 dark:text-emerald-300"
+                                    className="shrink-0 gap-1 border-emerald-400/35 bg-emerald-500/20 text-emerald-200"
                                 >
                                     <HardDriveDownload className="size-3" aria-hidden="true" />
                                     {t('Offline', 'آفلاین')}
@@ -1414,7 +1653,8 @@ export default function GalleryIndex() {
                             <Button
                                 type="button"
                                 size="icon"
-                                variant="outline"
+                                variant="ghost"
+                                className="size-8 text-zinc-100 hover:bg-white/15 hover:text-white"
                                 aria-label={t('Previous item', 'مورد قبلی')}
                                 disabled={viewerIndex === 0}
                                 onClick={() => setViewerIndex((i) => (i === null ? null : Math.max(0, i - 1)))}
@@ -1424,7 +1664,8 @@ export default function GalleryIndex() {
                             <Button
                                 type="button"
                                 size="icon"
-                                variant="outline"
+                                variant="ghost"
+                                className="size-8 text-zinc-100 hover:bg-white/15 hover:text-white"
                                 aria-label={t('Next item', 'مورد بعدی')}
                                 disabled={viewerIndex === displayItems.length - 1}
                                 onClick={() =>
@@ -1435,11 +1676,53 @@ export default function GalleryIndex() {
                             >
                                 <ChevronRight className="size-4 rtl:rotate-180" aria-hidden="true" />
                             </Button>
+                            {!viewerItem.mime_type.startsWith('video/') && (
+                                <Button
+                                    type="button"
+                                    size="icon"
+                                    variant="ghost"
+                                    className="size-8 text-zinc-100 hover:bg-white/15 hover:text-white"
+                                    aria-label={viewerZoomed ? t('Zoom out', 'کوچک‌نمایی') : t('Zoom in', 'بزرگ‌نمایی')}
+                                    aria-pressed={viewerZoomed}
+                                    onClick={() => setViewerZoomed((z) => !z)}
+                                >
+                                    {viewerZoomed ? (
+                                        <ZoomOut className="size-4" aria-hidden="true" />
+                                    ) : (
+                                        <ZoomIn className="size-4" aria-hidden="true" />
+                                    )}
+                                </Button>
+                            )}
+                            {!offlineOnly && (
+                                <Button
+                                    type="button"
+                                    size="icon"
+                                    variant="ghost"
+                                    className="size-8 text-zinc-100 hover:bg-white/15 hover:text-white"
+                                    disabled={busy}
+                                    aria-label={
+                                        viewerItem.favorite
+                                            ? t(`Unfavorite ${viewerItem.name}`, `حذف ${viewerItem.name} از علاقه‌مندی‌ها`)
+                                            : t(
+                                                  `Favorite ${viewerItem.name}`,
+                                                  `افزودن ${viewerItem.name} به علاقه‌مندی‌ها`,
+                                              )
+                                    }
+                                    aria-pressed={viewerItem.favorite}
+                                    onClick={() => void handleToggleFavorite(viewerItem)}
+                                >
+                                    <Heart
+                                        className={`size-4 ${viewerItem.favorite ? 'fill-rose-500 text-rose-400' : ''}`}
+                                        aria-hidden="true"
+                                    />
+                                </Button>
+                            )}
                             {offlineSupported && galleryOwner && (viewerOfflineRecord || viewerItem.sha256) && (
                                 <Button
                                     type="button"
                                     size="icon"
-                                    variant="outline"
+                                    variant="ghost"
+                                    className="size-8 text-zinc-100 hover:bg-white/15 hover:text-white"
                                     data-gallery-viewer-offline
                                     disabled={offlineBusyId === viewerItem.id}
                                     aria-label={
@@ -1451,10 +1734,10 @@ export default function GalleryIndex() {
                                     onClick={() => void handleToggleOffline(viewerItem)}
                                 >
                                     {offlineBusyId === viewerItem.id ? (
-                                        <Spinner className="size-4 text-primary" aria-hidden="true" />
+                                        <Spinner className="size-4 text-emerald-300" aria-hidden="true" />
                                     ) : (
                                         <HardDriveDownload
-                                            className={`size-4 ${viewerOfflineRecord ? 'text-emerald-600 dark:text-emerald-400' : ''}`}
+                                            className={`size-4 ${viewerOfflineRecord ? 'text-emerald-400' : ''}`}
                                             aria-hidden="true"
                                         />
                                     )}
@@ -1463,7 +1746,8 @@ export default function GalleryIndex() {
                             <Button
                                 type="button"
                                 size="icon"
-                                variant="outline"
+                                variant="ghost"
+                                className="size-8 text-zinc-100 hover:bg-white/15 hover:text-white"
                                 aria-label={t('Toggle metadata', 'نمایش مشخصات')}
                                 aria-pressed={showMetadata}
                                 onClick={() => setShowMetadata((v) => !v)}
@@ -1473,7 +1757,11 @@ export default function GalleryIndex() {
                             <a
                                 href={viewerOfflineUrl ?? viewerItem.download_url}
                                 download={viewerOfflineUrl ? viewerItem.name : undefined}
-                                className={buttonVariants({ variant: 'outline', size: 'icon' })}
+                                className={buttonVariants({
+                                    variant: 'ghost',
+                                    size: 'icon',
+                                    className: 'size-8 text-zinc-100 hover:bg-white/15 hover:text-white',
+                                })}
                                 aria-label={t('Download original', 'دانلود فایل اصلی')}
                             >
                                 <Download className="size-4" aria-hidden="true" />
@@ -1481,7 +1769,8 @@ export default function GalleryIndex() {
                             <Button
                                 type="button"
                                 size="icon"
-                                variant="outline"
+                                variant="ghost"
+                                className="size-8 text-zinc-100 hover:bg-white/15 hover:text-white"
                                 data-gallery-close
                                 aria-label={t('Close viewer', 'بستن نمایشگر')}
                                 onClick={() => setViewerIndex(null)}
@@ -1490,10 +1779,23 @@ export default function GalleryIndex() {
                             </Button>
                         </div>
                     </div>
-                    <div className="flex min-h-0 flex-1 items-center justify-center gap-4 overflow-auto py-4">
+                    <div className="relative flex min-h-0 flex-1 items-center justify-center overflow-auto py-4">
+                        {displayItems.length > 1 && (
+                            <Button
+                                type="button"
+                                size="icon"
+                                variant="ghost"
+                                aria-label={t('Previous item', 'مورد قبلی')}
+                                disabled={viewerIndex === 0}
+                                onClick={() => setViewerIndex((i) => (i === null ? null : Math.max(0, i - 1)))}
+                                className="absolute start-2 top-1/2 z-10 hidden size-10 -translate-y-1/2 rounded-full border border-white/15 bg-black/50 text-white hover:bg-black/75 sm:flex"
+                            >
+                                <ChevronLeft className="size-5 rtl:rotate-180" aria-hidden="true" />
+                            </Button>
+                        )}
                         {viewerOfflineLoading ? (
-                            <div className="flex items-center gap-2 text-sm text-muted-foreground">
-                                <Spinner className="size-4 text-primary" aria-hidden="true" />
+                            <div className="flex items-center gap-2 text-sm text-zinc-300">
+                                <Spinner className="size-4 text-emerald-300" aria-hidden="true" />
                                 {t('Opening verified offline copy…', 'در حال باز کردن نسخه تأییدشدهٔ آفلاین…')}
                             </div>
                         ) : viewerItem.mime_type.startsWith('video/') ? (
@@ -1501,19 +1803,44 @@ export default function GalleryIndex() {
                                 key={viewerItem.id}
                                 src={viewerOfflineUrl ?? viewerItem.preview_url}
                                 controls
-                                className="max-h-full max-w-full rounded-md border"
+                                className="max-h-full max-w-full rounded-xl border border-white/10 shadow-2xl"
                             />
                         ) : (
                             <img
                                 key={viewerItem.id}
                                 src={viewerOfflineUrl ?? viewerItem.preview_url}
                                 alt={viewerItem.name}
-                                className="max-h-full max-w-full rounded-md border object-contain"
+                                onClick={() => setViewerZoomed((z) => !z)}
+                                className={`rounded-xl border border-white/10 object-contain shadow-2xl transition-transform duration-200 ${
+                                    viewerZoomed
+                                        ? 'max-h-none max-w-none cursor-zoom-out scale-150 sm:scale-200'
+                                        : 'max-h-full max-w-full cursor-zoom-in'
+                                }`}
                             />
+                        )}
+                        {displayItems.length > 1 && (
+                            <Button
+                                type="button"
+                                size="icon"
+                                variant="ghost"
+                                aria-label={t('Next item', 'مورد بعدی')}
+                                disabled={viewerIndex === displayItems.length - 1}
+                                onClick={() =>
+                                    setViewerIndex((i) =>
+                                        i === null ? null : Math.min(displayItems.length - 1, i + 1),
+                                    )
+                                }
+                                className="absolute end-2 top-1/2 z-10 hidden size-10 -translate-y-1/2 rounded-full border border-white/15 bg-black/50 text-white hover:bg-black/75 sm:flex"
+                            >
+                                <ChevronRight className="size-5 rtl:rotate-180" aria-hidden="true" />
+                            </Button>
                         )}
                     </div>
                     {showMetadata && (
-                        <div data-gallery-metadata-panel className="space-y-3 rounded-md border bg-card p-3 text-xs">
+                        <div
+                            data-gallery-metadata-panel
+                            className="space-y-3 rounded-2xl border border-border/80 bg-card p-3.5 text-xs text-foreground shadow-xl"
+                        >
                             <dl className="grid gap-2 sm:grid-cols-4">
                                 <div>
                                     <dt className="text-muted-foreground">{t('File ID', 'شناسه فایل')}</dt>
@@ -1620,18 +1947,19 @@ export default function GalleryIndex() {
                                     })}
                                     {albums.length > 0 && (
                                         <div className="flex items-center gap-1.5">
-                                            <select
-                                                aria-label={t('Add to album', 'افزودن به آلبوم')}
-                                                value={viewerAddAlbumId}
-                                                onChange={(e) => setViewerAddAlbumId(e.target.value)}
-                                                className="h-7 max-w-[10rem] rounded-md border border-input bg-background px-2 text-xs"
-                                            >
-                                                {albums.map((album) => (
-                                                    <option key={album.id} value={album.id}>
-                                                        {album.name}
-                                                    </option>
-                                                ))}
-                                            </select>
+                                            <div className="w-40 max-w-full shrink-0">
+                                                <AppSelect
+                                                    aria-label={t('Add to album', 'افزودن به آلبوم')}
+                                                    size="sm"
+                                                    className="h-7 text-xs"
+                                                    value={viewerAddAlbumId}
+                                                    onValueChange={setViewerAddAlbumId}
+                                                    options={albums.map((album) => ({
+                                                        value: album.id,
+                                                        label: album.name,
+                                                    }))}
+                                                />
+                                            </div>
                                             <Button
                                                 type="button"
                                                 size="sm"

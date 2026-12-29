@@ -135,6 +135,7 @@ export function TelegramDisconnectGuidance({
     return (
         <section
             data-telegram-disconnect-guidance
+            data-connection-reason
             data-disconnect-status-kind={info.kind}
             className={`space-y-1.5 rounded-xl border p-3 text-xs leading-5 ${toneClass}`}
         >

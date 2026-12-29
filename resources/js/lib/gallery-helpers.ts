@@ -46,6 +46,12 @@ export type GalleryDateGroup<T extends GalleryItemSummary = GalleryItemSummary> 
     items: T[];
 };
 
+export type GalleryDensity = 'cozy' | 'compact';
+
+export function normalizeGalleryDensity(value: unknown, fallback: GalleryDensity = 'cozy'): GalleryDensity {
+    return value === 'compact' || value === 'cozy' ? value : fallback;
+}
+
 function parsePositiveUnix(raw: string | null | undefined): number | null {
     if (!raw) return null;
     const secs = Number(raw);
