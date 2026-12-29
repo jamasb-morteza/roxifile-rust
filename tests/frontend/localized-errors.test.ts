@@ -261,4 +261,26 @@ void test('Local volume storage errors map to accurate Persian guidance', () => 
         localizeServerError(409, 'Finish or cancel active transfers before deleting your account.', 'fa'),
         /انتقال‌های فعال را تمام یا لغو کنید/,
     );
+    assert.match(localizeServerError(422, 'Unknown consent purpose.', 'fa'), /موضوع رضایت نامعتبر/);
+    assert.match(
+        localizeServerError(
+            409,
+            'Policy version is outdated; review the current version before granting consent.',
+            'fa',
+        ),
+        /نسخهٔ سیاست قدیمی است/,
+    );
+    assert.match(
+        localizeServerError(
+            422,
+            'Protected (ROXIF001) files cannot be contributed or shared with optional programs.',
+            'fa',
+        ),
+        /فایل‌های محافظت‌شده \(ROXIF001\)/,
+    );
+    assert.match(
+        localizeServerError(403, 'Grant the separate AI model training consent before enabling model training.', 'fa'),
+        /مجوز جداگانهٔ آموزش مدل/,
+    );
+    assert.match(localizeServerError(403, 'This MCP token is read-only.', 'fa'), /فقط‌خواندنی/);
 });

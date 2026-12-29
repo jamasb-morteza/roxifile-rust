@@ -321,3 +321,182 @@ export function disconnectStatusPresentation(
               deviceSteps: `If needed, review or end "${sessionName}" via Telegram → Settings → Devices → Terminate Session.`,
           };
 }
+
+export type ConsentPurposeKey =
+    | 'music_taste_insights'
+    | 'selected_file_contributions'
+    | 'ai_processing'
+    | 'ai_model_training'
+    | 'mcp_external_tools';
+
+export interface ConsentPurposeCardMeta {
+    purposeKey: ConsentPurposeKey;
+    title: BilingualText;
+    whatShared: BilingualText;
+    neverShared: BilingualText;
+    whyUsed: BilingualText;
+    howToDisable: BilingualText;
+}
+
+export const CONSENT_PURPOSE_CARDS: readonly ConsentPurposeCardMeta[] = [
+    {
+        purposeKey: 'music_taste_insights',
+        title: {
+            en: 'Music tastes & recommendations',
+            fa: 'سلیقهٔ موسیقی و پیشنهادها',
+        },
+        whatShared: {
+            en: 'Pseudonymized genre, artist, play counts, and completion ratios only.',
+            fa: 'فقط سبک، نام هنرمند، تعداد پخش و نسبت تکمیل به‌صورت شبه‌ناشناس.',
+        },
+        neverShared: {
+            en: 'Audio bytes, Protected (ROXIF001) tracks, Telegram IDs, phone numbers, or chat names.',
+            fa: 'بایت‌های صوتی، فایل‌های محافظت‌شده (ROXIF001)، شناسه/شماره تلگرام یا نام چت‌ها.',
+        },
+        whyUsed: {
+            en: 'Generates personalized music taste insights and non-identifiable aggregate charts.',
+            fa: 'برای تحلیل سلیقهٔ موسیقی و آمار تجمیعی غیرقابل‌شناسایی استفاده می‌شود.',
+        },
+        howToDisable: {
+            en: 'Turn this switch off or click Withdraw to delete personal signals immediately; aggregates stay non-identifiable.',
+            fa: 'با خاموش‌کردن کلید یا دکمهٔ لغو، رکوردهای شخصی بلافاصله حذف می‌شوند؛ آمار تجمیعی بی‌نام می‌ماند.',
+        },
+    },
+    {
+        purposeKey: 'selected_file_contributions',
+        title: {
+            en: 'Selected file contributions & rewards',
+            fa: 'مشارکت انتخابی فایل‌ها و امتیازها',
+        },
+        whatShared: {
+            en: 'Only standard files or metadata you explicitly pick one by one.',
+            fa: 'فقط فایل‌های معمولی یا فراداده‌ای که خودتان تک‌به‌تک انتخاب می‌کنید.',
+        },
+        neverShared: {
+            en: 'Whole-account scans, Protected (ROXIF001) files, Telegram sessions, or encryption keys.',
+            fa: 'اسکن کل حساب، فایل‌های محافظت‌شده (ROXIF001)، نشست‌های تلگرام یا کلیدهای رمزنگاری.',
+        },
+        whyUsed: {
+            en: 'Supports voluntary community curation with optional points and badges (no privacy penalty).',
+            fa: 'برای مشارکت داوطلبانه با امتیاز و نشان‌های اختیاری (بدون هیچ جریمهٔ حریم خصوصی).',
+        },
+        howToDisable: {
+            en: 'Remove individual items or toggle this off to revoke all active contributions immediately.',
+            fa: 'هر مورد را جداگانه حذف کنید یا کلید را خاموش کنید تا همهٔ مشارکت‌های فعال فوراً لغو شوند.',
+        },
+    },
+    {
+        purposeKey: 'ai_processing',
+        title: {
+            en: 'AI processing (per-task & folder-scoped)',
+            fa: 'پردازش هوش مصنوعی (موردی و محدود به پوشه)',
+        },
+        whatShared: {
+            en: 'Standard file metadata inside tasks or folders you explicitly allow.',
+            fa: 'فرادادهٔ فایل‌های معمولی در وظایف یا پوشه‌هایی که صریحاً مجاز کرده‌اید.',
+        },
+        neverShared: {
+            en: 'Protected (ROXIF001) items, Vault keys, Telegram session keys, or unrelated folders.',
+            fa: 'فایل‌های محافظت‌شده (ROXIF001)، کلیدهای Vault، نشست‌های تلگرام یا پوشه‌های خارج از مجوز.',
+        },
+        whyUsed: {
+            en: 'Powers opt-in AI organization and scoped assistant tokens under your control.',
+            fa: 'برای سازمان‌دهی اختیاری هوش مصنوعی و توکن‌های محدود دستیار با کنترل کامل شما.',
+        },
+        howToDisable: {
+            en: 'Toggle off to disable AI preferences and immediately revoke all active AI tokens.',
+            fa: 'با خاموش‌کردن کلید، تنظیمات AI غیرفعال و همهٔ توکن‌های AI فوراً باطل می‌شوند.',
+        },
+    },
+    {
+        purposeKey: 'ai_model_training',
+        title: {
+            en: 'AI model training opt-in (separate)',
+            fa: 'موافقت جداگانه برای آموزش مدل هوش مصنوعی',
+        },
+        whatShared: {
+            en: 'Eligible non-protected signals only when an AI token explicitly enables training.',
+            fa: 'فقط داده‌های مجاز غیرمحافظت‌شده، آن هم وقتی در توکن AI صریحاً فعال شده باشد.',
+        },
+        neverShared: {
+            en: 'Never enabled by default; never includes Protected files, keys, or Telegram credentials.',
+            fa: 'به‌صورت پیش‌فرض هرگز فعال نیست و فایل‌های محافظت‌شده، کلیدها و اطلاعات تلگرام را شامل نمی‌شود.',
+        },
+        whyUsed: {
+            en: 'Kept strictly separate so granting AI processing never grants model-training rights.',
+            fa: 'کاملاً جدا از پردازش AI نگه داشته شده تا اجازهٔ پردازش به‌معنای اجازهٔ آموزش مدل نباشد.',
+        },
+        howToDisable: {
+            en: 'Turn off anytime to clear training flags on all existing AI tokens immediately.',
+            fa: 'هر زمان خاموش کنید، پرچم آموزش مدل از همهٔ توکن‌های فعلی فوراً پاک می‌شود.',
+        },
+    },
+    {
+        purposeKey: 'mcp_external_tools',
+        title: {
+            en: 'MCP & external tool connections',
+            fa: 'اتصال ابزارهای خارجی و MCP',
+        },
+        whatShared: {
+            en: 'Only standard items in selected folders using expiring read or read/write MCP tokens.',
+            fa: 'فقط فایل‌های معمولی پوشه‌های انتخاب‌شده از طریق توکن‌های محدود و منقضی‌شوندهٔ MCP.',
+        },
+        neverShared: {
+            en: 'Protected (ROXIF001) files, standard REST API scopes, Telegram sessions, or encryption keys.',
+            fa: 'فایل‌های محافظت‌شده (ROXIF001)، مجوزهای REST عادی، نشست‌های تلگرام یا کلیدهای رمزنگاری.',
+        },
+        whyUsed: {
+            en: 'Allows external MCP tools to read or organize chosen folders with per-call audit logs.',
+            fa: 'به ابزارهای خارجی MCP اجازه می‌دهد پوشه‌های منتخب را با ثبت گزارش هر فراخوانی مدیریت کنند.',
+        },
+        howToDisable: {
+            en: 'Revoke individual tokens or turn this off to invalidate every MCP token immediately.',
+            fa: 'توکن‌ها را تکی باطل کنید یا کلید را خاموش کنید تا همهٔ توکن‌های MCP فوراً غیرفعال شوند.',
+        },
+    },
+];
+
+export const VOLUNTARY_BADGE_META: Record<string, { label: BilingualText; description: BilingualText }> = {
+    first_contributor: {
+        label: { en: 'First Contributor', fa: 'اولین مشارکت‌کننده' },
+        description: {
+            en: 'Shared at least 1 selected standard item voluntarily.',
+            fa: 'حداقل ۱ مورد معمولی را داوطلبانه به اشتراک گذاشته‌اید.',
+        },
+    },
+    helpful_curator: {
+        label: { en: 'Helpful Curator', fa: 'گردآورندهٔ یاری‌رسان' },
+        description: {
+            en: 'Reached 3+ active contributions or 50+ points.',
+            fa: 'به ۳ مشارکت فعال یا ۵۰ امتیاز رسیده‌اید.',
+        },
+    },
+    community_guide: {
+        label: { en: 'Community Guide', fa: 'راهنمای جامعه' },
+        description: {
+            en: 'Reached 10+ active contributions or 200+ points.',
+            fa: 'به ۱۰ مشارکت فعال یا ۲۰۰ امتیاز رسیده‌اید.',
+        },
+    },
+};
+
+export type AiMcpAccessMode = 'ai_per_task' | 'ai_folder_scoped' | 'mcp_read' | 'mcp_read_write';
+
+export const AI_MCP_ACCESS_MODE_LABELS: Record<AiMcpAccessMode, BilingualText> = {
+    ai_per_task: {
+        en: 'AI · Per-task (single use default)',
+        fa: 'AI · موردی (پیش‌فرض یک‌بارمصرف)',
+    },
+    ai_folder_scoped: {
+        en: 'AI · Folder-scoped read',
+        fa: 'AI · خواندن محدود به پوشه',
+    },
+    mcp_read: {
+        en: 'MCP · Folder-scoped read-only',
+        fa: 'MCP · فقط‌خواندنی محدود به پوشه',
+    },
+    mcp_read_write: {
+        en: 'MCP · Folder-scoped read & create folders',
+        fa: 'MCP · خواندن و ساخت پوشه در محدوده',
+    },
+};

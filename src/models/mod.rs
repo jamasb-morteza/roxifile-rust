@@ -1,8 +1,9 @@
 pub use crate::domains::identity::models::{
     AccountAdministrator, AccountGoogleIdentity, AccountPasskey, AccountPasskeyChallenge, AccountPasskeyPolicy,
     AccountSecurityAuditLog, AccountTelegramBotVerification, AccountTelegramIdentity, AccountTelegramLoginCode,
-    AccountTotpFactor, ApiPersonalToken, ApiPersonalTokenPolicy, AppTelegramMessagingSetting, TelegramSystemMessage,
-    User, UserFactory, UserLimitOverride, UserPlan, UserPolicy, WebhookDelivery, WebhookSubscription,
+    AccountTotpFactor, AiMcpAccessAuditLog, ApiPersonalToken, ApiPersonalTokenPolicy, AppTelegramMessagingSetting,
+    ConsentRecord, ConsentRecordPolicy, TelegramSystemMessage, User, UserFactory, UserLimitOverride, UserPlan,
+    UserPolicy, VoluntaryFileContribution, VoluntaryFileContributionPolicy, WebhookDelivery, WebhookSubscription,
     WebhookSubscriptionPolicy,
 };
 

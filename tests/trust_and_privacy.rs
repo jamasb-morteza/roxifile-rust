@@ -609,3 +609,546 @@ async fn telegram_disconnect_distinguishes_remote_signed_out_vs_local_only_and_e
 
     Ok(())
 }
+
+async fn insert_test_catalog_file(
+    owner_id: i64,
+    dir_id: Option<i64>,
+    name: &str,
+    mime_type: &str,
+    tag: &str,
+) -> laravel::Result<i64> {
+    let pub_key = format!("trust-{owner_id}-{tag}");
+    let transfer_id: i64 = db::query!(
+        "INSERT INTO upload_transfers (
+             user_id, total_bytes, ingress_bytes, confirmed_bytes, part_size, part_count, window_width,
+             state, publication_key, destination_key, source_digest, verified_digest, verified_bytes,
+             destination_verified_at, file_identifier
+         )
+         VALUES (
+             {owner_id}, 256, 256, 256, 256, 1, 1,
+             'completed', {pub_key}, 'synthetic',
+             decode(repeat('33', 32), 'hex'), decode(repeat('33', 32), 'hex'), 256,
+             clock_timestamp(), 'synthetic'
+         )
+         RETURNING id"
+    )
+    .scalar::<i64>()
+    .await?
+    .unwrap();
+    db::query!(
+        "INSERT INTO storage_objects (id, user_id, original_name, size_bytes, sha256, verified_at, mime_type)
+         SELECT id, user_id, {name}, total_bytes, verified_digest, destination_verified_at, {mime_type}
+         FROM upload_transfers WHERE id = {transfer_id}"
+    )
+    .insert()
+    .await?;
+    let file_id: i64 = db::query!(
+        "INSERT INTO files (user_id, object_id, directory_id, name)
+         VALUES ({owner_id}, {transfer_id}, {dir_id}, {name})
+         RETURNING id"
+    )
+    .scalar::<i64>()
+    .await?
+    .unwrap();
+    Ok(file_id)
+}
+
+#[laravel::test]
+async fn consent_center_defaults_off_validates_reconsent_and_cascades_revocation(
+    app: Application,
+) -> laravel::Result<()> {
+    let owner = User::factory().create().await?;
+    let oid = i64::try_from(owner.id).unwrap();
+
+    app.get("/account/consent-center").await.assert_status(401);
+
+    // Every optional purpose starts OFF and core features remain ungated.
+    let initial = app.get("/account/consent-center").acting_as(&owner).await;
+    initial.assert_ok();
+    assert_eq!(initial.json()["core_features_gated"], false);
+    let purposes = initial.json()["purposes"].as_array().unwrap().clone();
+    assert_eq!(purposes.len(), 5);
+    assert!(purposes.iter().all(|p| p["granted"] == false));
+
+    // Unknown purpose and outdated/mismatched policy version are rejected.
+    app.put("/account/consent-center/purposes/not_a_real_purpose")
+        .acting_as(&owner)
+        .json(json!({ "granted": true }))
+        .await
+        .assert_status(422);
+    app.put("/account/consent-center/purposes/music_taste_insights")
+        .acting_as(&owner)
+        .json(json!({ "granted": true, "policy_version": 2 }))
+        .await
+        .assert_status(409);
+
+    // Granting v1 works and is checked cleanly by policy-version helper.
+    let granted = app
+        .put("/account/consent-center/purposes/ai_processing")
+        .acting_as(&owner)
+        .json(json!({ "granted": true, "policy_version": 1, "scope_json": { "mode": "per_task" } }))
+        .await;
+    granted.assert_ok();
+    assert_eq!(granted.json()["granted"], true);
+    assert!(app::domains::identity::is_purpose_granted_for_version(oid, "ai_processing", 1).await?);
+    assert!(!app::domains::identity::is_purpose_granted_for_version(oid, "ai_processing", 2).await?);
+    assert!(!app::domains::identity::is_purpose_granted_for_version(oid, "ai_model_training", 1).await?);
+
+    // Seed AI preference enabled; revoking all must disable it and record audit events.
+    db::query!(
+        "INSERT INTO ai_user_preferences (user_id, enabled, auto_tag_enabled)
+         VALUES ({oid}, true, true)"
+    )
+    .insert()
+    .await?;
+
+    let revoked = app
+        .post("/account/consent-center/revoke-all")
+        .acting_as(&owner)
+        .json(json!({}))
+        .await;
+    revoked.assert_ok();
+    assert!(
+        revoked.json()["purposes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|p| p["granted"] == false)
+    );
+    let ai_enabled = db::query!("SELECT enabled FROM ai_user_preferences WHERE user_id = {oid}")
+        .scalar::<bool>()
+        .await?
+        .unwrap_or(true);
+    assert!(!ai_enabled);
+
+    let audit_count = db::query!(
+        "SELECT count(*)::bigint FROM account_security_audit_logs
+         WHERE target_user_id = {oid} AND event_type IN ('consent_granted', 'consent_all_revoked')"
+    )
+    .scalar::<i64>()
+    .await?
+    .unwrap_or(0);
+    assert!(audit_count >= 2);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn music_taste_sharing_excludes_protected_tracks_and_preserves_aggregates_on_withdrawal(
+    app: Application,
+) -> laravel::Result<()> {
+    let owner = User::factory().create().await?;
+    let oid = i64::try_from(owner.id).unwrap();
+
+    // Sync before opting in is denied.
+    app.post("/account/consent-center/music-taste/sync")
+        .acting_as(&owner)
+        .json(json!({}))
+        .await
+        .assert_status(403);
+
+    let std_file = insert_test_catalog_file(oid, None, "ambient.mp3", "audio/mpeg", "std-audio").await?;
+    let prot_file = insert_test_catalog_file(
+        oid,
+        None,
+        "private-vault.roxif",
+        "application/x-roxifile-encrypted",
+        "prot-audio",
+    )
+    .await?;
+
+    db::query!(
+        "INSERT INTO media_tracks (user_id, source_kind, file_id, track_identity, title, artist, genre, mime_type, play_count, completed_count)
+         VALUES
+             ({oid}, 'storage', {std_file}, 'track-std-1', 'Night Drift', 'Boards of Example', 'Ambient', 'audio/mpeg', 5, 4),
+             ({oid}, 'storage', {prot_file}, 'track-prot-1', 'private-vault.roxif', 'Secret Artist', 'SecretGenre', 'application/x-roxifile-encrypted', 99, 99)"
+    )
+    .insert()
+    .await?;
+
+    app.put("/account/consent-center/purposes/music_taste_insights")
+        .acting_as(&owner)
+        .json(json!({ "granted": true, "policy_version": 1 }))
+        .await
+        .assert_ok();
+
+    let synced = app
+        .post("/account/consent-center/music-taste/sync")
+        .acting_as(&owner)
+        .json(json!({}))
+        .await;
+    synced.assert_ok();
+    assert_eq!(synced.json()["personal_signal_count"], 1);
+    let sig_text = synced.text();
+    assert!(sig_text.contains("ambient"));
+    assert!(sig_text.contains("boards of example"));
+    assert!(!sig_text.contains("secretgenre"));
+    assert!(!sig_text.contains("secret artist"));
+
+    // Personal rows must carry a 64-char hex pseudonym hash distinct from raw user id.
+    let pseudonym =
+        db::query!("SELECT pseudonym_hash FROM music_taste_pseudonymous_signals WHERE user_id = {oid} LIMIT 1")
+            .scalar::<String>()
+            .await?
+            .unwrap();
+    assert_eq!(pseudonym.len(), 64);
+    assert_ne!(pseudonym, oid.to_string());
+
+    // Re-syncing must not double-count contributor_count in aggregates.
+    app.post("/account/consent-center/music-taste/sync")
+        .acting_as(&owner)
+        .json(json!({}))
+        .await
+        .assert_ok();
+    let agg_contributors = db::query!(
+        "SELECT contributor_count FROM music_taste_aggregates
+         WHERE genre = 'ambient' AND artist_normalized = 'boards of example'"
+    )
+    .scalar::<i32>()
+    .await?
+    .unwrap();
+    assert_eq!(agg_contributors, 1);
+
+    // Withdrawal deletes personal signals immediately but keeps non-identifiable aggregates.
+    let withdrawn = app
+        .delete("/account/consent-center/music-taste")
+        .acting_as(&owner)
+        .await;
+    withdrawn.assert_ok();
+    assert_eq!(withdrawn.json()["personal_signal_count"], 0);
+    assert!(withdrawn.json()["aggregate_bucket_count"].as_i64().unwrap() >= 1);
+    let remaining_personal =
+        db::query!("SELECT count(*)::bigint FROM music_taste_pseudonymous_signals WHERE user_id = {oid}")
+            .scalar::<i64>()
+            .await?
+            .unwrap_or(1);
+    assert_eq!(remaining_personal, 0);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn voluntary_contributions_reject_protected_files_and_keep_core_features_ungated(
+    app: Application,
+) -> laravel::Result<()> {
+    let owner = User::factory().create().await?;
+    let oid = i64::try_from(owner.id).unwrap();
+
+    let std_file = insert_test_catalog_file(oid, None, "notes.txt", "text/plain", "contrib-std").await?;
+    let prot_file = insert_test_catalog_file(
+        oid,
+        None,
+        "vault-doc.roxif",
+        "application/x-roxifile-encrypted",
+        "contrib-prot",
+    )
+    .await?;
+
+    // Contributing without consent fails 403.
+    app.post("/account/consent-center/contributions")
+        .acting_as(&owner)
+        .json(json!({ "file_id": std_file, "share_metadata_only": true }))
+        .await
+        .assert_status(403);
+
+    app.put("/account/consent-center/purposes/selected_file_contributions")
+        .acting_as(&owner)
+        .json(json!({ "granted": true, "policy_version": 1 }))
+        .await
+        .assert_ok();
+
+    // Protected (ROXIF001) file is hard-rejected even after opting in.
+    app.post("/account/consent-center/contributions")
+        .acting_as(&owner)
+        .json(json!({ "file_id": prot_file, "share_metadata_only": true }))
+        .await
+        .assert_status(422);
+
+    let created = app
+        .post("/account/consent-center/contributions")
+        .acting_as(&owner)
+        .json(json!({ "file_id": std_file, "share_metadata_only": true }))
+        .await;
+    created.assert_status(201);
+    assert_eq!(created.json()["total_points"], 10);
+    assert_eq!(created.json()["active_contributions"], 1);
+    assert_eq!(created.json()["core_features_gated"], false);
+    assert!(
+        created.json()["badges"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|b| b == "first_contributor")
+    );
+
+    // Revoking removes the contribution immediately without locking any core feature.
+    let removed = app
+        .delete(format!("/account/consent-center/contributions/{std_file}"))
+        .acting_as(&owner)
+        .await;
+    removed.assert_ok();
+    assert_eq!(removed.json()["active_contributions"], 0);
+    assert_eq!(removed.json()["total_points"], 0);
+    assert_eq!(removed.json()["core_features_gated"], false);
+
+    Ok(())
+}
+
+#[laravel::test(app = isolated_tus_app)]
+async fn scoped_ai_mcp_tokens_enforce_consent_folder_scope_audit_logs_and_account_delete_cleanup(
+    app: Application,
+) -> laravel::Result<()> {
+    let owner = User::factory().create().await?;
+    let oid = i64::try_from(owner.id).unwrap();
+
+    let dir_a: i64 = db::query!("INSERT INTO directories (user_id, name) VALUES ({oid}, 'Research') RETURNING id")
+        .scalar::<i64>()
+        .await?
+        .unwrap();
+    let dir_b: i64 = db::query!("INSERT INTO directories (user_id, name) VALUES ({oid}, 'Private') RETURNING id")
+        .scalar::<i64>()
+        .await?
+        .unwrap();
+
+    let _std_a = insert_test_catalog_file(oid, Some(dir_a), "paper.pdf", "application/pdf", "mcp-std-a").await?;
+    let _prot_a = insert_test_catalog_file(
+        oid,
+        Some(dir_a),
+        "secret-a.roxif",
+        "application/x-roxifile-encrypted",
+        "mcp-prot-a",
+    )
+    .await?;
+    let _std_b = insert_test_catalog_file(oid, Some(dir_b), "diary.txt", "text/plain", "mcp-std-b").await?;
+
+    // Pre-grant preview excludes Protected files, Telegram sessions, and encryption keys.
+    let preview = app
+        .get(format!(
+            "/account/consent-center/ai-mcp/preview?access_mode=mcp_read&directory_ids={dir_a}"
+        ))
+        .acting_as(&owner)
+        .await;
+    preview.assert_ok();
+    assert_eq!(preview.json()["accessible_standard_files"], 1);
+    assert_eq!(preview.json()["excluded_protected_files"], 1);
+    assert_eq!(preview.json()["excludes_telegram_sessions"], true);
+    assert_eq!(preview.json()["excludes_encryption_keys"], true);
+    assert_eq!(preview.json()["model_training_enabled"], false);
+
+    // Creating tokens before consent fails 403.
+    app.post("/account/consent-center/ai-mcp/tokens")
+        .acting_as(&owner)
+        .json(json!({
+            "name": "Early MCP",
+            "access_mode": "mcp_read",
+            "scoped_directory_ids": [dir_a],
+            "expires_in_days": 7
+        }))
+        .await
+        .assert_status(403);
+
+    // Enable AI processing only: model training opt-in must still fail 403.
+    app.put("/account/consent-center/purposes/ai_processing")
+        .acting_as(&owner)
+        .json(json!({ "granted": true, "policy_version": 1 }))
+        .await
+        .assert_ok();
+    app.post("/account/consent-center/ai-mcp/tokens")
+        .acting_as(&owner)
+        .json(json!({
+            "name": "Training Attempt",
+            "access_mode": "ai_per_task",
+            "allow_model_training": true,
+            "expires_in_days": 7
+        }))
+        .await
+        .assert_status(403);
+
+    // Per-task AI token defaults to max_uses = 1.
+    let task_tok = app
+        .post("/account/consent-center/ai-mcp/tokens")
+        .acting_as(&owner)
+        .json(json!({
+            "name": "Single Task AI",
+            "access_mode": "ai_per_task",
+            "expires_in_days": 7
+        }))
+        .await;
+    task_tok.assert_status(201);
+    let task_secret = task_tok.json()["plain_text_token"].as_str().unwrap().to_owned();
+    assert_eq!(task_tok.json()["token"]["max_uses"], 1);
+
+    // First call succeeds (excluding Protected file), second call hits max_uses limit.
+    let first_ai = app
+        .get(format!("/api/v1/mcp/files?directory_id={dir_a}"))
+        .header("Authorization", format!("Bearer {task_secret}"))
+        .await;
+    first_ai.assert_ok();
+    assert_eq!(first_ai.json()["files"].as_array().unwrap().len(), 1);
+    assert_eq!(first_ai.json()["excluded_protected_count"], 1);
+    assert_eq!(first_ai.json()["remaining_uses"], 0);
+    app.get(format!("/api/v1/mcp/files?directory_id={dir_a}"))
+        .header("Authorization", format!("Bearer {task_secret}"))
+        .await
+        .assert_status(403);
+
+    // Grant separate model training + MCP external tools consent.
+    app.put("/account/consent-center/purposes/ai_model_training")
+        .acting_as(&owner)
+        .json(json!({ "granted": true, "policy_version": 1 }))
+        .await
+        .assert_ok();
+    let train_tok = app
+        .post("/account/consent-center/ai-mcp/tokens")
+        .acting_as(&owner)
+        .json(json!({
+            "name": "Trained AI",
+            "access_mode": "ai_per_task",
+            "allow_model_training": true,
+            "expires_in_days": 7
+        }))
+        .await;
+    train_tok.assert_status(201);
+    let train_tok_id: i64 = train_tok.json()["token"]["id"].as_str().unwrap().parse().unwrap();
+
+    // Revoking model training clears allow_model_training immediately on existing token.
+    app.put("/account/consent-center/purposes/ai_model_training")
+        .acting_as(&owner)
+        .json(json!({ "granted": false, "policy_version": 1 }))
+        .await
+        .assert_ok();
+    let training_flag = db::query!("SELECT allow_model_training FROM api_personal_tokens WHERE id = {train_tok_id}")
+        .scalar::<bool>()
+        .await?
+        .unwrap_or(true);
+    assert!(!training_flag);
+
+    app.put("/account/consent-center/purposes/mcp_external_tools")
+        .acting_as(&owner)
+        .json(json!({ "granted": true, "policy_version": 1 }))
+        .await
+        .assert_ok();
+
+    let mcp_ro = app
+        .post("/account/consent-center/ai-mcp/tokens")
+        .acting_as(&owner)
+        .json(json!({
+            "name": "MCP Reader",
+            "access_mode": "mcp_read",
+            "scoped_directory_ids": [dir_a],
+            "expires_in_days": 7
+        }))
+        .await;
+    mcp_ro.assert_status(201);
+    let mcp_ro_secret = mcp_ro.json()["plain_text_token"].as_str().unwrap().to_owned();
+
+    // AI/MCP tokens must NOT appear in ordinary REST API token inventory or work on ordinary /api/v1/* routes.
+    let std_list = app.get("/account/api-tokens").acting_as(&owner).await;
+    std_list.assert_ok();
+    assert_eq!(std_list.json()["data"].as_array().unwrap().len(), 0);
+    app.get("/api/v1/connections")
+        .header("Authorization", format!("Bearer {mcp_ro_secret}"))
+        .await
+        .assert_status(403);
+    app.get("/api/v1/files")
+        .header("Authorization", format!("Bearer {mcp_ro_secret}"))
+        .await
+        .assert_status(403);
+
+    // Out-of-scope read and write with read-only token are denied and recorded in audit log.
+    app.get(format!("/api/v1/mcp/files?directory_id={dir_b}"))
+        .header("Authorization", format!("Bearer {mcp_ro_secret}"))
+        .await
+        .assert_status(403);
+    app.post("/api/v1/mcp/directories")
+        .header("Authorization", format!("Bearer {mcp_ro_secret}"))
+        .json(json!({ "parent_id": dir_a, "name": "Nope" }))
+        .await
+        .assert_status(403);
+
+    // Read/write MCP token can create folder inside dir_a only.
+    let mcp_rw = app
+        .post("/account/consent-center/ai-mcp/tokens")
+        .acting_as(&owner)
+        .json(json!({
+            "name": "MCP Editor",
+            "access_mode": "mcp_read_write",
+            "scoped_directory_ids": [dir_a],
+            "expires_in_days": 7
+        }))
+        .await;
+    mcp_rw.assert_status(201);
+    let mcp_rw_secret = mcp_rw.json()["plain_text_token"].as_str().unwrap().to_owned();
+    app.post("/api/v1/mcp/directories")
+        .header("Authorization", format!("Bearer {mcp_rw_secret}"))
+        .json(json!({ "parent_id": dir_a, "name": "Notes Subfolder" }))
+        .await
+        .assert_status(201);
+    app.post("/api/v1/mcp/directories")
+        .header("Authorization", format!("Bearer {mcp_rw_secret}"))
+        .json(json!({ "parent_id": dir_b, "name": "Forbidden" }))
+        .await
+        .assert_status(403);
+
+    let denied_reasons =
+        db::query!("SELECT reason FROM ai_mcp_access_audit_logs WHERE user_id = {oid} AND status = 'denied'")
+            .select()
+            .await?
+            .into_iter()
+            .filter_map(|r| r.try_get::<Option<String>>("reason").ok().flatten())
+            .collect::<Vec<_>>();
+    assert!(denied_reasons.contains(&"max_uses_exceeded".to_owned()));
+    assert!(denied_reasons.contains(&"directory_out_of_scope".to_owned()));
+    assert!(denied_reasons.contains(&"read_only_token".to_owned()));
+
+    // Revoking MCP consent immediately invalidates active MCP tokens.
+    app.put("/account/consent-center/purposes/mcp_external_tools")
+        .acting_as(&owner)
+        .json(json!({ "granted": false, "policy_version": 1 }))
+        .await
+        .assert_ok();
+    app.get(format!("/api/v1/mcp/files?directory_id={dir_a}"))
+        .header("Authorization", format!("Bearer {mcp_rw_secret}"))
+        .await
+        .assert_status(401);
+
+    // Hard account deletion removes all Package C records cleanly.
+    app.delete("/account")
+        .acting_as(&owner)
+        .header("Accept", "application/json")
+        .json(json!({ "password": "password", "confirmation": "DELETE" }))
+        .await
+        .assert_ok();
+    assert_eq!(
+        db::query!("SELECT count(*)::bigint FROM ai_mcp_access_audit_logs WHERE user_id = {oid}")
+            .scalar::<i64>()
+            .await?,
+        Some(0)
+    );
+    assert_eq!(
+        db::query!("SELECT count(*)::bigint FROM voluntary_file_contributions WHERE user_id = {oid}")
+            .scalar::<i64>()
+            .await?,
+        Some(0)
+    );
+    assert_eq!(
+        db::query!("SELECT count(*)::bigint FROM music_taste_pseudonymous_signals WHERE user_id = {oid}")
+            .scalar::<i64>()
+            .await?,
+        Some(0)
+    );
+    assert_eq!(
+        db::query!("SELECT count(*)::bigint FROM consent_records WHERE user_id = {oid}")
+            .scalar::<i64>()
+            .await?,
+        Some(0)
+    );
+    assert_eq!(
+        db::query!("SELECT count(*)::bigint FROM api_personal_tokens WHERE user_id = {oid}")
+            .scalar::<i64>()
+            .await?,
+        Some(0)
+    );
+
+    Ok(())
+}

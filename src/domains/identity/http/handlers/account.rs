@@ -181,6 +181,65 @@ pub fn routes(route: &mut Router) {
             .get("/account/security-overview", super::trust::overview)
             .middleware(Throttle::per_minute(30).bucket("account-security-overview"));
         route
+            .get("/account/consent-center", super::consent::index)
+            .middleware(Throttle::per_minute(60).bucket("consent-center-read"));
+        route
+            .put(
+                "/account/consent-center/purposes/{purpose}",
+                super::consent::update_purpose,
+            )
+            .middleware(Throttle::per_minute(30).bucket("consent-center-write"))
+            .middleware(LimitBody::bytes(4096));
+        route
+            .post("/account/consent-center/revoke-all", super::consent::revoke_all)
+            .middleware(Throttle::per_minute(10).bucket("consent-center-revoke"))
+            .middleware(LimitBody::bytes(256));
+        route
+            .post(
+                "/account/consent-center/music-taste/sync",
+                super::consent::sync_music_taste,
+            )
+            .middleware(Throttle::per_minute(10).bucket("consent-music-sync"))
+            .middleware(LimitBody::bytes(256));
+        route
+            .delete(
+                "/account/consent-center/music-taste",
+                super::consent::withdraw_music_taste,
+            )
+            .middleware(Throttle::per_minute(10).bucket("consent-music-withdraw"))
+            .middleware(LimitBody::bytes(256));
+        route
+            .post(
+                "/account/consent-center/contributions",
+                super::consent::store_contribution,
+            )
+            .middleware(Throttle::per_minute(30).bucket("consent-contributions"))
+            .middleware(LimitBody::bytes(1024));
+        route
+            .delete(
+                "/account/consent-center/contributions/{file_id}",
+                super::consent::destroy_contribution,
+            )
+            .middleware(Throttle::per_minute(30).bucket("consent-contributions-del"))
+            .middleware(LimitBody::bytes(256));
+        route
+            .get("/account/consent-center/ai-mcp/preview", super::consent::preview_ai_mcp)
+            .middleware(Throttle::per_minute(30).bucket("consent-ai-mcp-preview"));
+        route
+            .post(
+                "/account/consent-center/ai-mcp/tokens",
+                super::consent::store_ai_mcp_token,
+            )
+            .middleware(Throttle::per_minute(10).bucket("consent-ai-mcp-token"))
+            .middleware(LimitBody::bytes(2048));
+        route
+            .delete(
+                "/account/consent-center/ai-mcp/tokens/{id}",
+                super::consent::destroy_ai_mcp_token,
+            )
+            .middleware(Throttle::per_minute(30).bucket("consent-ai-mcp-token-del"))
+            .middleware(LimitBody::bytes(256));
+        route
             .get("/account/data-export", super::trust::export)
             .middleware(Throttle::per_minute(6).bucket("account-data-export"));
         route

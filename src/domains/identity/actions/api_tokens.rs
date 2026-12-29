@@ -1,5 +1,5 @@
 use crate::domains::identity::dto::api_tokens::{
-    ApiTokenSummary, CreatedApiToken, validate_scopes, validate_token_name,
+    ApiTokenSummary, CreatedApiToken, ResolvedApiToken, validate_scopes, validate_token_name,
 };
 use crate::models::{ApiPersonalToken, ApiPersonalTokenPolicy, User};
 use laravel::auth::Authorizable;
@@ -7,7 +7,7 @@ use laravel::model::{create, update};
 use laravel::time::{Dates, Timestamp, ToSpan};
 use sha2::{Digest, Sha256};
 
-fn hash_token(plain: &str) -> String {
+pub(super) fn hash_token(plain: &str) -> String {
     let digest = Sha256::digest(plain.as_bytes());
     let mut out = String::with_capacity(64);
     for b in digest {
@@ -17,7 +17,7 @@ fn hash_token(plain: &str) -> String {
     out
 }
 
-fn generate_plain_token() -> laravel::Result<String> {
+pub(super) fn generate_plain_token() -> laravel::Result<String> {
     let mut bytes = [0u8; 24];
     getrandom::fill(&mut bytes).map_err(|_| laravel::abort_with(500, "Random generator failed."))?;
     let mut hex = String::with_capacity(48);
@@ -42,7 +42,12 @@ fn map_token(token: ApiPersonalToken) -> laravel::Result<ApiTokenSummary> {
 }
 
 pub(crate) async fn list_api_tokens(user: &User) -> laravel::Result<Vec<ApiTokenSummary>> {
-    let tokens = user.api_tokens().order_by(ApiPersonalToken::id.desc()).get().await?;
+    let tokens = user
+        .api_tokens()
+        .filter(ApiPersonalToken::access_mode.eq("standard_api"))
+        .order_by(ApiPersonalToken::id.desc())
+        .get()
+        .await?;
     tokens.into_iter().map(map_token).collect()
 }
 
@@ -100,7 +105,7 @@ pub(crate) async fn revoke_api_token(user: &User, token_id: i64) -> laravel::Res
     Ok(())
 }
 
-pub(crate) async fn resolve_bearer_token(auth_header: Option<&str>) -> laravel::Result<(User, Vec<String>)> {
+pub(crate) async fn resolve_bearer_token(auth_header: Option<&str>) -> laravel::Result<(User, ResolvedApiToken)> {
     let header = auth_header.unwrap_or("").trim();
     let raw_token = header
         .strip_prefix("Bearer ")
@@ -126,11 +131,21 @@ pub(crate) async fn resolve_bearer_token(auth_header: Option<&str>) -> laravel::
     }
 
     let scopes: Vec<String> = serde_json::from_value(token.scopes.clone())?;
+    let scoped_directory_ids: Vec<i64> = serde_json::from_value(token.scoped_directory_ids.clone()).unwrap_or_default();
     let owner_user = (*token.user).clone();
+    let resolved = ResolvedApiToken {
+        id: token.id,
+        scopes,
+        access_mode: token.access_mode.clone(),
+        scoped_directory_ids,
+        allow_model_training: token.allow_model_training,
+        max_uses: token.max_uses,
+        use_count: token.use_count,
+    };
     update!(token {
         last_used_at: laravel::now(),
     })
     .await?;
 
-    Ok((owner_user, scopes))
+    Ok((owner_user, resolved))
 }

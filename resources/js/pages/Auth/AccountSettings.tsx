@@ -1,3 +1,4 @@
+import { ConsentCenterSection } from '@/components/account/ConsentCenterSection';
 import { SecurityOverviewSection } from '@/components/account/SecurityOverviewSection';
 import { DeviceKeysSection } from '@/components/account/DeviceKeysSection';
 import { VaultSection } from '@/components/account/VaultSection';
@@ -16,7 +17,7 @@ import { IconBadge, type IconTone } from '@/components/ui/icon-badge';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { AccountField, AccountStatus, useAccountText } from '@/components/account/AccountFields';
 import { Head, Form, Link, usePage } from '@inertiajs/react';
-import { Activity, KeyRound, Laptop, LockKeyhole, ShieldCheck, UserRound, HardDrive } from 'lucide-react';
+import { Activity, KeyRound, Laptop, LockKeyhole, ShieldCheck, UserCheck, UserRound, HardDrive } from 'lucide-react';
 import { useState } from 'react';
 import { useLocale } from '../../lib/ui-preferences';
 import { useNavigationGuard } from '../../layouts/navigation-guard';
@@ -59,7 +60,7 @@ interface Props {
     owner_id?: string;
 }
 type Section = 'profile' | 'security' | 'connections' | 'proxies' | 'encryption' | 'storage';
-type SecurityTab = 'password' | 'two_factor' | 'confirmation' | 'sessions' | 'activity';
+type SecurityTab = 'password' | 'two_factor' | 'confirmation' | 'sessions' | 'activity' | 'consent';
 type EncryptionTab = 'device_keys' | 'vault';
 type StorageTab = 'usage' | 'advanced';
 
@@ -93,6 +94,8 @@ function resolveInitialNavigation(url: string): {
         case 'activity':
         case 'privacy':
             return { section: 'security', securityTab: 'activity', encryptionTab: 'device_keys', storageTab: 'usage' };
+        case 'consent':
+            return { section: 'security', securityTab: 'consent', encryptionTab: 'device_keys', storageTab: 'usage' };
         case 'security':
             return { section: 'security', securityTab: 'password', encryptionTab: 'device_keys', storageTab: 'usage' };
         case 'device_keys':
@@ -427,6 +430,10 @@ export default function AccountSettings({
                                             <Activity className="size-3.5" aria-hidden="true" />
                                             {t('Activity & data', 'فعالیت و داده‌ها')}
                                         </TabsTrigger>
+                                        <TabsTrigger value="consent">
+                                            <UserCheck className="size-3.5" aria-hidden="true" />
+                                            {t('Consent & AI/MCP', 'رضایت و AI/MCP')}
+                                        </TabsTrigger>
                                     </TabsList>
                                     <TabsContent value="password">
                                         <Form action="/account/password" method="put" resetOnSuccess {...lifecycle}>
@@ -617,6 +624,9 @@ export default function AccountSettings({
                                     </TabsContent>
                                     <TabsContent value="activity">
                                         <SecurityOverviewSection ownerId={owner_id} onPendingChange={setPending} />
+                                    </TabsContent>
+                                    <TabsContent value="consent">
+                                        <ConsentCenterSection onPendingChange={setPending} />
                                     </TabsContent>
                                 </Tabs>
                             )}

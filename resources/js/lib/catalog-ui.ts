@@ -151,7 +151,7 @@ async function parseJson<T>(response: Response): Promise<T> {
 export async function json<T>(path: string, init?: RequestInit): Promise<T> {
     return parseJson<T>(await checkedResponse(path, init));
 }
-type MutationMethod = 'POST' | 'PATCH' | 'DELETE';
+type MutationMethod = 'POST' | 'PUT' | 'PATCH' | 'DELETE';
 export async function mutate<T>(
     path: string,
     method: MutationMethod,

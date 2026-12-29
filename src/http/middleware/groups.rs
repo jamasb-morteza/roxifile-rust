@@ -1,3 +1,4 @@
+use crate::domains::identity::ResolvedApiToken;
 use crate::models::User;
 use laravel::auth::{Authenticate, RequestGuard, RequireVerifiedEmail};
 use laravel::container::singleton;
@@ -23,6 +24,17 @@ pub fn require_api_scope(request: &Request, required_scope: &str) -> laravel::Re
     Ok(())
 }
 
+pub fn require_ai_mcp_token(request: &Request) -> laravel::Result<ResolvedApiToken> {
+    let token = request
+        .extension::<ResolvedApiToken>()
+        .cloned()
+        .ok_or_else(|| laravel::abort_with(401, "Missing API token context."))?;
+    if !token.is_ai_or_mcp() {
+        return Err(laravel::abort_with(403, "Scoped AI/MCP token required."));
+    }
+    Ok(token)
+}
+
 #[singleton]
 pub struct ApiTokens;
 
@@ -30,8 +42,9 @@ impl RequestGuard for ApiTokens {
     type User = User;
 
     async fn user(&self, request: &mut Request) -> laravel::Result<Option<User>> {
-        let (user, scopes) = crate::domains::identity::resolve_bearer_token(request.header("authorization")).await?;
-        request.extensions_mut().insert(ApiTokenScopes(scopes));
+        let (user, token) = crate::domains::identity::resolve_bearer_token(request.header("authorization")).await?;
+        request.extensions_mut().insert(ApiTokenScopes(token.scopes.clone()));
+        request.extensions_mut().insert(token);
         Ok(Some(user))
     }
 }

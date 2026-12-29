@@ -14,6 +14,15 @@ pub struct ApiPersonalToken {
     #[serde(skip)]
     pub token_hash: String,
     pub scopes: serde_json::Value,
+    #[default]
+    pub access_mode: String,
+    #[default]
+    pub scoped_directory_ids: serde_json::Value,
+    #[default]
+    pub allow_model_training: bool,
+    pub max_uses: Option<i32>,
+    #[default]
+    pub use_count: i32,
     pub last_used_at: Option<Timestamp>,
     pub expires_at: Option<Timestamp>,
     pub revoked_at: Option<Timestamp>,

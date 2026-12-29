@@ -1,12 +1,15 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+    AI_MCP_ACCESS_MODE_LABELS,
+    CONSENT_PURPOSE_CARDS,
     OPEN_TRUST_LIMITATIONS,
     TELEGRAM_CONNECTION_TIERS,
     TELEGRAM_MTPROTO_DISCLOSURES,
     TELEGRAM_SESSION_DEVICE_NAME,
     TRUST_BOUNDARY_ROWS,
     TRUST_GUIDING_PRINCIPLE,
+    VOLUNTARY_BADGE_META,
     disconnectStatusPresentation,
     protectionBadgeCopy,
     vaultIrreversibleLossCopy,
@@ -114,4 +117,44 @@ void test('disconnect status distinguishes confirmed remote sign-out from local-
     assert.equal(generic.kind, 'disconnected');
     assert.equal(generic.tone, 'neutral');
     assert.equal(generic.requiresManualDeviceCheck, false);
+});
+
+void test('Consent Center defines 5 independent 4-line cards, badges, and AI/MCP modes in EN and FA', () => {
+    assert.deepEqual(
+        CONSENT_PURPOSE_CARDS.map((card) => card.purposeKey),
+        [
+            'music_taste_insights',
+            'selected_file_contributions',
+            'ai_processing',
+            'ai_model_training',
+            'mcp_external_tools',
+        ],
+    );
+    for (const card of CONSENT_PURPOSE_CARDS) {
+        assert.ok(card.title.en.length > 0 && card.title.fa.length > 0);
+        assert.ok(card.whatShared.en.length > 0 && card.whatShared.fa.length > 0);
+        assert.ok(card.neverShared.en.length > 0 && card.neverShared.fa.length > 0);
+        assert.ok(card.whyUsed.en.length > 0 && card.whyUsed.fa.length > 0);
+        assert.ok(card.howToDisable.en.length > 0 && card.howToDisable.fa.length > 0);
+    }
+
+    assert.deepEqual(Object.keys(VOLUNTARY_BADGE_META).sort(), [
+        'community_guide',
+        'first_contributor',
+        'helpful_curator',
+    ]);
+    for (const badge of Object.values(VOLUNTARY_BADGE_META)) {
+        assert.ok(badge.label.en.length > 0 && badge.label.fa.length > 0);
+        assert.ok(badge.description.en.length > 0 && badge.description.fa.length > 0);
+    }
+
+    assert.deepEqual(Object.keys(AI_MCP_ACCESS_MODE_LABELS).sort(), [
+        'ai_folder_scoped',
+        'ai_per_task',
+        'mcp_read',
+        'mcp_read_write',
+    ]);
+    for (const mode of Object.values(AI_MCP_ACCESS_MODE_LABELS)) {
+        assert.ok(mode.en.length > 0 && mode.fa.length > 0);
+    }
 });

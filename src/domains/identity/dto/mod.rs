@@ -1,6 +1,7 @@
 pub(crate) mod account;
 pub mod api_tokens;
 pub(crate) mod auth;
+pub mod consent;
 pub(crate) mod legacy_import;
 pub mod plans;
 pub(crate) mod system_messaging;

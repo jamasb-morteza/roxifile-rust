@@ -6,7 +6,8 @@ use laravel::http::{Next, middleware};
 use laravel::prelude::*;
 
 pub use groups::{
-    ApiTokenScopes, ApiTokens, admin, api_bearer, authenticated, require_api_scope, require_verified_admin, verified,
+    ApiTokenScopes, ApiTokens, admin, api_bearer, authenticated, require_ai_mcp_token, require_api_scope,
+    require_verified_admin, verified,
 };
 pub use handle_inertia_requests::HandleInertiaRequests;
 pub use throttle::{admin_plans_throttle, api_rate_limit_for_plan, client_downloads_throttle, throttle_api_by_plan};

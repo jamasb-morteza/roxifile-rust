@@ -29,6 +29,27 @@ pub struct CreatedApiToken {
     pub plain_text_token: String,
 }
 
+#[derive(Clone, Debug)]
+pub struct ResolvedApiToken {
+    pub id: i64,
+    pub scopes: Vec<String>,
+    pub access_mode: String,
+    pub scoped_directory_ids: Vec<i64>,
+    pub allow_model_training: bool,
+    pub max_uses: Option<i32>,
+    pub use_count: i32,
+}
+
+impl ResolvedApiToken {
+    pub fn has_scope(&self, scope: &str) -> bool {
+        self.scopes.iter().any(|s| s == scope)
+    }
+
+    pub fn is_ai_or_mcp(&self) -> bool {
+        self.access_mode != "standard_api"
+    }
+}
+
 pub fn validate_token_name(raw: &str) -> laravel::Result<String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() || trimmed.chars().count() > 100 || trimmed.chars().any(char::is_control) {

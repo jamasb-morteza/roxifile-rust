@@ -106,7 +106,9 @@ pub async fn openapi() -> laravel::Result<Response> {
             "/webhooks/{id}/test": { "post": { "summary": "Enqueue signed test delivery (scope: webhooks:write)" } },
             "/webhooks/{id}/deliveries": { "get": { "summary": "List webhook delivery history (scope: webhooks:write)" } },
             "/webhooks/{id}": { "delete": { "summary": "Delete webhook subscription (scope: webhooks:write)" } },
-            "/tts": { "post": { "summary": "Synthesize audio/wav speech (scope: tts:synthesize)" } }
+            "/tts": { "post": { "summary": "Synthesize audio/wav speech (scope: tts:synthesize)" } },
+            "/mcp/files": { "get": { "summary": "List non-protected files within scoped AI/MCP token directories (scope: ai:read or mcp:read)" } },
+            "/mcp/directories": { "post": { "summary": "Create folder inside scoped read/write MCP token directory (scope: mcp:write)" } }
         }
     });
     json_api(spec, StatusCode::OK)

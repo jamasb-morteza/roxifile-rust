@@ -149,6 +149,12 @@ export default function PrivacyIndex({ security_txt_url = '/.well-known/security
                             {t('Account security & data export', 'امنیت حساب و خروجی داده')}
                         </Link>
                         <Link
+                            href="/account?section=consent"
+                            className={buttonVariants({ variant: 'outline', size: 'sm' })}
+                        >
+                            {t('Consent Center & AI/MCP', 'مرکز رضایت و AI/MCP')}
+                        </Link>
+                        <Link
                             href="/account?section=vault"
                             className={buttonVariants({ variant: 'outline', size: 'sm' })}
                         >

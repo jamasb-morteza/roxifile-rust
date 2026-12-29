@@ -461,6 +461,21 @@ pub(crate) async fn hard_delete_account(
         db::query!("DELETE FROM storage_audit_runs WHERE user_id = {owner}")
             .delete()
             .await?;
+        db::query!("DELETE FROM ai_mcp_access_audit_logs WHERE user_id = {owner}")
+            .delete()
+            .await?;
+        db::query!("DELETE FROM voluntary_file_contributions WHERE user_id = {owner}")
+            .delete()
+            .await?;
+        db::query!("DELETE FROM music_taste_pseudonymous_signals WHERE user_id = {owner}")
+            .delete()
+            .await?;
+        db::query!("DELETE FROM consent_records WHERE user_id = {owner}")
+            .delete()
+            .await?;
+        db::query!("DELETE FROM api_personal_tokens WHERE user_id = {owner}")
+            .delete()
+            .await?;
         db::query!("DELETE FROM files WHERE user_id = {owner}").delete().await?;
         db::query!("DELETE FROM file_versions WHERE user_id = {owner}")
             .delete()

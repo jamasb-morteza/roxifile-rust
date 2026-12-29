@@ -3,7 +3,7 @@ use laravel::prelude::*;
 use serde_json::json;
 
 use crate::domains::discovery::http::handlers::ai as ai_api;
-use crate::domains::identity::http::handlers::api_v1;
+use crate::domains::identity::http::handlers::{api_v1, mcp as mcp_api};
 use crate::domains::storage::http::handlers::{mesh as mesh_api, mesh_telegram};
 use crate::http::handlers::readiness;
 
@@ -53,6 +53,10 @@ pub fn routes(route: &mut Router) {
                 .post("/v1/tts", ai_api::tts_synthesize)
                 .middleware(Throttle::per_minute(30).bucket(crate::http::middleware::throttle::BUCKET_API_V1_TTS))
                 .middleware(LimitBody::bytes(8192));
+            route.get("/v1/mcp/files", mcp_api::files);
+            route
+                .post("/v1/mcp/directories", mcp_api::create_directory)
+                .middleware(LimitBody::bytes(2048));
         });
 
     route

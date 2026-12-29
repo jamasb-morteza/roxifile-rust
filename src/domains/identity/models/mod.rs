@@ -1,4 +1,5 @@
 pub mod api_token;
+pub mod consent;
 pub mod plan;
 pub mod security;
 pub mod system_messaging;
@@ -6,6 +7,9 @@ pub mod user;
 pub mod webhook;
 
 pub use api_token::{ApiPersonalToken, ApiPersonalTokenPolicy};
+pub use consent::{
+    AiMcpAccessAuditLog, ConsentRecord, ConsentRecordPolicy, VoluntaryFileContribution, VoluntaryFileContributionPolicy,
+};
 pub use plan::{UserLimitOverride, UserPlan};
 pub use security::{
     AccountAdministrator, AccountGoogleIdentity, AccountPasskey, AccountPasskeyChallenge, AccountPasskeyPolicy,

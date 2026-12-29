@@ -54,6 +54,42 @@ const MESSAGE_MAP_FA: ReadonlyArray<readonly [RegExp, string]> = [
         /^Finish or cancel active transfers before deleting your account\.?$/i,
         'پیش از حذف حساب، انتقال‌های فعال را تمام یا لغو کنید.',
     ],
+    [/^Unknown consent purpose\.?$/i, 'موضوع رضایت نامعتبر است.'],
+    [
+        /^Policy version is outdated; review the current version before granting consent\.?$/i,
+        'نسخهٔ سیاست قدیمی است؛ پیش از تأیید، نسخهٔ فعلی را بررسی کنید.',
+    ],
+    [
+        /^Grant music taste insights consent before syncing signals\.?$/i,
+        'پیش از همگام‌سازی سیگنال‌ها، مجوز تحلیل سلیقهٔ موسیقی را فعال کنید.',
+    ],
+    [
+        /^Grant selected file contributions consent before contributing a file\.?$/i,
+        'پیش از مشارکت فایل، مجوز مشارکت انتخابی فایل‌ها را فعال کنید.',
+    ],
+    [
+        /^Protected \(ROXIF001\) files cannot be contributed or shared with optional programs\.?$/i,
+        'فایل‌های محافظت‌شده (ROXIF001) را نمی‌توان در برنامه‌های اختیاری به اشتراک گذاشت.',
+    ],
+    [
+        /^Select at least one folder for folder-scoped or MCP tokens\.?$/i,
+        'برای توکن‌های محدود به پوشه یا MCP حداقل یک پوشه انتخاب کنید.',
+    ],
+    [
+        /^Grant the matching Consent Center permission before creating this token\.?$/i,
+        'پیش از ساخت این توکن، مجوز متناظر را در مرکز رضایت فعال کنید.',
+    ],
+    [
+        /^Grant the separate AI model training consent before enabling model training\.?$/i,
+        'پیش از فعال‌سازی آموزش مدل، مجوز جداگانهٔ آموزش مدل هوش مصنوعی را تأیید کنید.',
+    ],
+    [
+        /^Consent for this AI\/MCP access mode is not currently active\.?$/i,
+        'رضایت مربوط به این حالت دسترسی AI/MCP در حال حاضر فعال نیست.',
+    ],
+    [/^Folder is outside this token's scope\.?$/i, 'این پوشه خارج از محدودهٔ مجاز توکن است.'],
+    [/^This MCP token is read-only\.?$/i, 'این توکن MCP فقط‌خواندنی است.'],
+    [/^Token usage limit reached or token revoked\.?$/i, 'سقف استفاده از توکن به پایان رسیده یا توکن باطل شده است.'],
     [/^Operational alert not found\.?$/i, 'هشدار عملیاتی پیدا نشد.'],
     [/^Local volume storage is disabled\.?$/i, 'فضای ذخیره‌سازی حجم محلی غیرفعال است.'],
     [/^Local volume storage is read-only\.?$/i, 'حجم محلی در حالت فقط‌خواندنی است.'],
