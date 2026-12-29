@@ -60,6 +60,7 @@ import { type MeshSignalEnvelope, MeshWebRtcSession, type WebRtcConnectionState 
 import type { ClientDownloadsCatalog } from '@/lib/pairing-link';
 import { RealtimeSubscriptionClient, readBrowserCsrfToken, readBrowserReverbConfig } from '@/lib/realtime';
 import { storageSize } from '@/lib/storage-usage';
+import { transferProgressPercent } from '@/lib/transfer-ui-helpers';
 import { useLocale } from '@/lib/ui-preferences';
 
 export type StorageProviderDescriptor = {
@@ -1541,30 +1542,30 @@ export default function StorageNetworkIndex({
                     <TabsContent value="transfers" className="space-y-5">
                         <section
                             aria-label={t('Direct P2P & LAN transfers', 'انتقال مستقیم P2P و شبکه محلی')}
-                            className="space-y-3 rounded-lg border border-border/75 bg-card p-4"
+                            className="space-y-4 rounded-2xl border border-border/75 bg-card p-5 shadow-xs"
                         >
-                            <div className="space-y-1">
-                                <div className="flex flex-wrap items-center gap-2">
-                                    <ArrowRightLeft className="size-4 text-muted-foreground" aria-hidden="true" />
+                            <div className="flex items-start gap-2.5">
+                                <IconBadge icon={ArrowRightLeft} tone="emerald" size="sm" />
+                                <div className="space-y-1">
                                     <h2 className="text-sm font-semibold">
                                         {t(
                                             'Direct P2P / LAN transfer (0 server bandwidth)',
                                             'انتقال مستقیم بین دستگاه‌ها (بدون مصرف پهنای باند سرور)',
                                         )}
                                     </h2>
+                                    <p className="text-xs text-muted-foreground">
+                                        {t(
+                                            'The server issues a signed one-time transfer ticket and signaling hint only; encrypted file bytes flow directly over LAN or Iroh QUIC P2P.',
+                                            'سرور فقط بلیت امضاشده و اطلاعات هماهنگی را ارسال می‌کند؛ بایت‌های رمزنگاری‌شده فایل مستقیماً در شبکه محلی یا P2P بین دستگاه‌ها منتقل می‌شوند.',
+                                        )}
+                                    </p>
                                 </div>
-                                <p className="text-xs text-muted-foreground">
-                                    {t(
-                                        'The server issues a signed one-time transfer ticket and signaling hint only; encrypted file bytes flow directly over LAN or Iroh QUIC P2P.',
-                                        'سرور فقط بلیت امضاشده و اطلاعات هماهنگی را ارسال می‌کند؛ بایت‌های رمزنگاری‌شده فایل مستقیماً در شبکه محلی یا P2P بین دستگاه‌ها منتقل می‌شوند.',
-                                    )}
-                                </p>
                             </div>
 
                             {readableRoots.length > 0 && writableRoots.length > 0 ? (
                                 <form onSubmit={handleCreateTransfer} className="grid gap-3 md:grid-cols-2">
-                                    <div className="space-y-2 rounded-md border border-border/60 p-3">
-                                        <Label htmlFor="mesh-xfer-src-root" className="text-xs">
+                                    <div className="space-y-2 rounded-xl border border-border/70 bg-muted/15 p-3.5">
+                                        <Label htmlFor="mesh-xfer-src-root" className="text-xs font-medium">
                                             {t('Source device & root', 'مبدا (دستگاه و مسیر خواندنی)')}
                                         </Label>
                                         <AppSelect
@@ -1588,8 +1589,8 @@ export default function StorageNetworkIndex({
                                         />
                                     </div>
 
-                                    <div className="space-y-2 rounded-md border border-border/60 p-3">
-                                        <Label htmlFor="mesh-xfer-dst-root" className="text-xs">
+                                    <div className="space-y-2 rounded-xl border border-border/70 bg-muted/15 p-3.5">
+                                        <Label htmlFor="mesh-xfer-dst-root" className="text-xs font-medium">
                                             {t('Destination device & root', 'مقصد (دستگاه و مسیر نوشتنی)')}
                                         </Label>
                                         <AppSelect
@@ -1696,19 +1697,41 @@ export default function StorageNetworkIndex({
                             )}
 
                             {network.transfers.length > 0 && (
-                                <ul className="divide-y rounded-md border border-border/60">
+                                <ul className="space-y-2.5">
                                     {network.transfers.map((xfer) => {
                                         const isActive = xfer.status === 'pending' || xfer.status === 'in_progress';
                                         const isPublishing = isActive && xfer.publication_authorized;
                                         const needsReceipt = xfer.status === 'failed' && xfer.publication_authorized;
+                                        const pct = xfer.size_bytes
+                                            ? transferProgressPercent(
+                                                  xfer.transferred_bytes || '0',
+                                                  xfer.size_bytes,
+                                                  xfer.status === 'completed',
+                                              )
+                                            : xfer.status === 'completed'
+                                              ? 100
+                                              : 0;
                                         return (
                                             <li
                                                 key={xfer.id}
-                                                className="flex flex-wrap items-center justify-between gap-2 p-2.5 text-xs"
+                                                className={
+                                                    'flex flex-wrap items-start justify-between gap-3 rounded-xl border p-3.5 text-xs shadow-2xs ' +
+                                                    (xfer.status === 'completed'
+                                                        ? 'border-emerald-500/30 bg-card dark:border-emerald-400/35'
+                                                        : xfer.status === 'failed'
+                                                          ? 'border-destructive/40 bg-card dark:border-red-400/45'
+                                                          : isActive
+                                                            ? 'border-sky-500/30 bg-card dark:border-sky-400/35'
+                                                            : 'border-border/75 bg-card')
+                                                }
                                             >
-                                                <div className="min-w-0 space-y-1">
+                                                <div className="min-w-0 flex-1 space-y-2">
                                                     <div className="flex flex-wrap items-center gap-1.5">
-                                                        <span className="font-medium">
+                                                        <span className="inline-flex items-center gap-1 rounded-full border border-border/70 bg-background px-2 py-0.5 font-medium">
+                                                            <ArrowRightLeft
+                                                                className="size-3 text-emerald-600 dark:text-emerald-400"
+                                                                aria-hidden="true"
+                                                            />
                                                             {xfer.source_device_name} → {xfer.dest_device_name}
                                                         </span>
                                                         <Badge
@@ -1718,6 +1741,13 @@ export default function StorageNetworkIndex({
                                                                     : xfer.status === 'failed'
                                                                       ? 'destructive'
                                                                       : 'outline'
+                                                            }
+                                                            className={
+                                                                xfer.status === 'completed'
+                                                                    ? 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-300'
+                                                                    : isActive
+                                                                      ? 'border-sky-500/30 bg-sky-500/10 text-sky-700 dark:text-sky-300'
+                                                                      : ''
                                                             }
                                                         >
                                                             {isPublishing
@@ -1742,16 +1772,40 @@ export default function StorageNetworkIndex({
                                                                   : t('Normal priority', 'اولویت عادی')}
                                                         </span>
                                                     </div>
-                                                    <p dir="ltr" className="break-all font-mono text-muted-foreground">
-                                                        {xfer.source_path} → {xfer.dest_path} ·{' '}
-                                                        {formatBytesText(xfer.transferred_bytes)}
-                                                        {xfer.size_bytes
-                                                            ? ` / ${formatBytesText(xfer.size_bytes)}`
-                                                            : ''}
-                                                        {xfer.verified_sha256
-                                                            ? ` · sha256:${xfer.verified_sha256.slice(0, 12)}`
-                                                            : ''}
-                                                    </p>
+                                                    <div className="space-y-1">
+                                                        <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-[11px] text-muted-foreground">
+                                                            <p dir="ltr" className="break-all">
+                                                                {xfer.source_path} → {xfer.dest_path}
+                                                                {xfer.verified_sha256
+                                                                    ? ` · sha256:${xfer.verified_sha256.slice(0, 12)}`
+                                                                    : ''}
+                                                            </p>
+                                                            <span dir="ltr" className="shrink-0 tabular-nums">
+                                                                {formatBytesText(xfer.transferred_bytes)}
+                                                                {xfer.size_bytes
+                                                                    ? ` / ${formatBytesText(xfer.size_bytes)} · ${pct}%`
+                                                                    : ''}
+                                                            </span>
+                                                        </div>
+                                                        {(xfer.size_bytes || xfer.status === 'completed') && (
+                                                            <div
+                                                                aria-hidden="true"
+                                                                className="h-1.5 w-full overflow-hidden rounded-full bg-muted"
+                                                            >
+                                                                <div
+                                                                    className={
+                                                                        'h-full rounded-full transition-[width] duration-300 ' +
+                                                                        (xfer.status === 'completed'
+                                                                            ? 'bg-emerald-500'
+                                                                            : xfer.status === 'failed'
+                                                                              ? 'bg-destructive'
+                                                                              : 'bg-gradient-to-r from-emerald-500 to-sky-500')
+                                                                    }
+                                                                    style={{ width: `${pct}%` }}
+                                                                />
+                                                            </div>
+                                                        )}
+                                                    </div>
                                                     {xfer.error_message && (
                                                         <p className="text-danger-text">{xfer.error_message}</p>
                                                     )}

@@ -3,12 +3,14 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { useAccountText } from '@/components/account/AccountFields';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
+import { IconBadge } from '@/components/ui/icon-badge';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { AppSelect } from '@/components/ui/select';
 import { errorLabel, type FileEntry, json, mutate, type Page } from '@/lib/catalog-ui';
 import { localizeServerError } from '@/lib/localized-errors';
 import { storageSize } from '@/lib/storage-usage';
+import { transferProgressPercent, transferToneForState } from '@/lib/transfer-ui-helpers';
 import { useLocale } from '@/lib/ui-preferences';
 import { operationForRoute, waitingMessage, type TransferRoute } from './cross-provider-transfer-state';
 
@@ -353,28 +355,57 @@ export function CrossProviderTransferPanel({ s3Count, deviceCount }: Props) {
         }
     }
 
+    const activeTransferCount = transfers.filter((item) =>
+        ['pending', 'in_progress', 'verified'].includes(item.status),
+    ).length;
+    const completedTransferCount = transfers.filter((item) => item.status === 'completed').length;
+    const failedTransferCount = transfers.filter((item) => item.status === 'failed').length;
+
     return (
         <section
             aria-label={t('Cross-provider storage transfers', 'انتقال بین ارائه‌دهندگان ذخیره‌سازی')}
-            className="space-y-4 rounded-xl border border-border/70 bg-card p-4"
+            className="space-y-4 rounded-2xl border border-border/75 bg-card p-5 shadow-xs"
         >
-            <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="space-y-1">
-                    <div className="flex items-center gap-2">
-                        <ArrowRightLeft className="size-4 text-primary" aria-hidden="true" />
-                        <h2 className="text-sm font-semibold">
-                            {t(
-                                'Cross-Provider Transfers & Capability Matrix',
-                                'انتقال بین ارائه‌دهندگان و ماتریس قابلیت‌ها',
+            <div className="flex flex-wrap items-start justify-between gap-3">
+                <div className="flex min-w-0 items-start gap-2.5">
+                    <IconBadge icon={ArrowRightLeft} tone="sky" size="sm" />
+                    <div className="space-y-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                            <h2 className="text-sm font-semibold">
+                                {t(
+                                    'Cross-Provider Transfers & Capability Matrix',
+                                    'انتقال بین ارائه‌دهندگان و ماتریس قابلیت‌ها',
+                                )}
+                            </h2>
+                            {activeTransferCount > 0 && (
+                                <Badge
+                                    variant="outline"
+                                    className="border-sky-500/30 bg-sky-500/10 text-[10px] tabular-nums text-sky-700 dark:text-sky-300"
+                                >
+                                    {activeTransferCount} {t('active', 'فعال')}
+                                </Badge>
                             )}
-                        </h2>
+                            {completedTransferCount > 0 && (
+                                <Badge
+                                    variant="secondary"
+                                    className="bg-emerald-500/12 text-[10px] tabular-nums text-emerald-700 dark:text-emerald-300"
+                                >
+                                    {completedTransferCount} {t('completed', 'تکمیل‌شده')}
+                                </Badge>
+                            )}
+                            {failedTransferCount > 0 && (
+                                <Badge variant="destructive" className="text-[10px] tabular-nums">
+                                    {failedTransferCount} {t('failed', 'ناموفق')}
+                                </Badge>
+                            )}
+                        </div>
+                        <p className="text-xs text-muted-foreground">
+                            {t(
+                                'Copy files between Telegram accounts and connected Mesh devices.',
+                                'کپی فایل بین حساب‌های تلگرام و دستگاه‌های متصل به Mesh.',
+                            )}
+                        </p>
                     </div>
-                    <p className="text-xs text-muted-foreground">
-                        {t(
-                            'Copy files between Telegram accounts and connected Mesh devices.',
-                            'کپی فایل بین حساب‌های تلگرام و دستگاه‌های متصل به Mesh.',
-                        )}
-                    </p>
                 </div>
                 <Button type="button" size="sm" variant="outline" disabled={loading} onClick={() => void refreshData()}>
                     <RefreshCw className="size-3.5" aria-hidden="true" />
@@ -385,7 +416,10 @@ export function CrossProviderTransferPanel({ s3Count, deviceCount }: Props) {
             {overview && overview.capabilities.length > 0 && (
                 <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
                     {overview.capabilities.map((cap) => (
-                        <div key={cap.provider_kind} className="space-y-1.5 rounded-lg border border-border/60 p-3">
+                        <div
+                            key={cap.provider_kind}
+                            className="space-y-2 rounded-xl border border-border/70 bg-muted/15 p-3.5"
+                        >
                             <div className="flex items-center justify-between gap-2">
                                 <span className="text-xs font-medium">{cap.label}</span>
                                 <Badge variant="secondary" className="font-mono text-[10px]">
@@ -417,7 +451,10 @@ export function CrossProviderTransferPanel({ s3Count, deviceCount }: Props) {
                 </div>
             )}
 
-            <form onSubmit={handleCreateTransfer} className="space-y-3 rounded-lg border border-border/60 p-3">
+            <form
+                onSubmit={handleCreateTransfer}
+                className="space-y-3 rounded-xl border border-border/75 bg-muted/15 p-4"
+            >
                 <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
                     <div className="space-y-1">
                         <Label htmlFor="cross-route-select" className="text-xs">
@@ -697,100 +734,163 @@ export function CrossProviderTransferPanel({ s3Count, deviceCount }: Props) {
             </form>
 
             {transfers.length > 0 && (
-                <ul className="divide-y rounded-md border border-border/60">
-                    {transfers.map((item) => (
-                        <li key={item.id} className="flex flex-wrap items-center justify-between gap-2 p-2.5 text-xs">
-                            <div className="min-w-0 space-y-0.5">
-                                <div className="flex flex-wrap items-center gap-1.5">
-                                    <Badge variant="outline" className="font-mono text-[10px]">
-                                        {item.operation}
-                                    </Badge>
-                                    <span className="font-medium">
-                                        {item.source_kind} → {item.destination_kind}
-                                    </span>
-                                    <Badge
-                                        variant={
-                                            item.status === 'completed'
-                                                ? 'secondary'
-                                                : item.status === 'failed'
-                                                  ? 'destructive'
-                                                  : 'outline'
-                                        }
-                                    >
-                                        {transferStatus(item)}
-                                    </Badge>
-                                    {item.verified && (
-                                        <Badge
-                                            variant="outline"
-                                            className="gap-1 text-emerald-600 dark:text-emerald-400"
-                                        >
-                                            <CheckCircle2 className="size-3" aria-hidden="true" />
-                                            SHA-256
+                <ul className="space-y-2.5">
+                    {transfers.map((item) => {
+                        const pct = transferProgressPercent(
+                            item.bytes_transferred || '0',
+                            item.bytes_total || '0',
+                            item.status === 'completed',
+                        );
+                        const tone = transferToneForState(
+                            item.status === 'in_progress'
+                                ? 'transferring'
+                                : item.status === 'verified'
+                                  ? 'completed'
+                                  : item.status === 'pending'
+                                    ? 'queued'
+                                    : item.status,
+                        );
+                        const itemToneClass =
+                            tone === 'complete'
+                                ? 'border-emerald-500/30 bg-card dark:border-emerald-400/35'
+                                : tone === 'danger'
+                                  ? 'border-destructive/40 bg-card dark:border-red-400/45'
+                                  : tone === 'active'
+                                    ? 'border-sky-500/30 bg-card dark:border-sky-400/35'
+                                    : 'border-border/75 bg-card';
+                        const fillClass =
+                            tone === 'complete'
+                                ? 'bg-emerald-500'
+                                : tone === 'danger'
+                                  ? 'bg-destructive'
+                                  : 'bg-gradient-to-r from-sky-500 to-primary';
+                        return (
+                            <li
+                                key={item.id}
+                                className={
+                                    'flex flex-wrap items-start justify-between gap-3 rounded-xl border p-3.5 text-xs shadow-2xs ' +
+                                    itemToneClass
+                                }
+                            >
+                                <div className="min-w-0 flex-1 space-y-2">
+                                    <div className="flex flex-wrap items-center gap-1.5">
+                                        <span className="inline-flex items-center gap-1 rounded-full border border-border/70 bg-background px-2 py-0.5 font-medium">
+                                            <ArrowRightLeft className="size-3 text-primary" aria-hidden="true" />
+                                            {item.source_kind} → {item.destination_kind}
+                                        </span>
+                                        <Badge variant="outline" className="font-mono text-[10px]">
+                                            {item.operation}
                                         </Badge>
+                                        <Badge
+                                            variant={
+                                                item.status === 'completed'
+                                                    ? 'secondary'
+                                                    : item.status === 'failed'
+                                                      ? 'destructive'
+                                                      : 'outline'
+                                            }
+                                            className={
+                                                item.status === 'completed'
+                                                    ? 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-300'
+                                                    : item.status === 'in_progress'
+                                                      ? 'border-sky-500/30 bg-sky-500/10 text-sky-700 dark:text-sky-300'
+                                                      : item.status === 'verified'
+                                                        ? 'border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-300'
+                                                        : ''
+                                            }
+                                        >
+                                            {transferStatus(item)}
+                                        </Badge>
+                                        {item.verified && (
+                                            <Badge
+                                                variant="outline"
+                                                className="gap-1 border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
+                                            >
+                                                <CheckCircle2 className="size-3" aria-hidden="true" />
+                                                SHA-256
+                                            </Badge>
+                                        )}
+                                    </div>
+                                    <div className="space-y-1">
+                                        <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-[11px] text-muted-foreground">
+                                            <p dir="ltr" className="break-all">
+                                                {item.source_ref} → {item.destination_ref}
+                                                {item.destination_object_key ? ` (${item.destination_object_key})` : ''}
+                                            </p>
+                                            <span dir="ltr" className="shrink-0 tabular-nums">
+                                                {storageSize(BigInt(item.bytes_transferred || '0'))} /{' '}
+                                                {storageSize(BigInt(item.bytes_total || '0'))} · {pct}%
+                                            </span>
+                                        </div>
+                                        <div
+                                            aria-hidden="true"
+                                            className="h-1.5 w-full overflow-hidden rounded-full bg-muted"
+                                        >
+                                            <div
+                                                className={
+                                                    'h-full rounded-full transition-[width] duration-300 ' + fillClass
+                                                }
+                                                style={{ width: `${pct}%` }}
+                                            />
+                                        </div>
+                                    </div>
+                                    {!item.error_message && waitingMessage(item) && (
+                                        <p className="text-muted-foreground">
+                                            {waitingMessage(item) === 'mesh_destination'
+                                                ? t(
+                                                      'Waiting for the Mesh agent to transfer and confirm the file.',
+                                                      'در انتظار انتقال و تأیید فایل توسط عامل Mesh.',
+                                                  )
+                                                : waitingMessage(item) === 'mesh_source'
+                                                  ? t(
+                                                        'Waiting for the Mesh agent to read and send the file.',
+                                                        'در انتظار خواندن و ارسال فایل توسط عامل Mesh.',
+                                                    )
+                                                  : waitingMessage(item) === 'telegram_destination'
+                                                    ? t(
+                                                          'Waiting for Telegram upload and destination confirmation.',
+                                                          'در انتظار بارگذاری تلگرام و تأیید مقصد.',
+                                                      )
+                                                    : t('Transfer is in progress.', 'انتقال در حال انجام است.')}
+                                        </p>
+                                    )}
+                                    {item.error_message && (
+                                        <p className="text-destructive">
+                                            {localizeServerError(null, item.error_message, locale)}
+                                        </p>
                                     )}
                                 </div>
-                                <p dir="ltr" className="break-all font-mono text-[11px] text-muted-foreground">
-                                    {item.source_ref} → {item.destination_ref}
-                                    {item.destination_object_key ? ` (${item.destination_object_key})` : ''} ·{' '}
-                                    {storageSize(BigInt(item.bytes_transferred || '0'))} /{' '}
-                                    {storageSize(BigInt(item.bytes_total || '0'))}
-                                </p>
-                                {!item.error_message && waitingMessage(item) && (
-                                    <p className="text-muted-foreground">
-                                        {waitingMessage(item) === 'mesh_destination'
-                                            ? t(
-                                                  'Waiting for the Mesh agent to transfer and confirm the file.',
-                                                  'در انتظار انتقال و تأیید فایل توسط عامل Mesh.',
-                                              )
-                                            : waitingMessage(item) === 'mesh_source'
-                                              ? t(
-                                                    'Waiting for the Mesh agent to read and send the file.',
-                                                    'در انتظار خواندن و ارسال فایل توسط عامل Mesh.',
-                                                )
-                                              : waitingMessage(item) === 'telegram_destination'
-                                                ? t(
-                                                      'Waiting for Telegram upload and destination confirmation.',
-                                                      'در انتظار بارگذاری تلگرام و تأیید مقصد.',
-                                                  )
-                                                : t('Transfer is in progress.', 'انتقال در حال انجام است.')}
-                                    </p>
-                                )}
-                                {item.error_message && (
-                                    <p className="text-destructive">
-                                        {localizeServerError(null, item.error_message, locale)}
-                                    </p>
-                                )}
-                            </div>
-                            <div className="flex items-center gap-1.5">
-                                {item.status === 'pending' && (
-                                    <Button
-                                        type="button"
-                                        size="sm"
-                                        variant="outline"
-                                        disabled={busyKey === `exec-${item.id}`}
-                                        onClick={() => void handleExecute(item.id)}
-                                    >
-                                        <ArrowRightLeft className="size-3.5" aria-hidden="true" />
-                                        {t('Execute', 'اجرا')}
-                                    </Button>
-                                )}
-                                {(item.status === 'pending' ||
-                                    item.status === 'in_progress' ||
-                                    item.status === 'verified') && (
-                                    <Button
-                                        type="button"
-                                        size="sm"
-                                        variant="ghost"
-                                        disabled={busyKey === `cancel-${item.id}`}
-                                        onClick={() => void handleCancel(item.id)}
-                                    >
-                                        <XCircle className="size-3.5" aria-hidden="true" />
-                                        {t('Cancel', 'لغو')}
-                                    </Button>
-                                )}
-                            </div>
-                        </li>
-                    ))}
+                                <div className="flex shrink-0 items-center gap-1.5">
+                                    {item.status === 'pending' && (
+                                        <Button
+                                            type="button"
+                                            size="sm"
+                                            variant="outline"
+                                            disabled={busyKey === `exec-${item.id}`}
+                                            onClick={() => void handleExecute(item.id)}
+                                        >
+                                            <ArrowRightLeft className="size-3.5" aria-hidden="true" />
+                                            {t('Execute', 'اجرا')}
+                                        </Button>
+                                    )}
+                                    {(item.status === 'pending' ||
+                                        item.status === 'in_progress' ||
+                                        item.status === 'verified') && (
+                                        <Button
+                                            type="button"
+                                            size="sm"
+                                            variant="ghost"
+                                            disabled={busyKey === `cancel-${item.id}`}
+                                            onClick={() => void handleCancel(item.id)}
+                                        >
+                                            <XCircle className="size-3.5" aria-hidden="true" />
+                                            {t('Cancel', 'لغو')}
+                                        </Button>
+                                    )}
+                                </div>
+                            </li>
+                        );
+                    })}
                 </ul>
             )}
 

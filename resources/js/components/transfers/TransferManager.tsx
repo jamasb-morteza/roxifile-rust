@@ -64,6 +64,13 @@ import type { VaultContext } from '../../lib/roxif001-crypto';
 import { getVaultKey } from '../../lib/vault-session';
 import { RealtimeSubscriptionClient, readBrowserCsrfToken, readBrowserReverbConfig } from '../../lib/realtime';
 import { UploadDialog } from './UploadDialog';
+import CatalogIcon from '../file-manager/CatalogIcon';
+import {
+    inferTransferMime,
+    sumBigIntRates,
+    transferToneForState,
+    type TransferStatusTone,
+} from '../../lib/transfer-ui-helpers';
 
 const button = buttonVariants({
     variant: 'outline',
@@ -358,6 +365,21 @@ type ProgressStage = {
     zeroComplete?: boolean;
 };
 
+function transferCardToneClass(tone: TransferStatusTone): string {
+    switch (tone) {
+        case 'complete':
+            return 'border-emerald-500/30 bg-card dark:border-emerald-400/35';
+        case 'danger':
+            return 'border-destructive/40 bg-card dark:border-red-400/45';
+        case 'waiting':
+            return 'border-amber-500/35 bg-card dark:border-amber-400/40';
+        case 'active':
+            return 'border-sky-500/30 bg-card dark:border-sky-400/35';
+        default:
+            return 'border-border/75 bg-card';
+    }
+}
+
 function DualProgress({
     first,
     second,
@@ -376,26 +398,38 @@ function DualProgress({
         return size === 0n ? (zeroComplete ? 100 : 0) : Number(((n > size ? size : n) * 10000n) / size) / 100;
     };
     const stages = [
-        { ...first, key: 'first', color: 'bg-primary/35', percent: percentage(first.bytes, first.zeroComplete) },
-        { ...second, key: 'second', color: 'bg-primary', percent: percentage(second.bytes, second.zeroComplete) },
+        { ...first, key: 'first', color: 'bg-sky-500/40', percent: percentage(first.bytes, first.zeroComplete) },
+        {
+            ...second,
+            key: 'second',
+            color: verified ? 'bg-emerald-500' : 'bg-primary',
+            percent: percentage(second.bytes, second.zeroComplete),
+        },
     ] as const;
     return (
-        <div className="space-y-1.5" data-dual-progress>
-            <div className="grid min-w-0 grid-cols-2 gap-2 text-xs">
+        <div className="space-y-2" data-dual-progress>
+            <div className="grid min-w-0 grid-cols-1 gap-1.5 text-xs sm:grid-cols-2 sm:gap-2">
                 {stages.map((stage) => (
-                    <div key={stage.key} data-stage-label={stage.key} className="min-w-0 space-y-0.5">
+                    <div
+                        key={stage.key}
+                        data-stage-label={stage.key}
+                        className="min-w-0 space-y-0.5 rounded-lg border border-border/55 bg-muted/30 px-2.5 py-1.5"
+                    >
                         <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
-                            <span className={'size-2 shrink-0 rounded-sm ' + stage.color} aria-hidden="true" />
-                            <span className="min-w-0 wrap-anywhere">{stage.label}</span>
+                            <span className={'size-2 shrink-0 rounded-full ' + stage.color} aria-hidden="true" />
+                            <span className="min-w-0 wrap-anywhere font-medium text-foreground/90">{stage.label}</span>
                             {stage.percent !== null && (
-                                <span dir="ltr" className="font-medium tabular-nums">
+                                <span dir="ltr" className="ms-auto font-mono font-semibold tabular-nums">
                                     {Math.floor(stage.percent)}%
                                 </span>
                             )}
                         </div>
                         {stage.bytes !== null && stage.percent !== null ? (
                             <>
-                                <div dir="ltr" className="wrap-anywhere text-muted-foreground tabular-nums">
+                                <div
+                                    dir="ltr"
+                                    className="wrap-anywhere font-mono text-[11px] text-muted-foreground tabular-nums"
+                                >
                                     {count(stage.bytes)} / {count(total)}
                                     {stage.rate !== undefined && stage.rate > 0n
                                         ? ' · ' + bytes(stage.rate) + '/s'
@@ -410,7 +444,7 @@ function DualProgress({
                                 />
                             </>
                         ) : (
-                            <p className="wrap-anywhere text-muted-foreground">{stage.unavailable}</p>
+                            <p className="wrap-anywhere text-[11px] text-muted-foreground">{stage.unavailable}</p>
                         )}
                     </div>
                 ))}
@@ -418,7 +452,7 @@ function DualProgress({
             <div
                 data-dual-track
                 aria-hidden="true"
-                className="relative h-2.5 w-full overflow-hidden rounded-full bg-muted"
+                className="relative h-2 w-full overflow-hidden rounded-full bg-muted"
             >
                 {stages.map(
                     (stage) =>
@@ -426,7 +460,10 @@ function DualProgress({
                             <div
                                 key={stage.key}
                                 data-progress-stage={stage.key}
-                                className={'absolute inset-y-0 start-0 rounded-full ' + stage.color}
+                                className={
+                                    'absolute inset-y-0 start-0 rounded-full transition-[width] duration-300 ' +
+                                    stage.color
+                                }
                                 style={{ width: stage.percent + '%' }}
                             />
                         ),
@@ -1678,6 +1715,10 @@ export default memo(function TransferManager({
         eligible.length > 0 && !pending.length && eligible.every((u) => u.state === 'completed' && u.verified);
     const aggregate = allVerified ? 100 : total === 0n ? 0 : Math.min(99, Number((confirmed * 100n) / total));
     const activeUploadCount = activeUploads.length + localOnly.length;
+    const totalIngressRate = sumBigIntRates(activeUploads.map((u) => rates[u.id]?.ingress ?? 0n));
+    const totalTelegramRate = sumBigIntRates(activeUploads.map((u) => rates[u.id]?.telegram ?? 0n));
+    const aggregateRate = totalTelegramRate > 0n ? totalTelegramRate : totalIngressRate;
+    const completedUploadCount = uploads.filter((u) => u.state === 'completed' && u.verified).length;
     const activeDownloadCount =
         activeDownloads.length +
         browserRecords.filter((record) => ['choosing', 'receiving', 'saving'].includes(record.state)).length;
@@ -1694,7 +1735,7 @@ export default memo(function TransferManager({
             dir={locale === 'fa' ? 'rtl' : 'ltr'}
             lang={locale}
             aria-label={t('Transfer manager', 'مدیریت انتقال')}
-            className="relative w-full bg-background text-foreground"
+            className="relative w-full border-t border-border/75 bg-card text-foreground"
             onDragOver={(e) => {
                 if (e.dataTransfer.types.includes('Files')) e.preventDefault();
             }}
@@ -1703,36 +1744,49 @@ export default memo(function TransferManager({
             {activeUploadCount > 0 && aggregate > 0 && (
                 <div
                     aria-hidden="true"
-                    className="pointer-events-none absolute inset-x-0 top-0 h-0.5 overflow-hidden bg-muted"
+                    className="pointer-events-none absolute inset-x-0 top-0 h-[2px] overflow-hidden bg-muted/80"
                 >
                     <div
-                        className="h-full bg-primary transition-[width] duration-300"
+                        className="h-full bg-gradient-to-r from-sky-500 to-primary transition-[width] duration-300"
                         style={{ width: aggregate + '%' }}
                     />
                 </div>
             )}
             <button
                 type="button"
-                className="flex h-9 w-full min-w-0 items-center gap-2 px-3 text-start text-xs font-medium hover:bg-muted/45 focus-visible:outline-2 focus-visible:outline-ring"
+                className="flex h-10 w-full min-w-0 items-center gap-2 px-3 text-start text-xs font-medium transition-colors hover:bg-muted/45 focus-visible:outline-2 focus-visible:outline-ring"
                 aria-expanded={expanded}
                 aria-controls="transfer-content"
                 onClick={() => setExpanded(!expanded)}
             >
-                <ArrowLeftRight className="size-3.5 shrink-0 text-primary" aria-hidden="true" />
-                <span>{t('Transfers', 'انتقال‌ها')}</span>
+                <span className="relative flex size-5 shrink-0 items-center justify-center rounded-md bg-primary/10 text-primary">
+                    <ArrowLeftRight className="size-3.5" aria-hidden="true" />
+                    {(activeUploadCount > 0 || activeDownloadCount > 0) && (
+                        <span
+                            aria-hidden="true"
+                            className="absolute -end-0.5 -top-0.5 size-2 rounded-full bg-sky-500 ring-2 ring-card animate-pulse motion-reduce:animate-none"
+                        />
+                    )}
+                </span>
+                <span className="font-semibold tracking-tight">{t('Transfers', 'انتقال‌ها')}</span>
                 {activeUploadCount > 0 && (
                     <span
-                        className="inline-flex items-center gap-1 rounded-full border border-sky-500/25 bg-sky-500/12 px-1.5 py-0.5 text-[11px] font-medium tabular-nums text-sky-700 dark:text-sky-300"
+                        className="inline-flex items-center gap-1 rounded-full border border-sky-500/25 bg-sky-500/12 px-2 py-0.5 text-[11px] font-medium tabular-nums text-sky-700 dark:text-sky-300"
                         aria-label={t('Active uploads', 'آپلودهای فعال')}
                     >
                         <ArrowUpFromLine className="size-3" aria-hidden="true" />
                         {activeUploadCount}
-                        <span className="opacity-80">· {aggregate}%</span>
+                        <span className="opacity-85">· {aggregate}%</span>
+                        {aggregateRate > 0n && (
+                            <span dir="ltr" className="hidden opacity-85 sm:inline">
+                                · {bytes(aggregateRate)}/s
+                            </span>
+                        )}
                     </span>
                 )}
                 {activeDownloadCount > 0 && (
                     <span
-                        className="inline-flex items-center gap-1 rounded-full border border-emerald-500/25 bg-emerald-500/12 px-1.5 py-0.5 text-[11px] font-medium tabular-nums text-emerald-700 dark:text-emerald-300"
+                        className="inline-flex items-center gap-1 rounded-full border border-emerald-500/25 bg-emerald-500/12 px-2 py-0.5 text-[11px] font-medium tabular-nums text-emerald-700 dark:text-emerald-300"
                         aria-label={t('Active downloads', 'دانلودهای فعال')}
                     >
                         <ArrowDownToLine className="size-3" aria-hidden="true" />
@@ -1741,7 +1795,7 @@ export default memo(function TransferManager({
                 )}
                 {attention > 0 && (
                     <span
-                        className="rounded-full border border-destructive/40 bg-destructive/10 px-1.5 py-0.5 text-[11px] font-medium tabular-nums text-danger-text"
+                        className="inline-flex items-center gap-1 rounded-full border border-destructive/40 bg-destructive/10 px-2 py-0.5 text-[11px] font-medium tabular-nums text-danger-text"
                         title={t('Need attention', 'نیازمند بررسی')}
                     >
                         {attention}
@@ -1749,6 +1803,12 @@ export default memo(function TransferManager({
                     </span>
                 )}
                 <span className="ms-auto flex shrink-0 items-center gap-2 text-muted-foreground">
+                    {allVerified && activeUploadCount === 0 && activeDownloadCount === 0 && attention === 0 && (
+                        <span className="hidden items-center gap-1 text-[11px] font-medium text-emerald-700 sm:inline-flex dark:text-emerald-300">
+                            <CircleCheck className="size-3.5" aria-hidden="true" />
+                            {t('All verified', 'همه تأیید شد')}
+                        </span>
+                    )}
                     {notices.length > 0 && (
                         <span
                             className="size-1.5 rounded-full bg-primary"
@@ -1775,12 +1835,12 @@ export default memo(function TransferManager({
                 aria-hidden={!expanded}
             >
                 <div className="min-h-0 overflow-hidden">
-                    <div className="max-h-[38dvh] min-w-0 overflow-auto border-t border-border/75 bg-muted/15 p-2.5">
-                        <div className="mx-auto w-full max-w-5xl space-y-2.5">
-                            <div className="flex items-center justify-between gap-2">
+                    <div className="max-h-[44dvh] min-w-0 overflow-auto border-t border-border/75 bg-muted/15">
+                        <div className="sticky top-0 z-10 border-b border-border/65 bg-background px-3 py-2">
+                            <div className="mx-auto flex w-full max-w-5xl items-center justify-between gap-2">
                                 <nav
                                     aria-label={t('Transfer views', 'نماهای انتقال')}
-                                    className="inline-flex items-center gap-0.5 rounded-lg border border-border/70 bg-background p-0.5"
+                                    className="inline-flex items-center gap-0.5 rounded-xl border border-border/75 bg-muted/50 p-0.5 shadow-2xs"
                                 >
                                     {(
                                         [
@@ -1799,7 +1859,10 @@ export default memo(function TransferManager({
                                             aria-pressed={view === id}
                                             title={label}
                                             onClick={() => selectView(id)}
-                                            className="h-7 gap-1.5 px-2 text-xs max-sm:size-7 max-sm:px-0"
+                                            className={
+                                                'h-7 gap-1.5 rounded-lg px-2.5 text-xs max-sm:size-7 max-sm:px-0 ' +
+                                                (view === id ? 'bg-background shadow-2xs' : '')
+                                            }
                                         >
                                             <Icon className="size-3.5 shrink-0" aria-hidden="true" />
                                             <span className="hidden sm:inline">{label}</span>
@@ -1811,6 +1874,8 @@ export default memo(function TransferManager({
                                         <IconButton
                                             label={t('New upload', 'بارگذاری جدید')}
                                             icon={Plus}
+                                            variant="outline"
+                                            className="rounded-lg border-primary/25 bg-primary/[0.06] text-primary hover:bg-primary/12"
                                             onClick={() => {
                                                 setError('');
                                                 setUploadComposerOpen(true);
@@ -1822,7 +1887,7 @@ export default memo(function TransferManager({
                                         <DropdownMenu>
                                             <DropdownMenuTrigger
                                                 render={<Button type="button" variant="ghost" size="icon" />}
-                                                className="size-8"
+                                                className="size-8 rounded-lg"
                                                 aria-label={t('Transfer settings', 'تنظیمات انتقال')}
                                                 title={t('Transfer settings', 'تنظیمات انتقال')}
                                             >
@@ -1851,6 +1916,8 @@ export default memo(function TransferManager({
                                     )}
                                 </div>
                             </div>
+                        </div>
+                        <div className="mx-auto w-full max-w-5xl space-y-3 p-3">
                             {!snapshot && !stale && (
                                 <p role="status" className="text-sm text-muted-foreground">
                                     {t('Loading transfer status…', 'در حال بارگذاری وضعیت انتقال…')}
@@ -1912,21 +1979,39 @@ export default memo(function TransferManager({
                                         {queue.map((q) => (
                                             <div
                                                 key={q.key}
-                                                className="min-w-0 space-y-2.5 rounded-xl border border-border/75 bg-card p-3 shadow-2xs"
+                                                className={
+                                                    'min-w-0 space-y-2.5 rounded-2xl border p-3.5 shadow-2xs ' +
+                                                    transferCardToneClass(transferToneForState(q.state))
+                                                }
                                             >
-                                                <div className="flex flex-wrap items-center justify-between gap-2">
-                                                    <p className="min-w-0 break-all text-sm font-medium">{q.name}</p>
-                                                    <Badge variant="outline" className="shrink-0 tabular-nums">
-                                                        {count(q.size)}
-                                                    </Badge>
+                                                <div className="flex flex-wrap items-start gap-2.5">
+                                                    <CatalogIcon
+                                                        kind="file"
+                                                        mime={inferTransferMime(q.name)}
+                                                        size="sm"
+                                                        encrypted={Boolean(q.encryptInBrowser)}
+                                                    />
+                                                    <div className="min-w-0 flex-1 space-y-0.5">
+                                                        <div className="flex flex-wrap items-center justify-between gap-2">
+                                                            <p className="min-w-0 break-all text-sm font-medium">
+                                                                {q.name}
+                                                            </p>
+                                                            <Badge
+                                                                variant="outline"
+                                                                className="shrink-0 font-mono tabular-nums"
+                                                            >
+                                                                {count(q.size)}
+                                                            </Badge>
+                                                        </div>
+                                                        <p className="text-xs text-muted-foreground">
+                                                            {active?.key === q.key
+                                                                ? stateLabel(active.phase, locale) +
+                                                                  (active.retry ? ' · ' + active.retry + 's' : '')
+                                                                : stateLabel(q.state, locale)}{' '}
+                                                            {q.error}
+                                                        </p>
+                                                    </div>
                                                 </div>
-                                                <p className="text-xs text-muted-foreground">
-                                                    {active?.key === q.key
-                                                        ? stateLabel(active.phase, locale) +
-                                                          (active.retry ? ' · ' + active.retry + 's' : '')
-                                                        : stateLabel(q.state, locale)}{' '}
-                                                    {q.error}
-                                                </p>
                                                 <div className="flex flex-wrap items-center gap-2">
                                                     {active?.key === q.key ? (
                                                         <Button
@@ -2033,14 +2118,47 @@ export default memo(function TransferManager({
                                     </section>
                                 )}
                                 {activeUploadCount > 0 && (
-                                    <div className="space-y-1.5 rounded-xl border border-border/75 bg-card px-3 py-2 text-xs shadow-2xs">
-                                        <div className="flex items-center justify-between gap-2">
-                                            <span className="font-medium text-foreground">
+                                    <div className="space-y-2 rounded-2xl border border-sky-500/25 bg-sky-500/[0.04] px-3.5 py-2.5 text-xs shadow-2xs">
+                                        <div className="flex flex-wrap items-center justify-between gap-2">
+                                            <span className="font-semibold text-foreground">
                                                 {t('Overall upload progress', 'پیشرفت کلی آپلودها')}
                                             </span>
-                                            <span className="tabular-nums text-muted-foreground">{aggregate}%</span>
+                                            <div className="flex flex-wrap items-center gap-1.5">
+                                                {aggregateRate > 0n && (
+                                                    <Badge
+                                                        variant="outline"
+                                                        dir="ltr"
+                                                        className="font-mono text-[11px] tabular-nums"
+                                                    >
+                                                        {bytes(aggregateRate)}/s
+                                                    </Badge>
+                                                )}
+                                                {completedUploadCount > 0 && (
+                                                    <Badge
+                                                        variant="secondary"
+                                                        className="bg-emerald-500/12 text-[11px] tabular-nums text-emerald-700 dark:text-emerald-300"
+                                                    >
+                                                        {completedUploadCount} {t('verified', 'تأییدشده')}
+                                                    </Badge>
+                                                )}
+                                                <span
+                                                    dir="ltr"
+                                                    className="font-mono font-semibold tabular-nums text-foreground"
+                                                >
+                                                    {aggregate}%
+                                                </span>
+                                            </div>
                                         </div>
-                                        <progress className="h-1.5 w-full" max={100} value={aggregate} />
+                                        <div
+                                            aria-hidden="true"
+                                            className="h-2 w-full overflow-hidden rounded-full bg-muted"
+                                        >
+                                            <div
+                                                className="h-full rounded-full bg-gradient-to-r from-sky-500 to-primary transition-[width] duration-300"
+                                                style={{ width: aggregate + '%' }}
+                                            />
+                                        </div>
+                                        <progress className="sr-only" max={100} value={aggregate} />
                                     </div>
                                 )}
                                 {uploads.length > 0 && (
@@ -2076,15 +2194,23 @@ export default memo(function TransferManager({
                                     return (
                                         items.length > 0 && (
                                             <section key={group.name} className="space-y-2">
-                                                <h3
-                                                    className={
-                                                        group.failed
-                                                            ? 'text-xs font-semibold text-red-700 dark:text-red-300'
-                                                            : 'text-xs font-medium text-muted-foreground'
-                                                    }
-                                                >
-                                                    {group.name}
-                                                </h3>
+                                                <div className="flex items-center gap-2 px-0.5">
+                                                    <h3
+                                                        className={
+                                                            group.failed
+                                                                ? 'text-xs font-semibold text-red-700 dark:text-red-300'
+                                                                : 'text-xs font-semibold text-muted-foreground'
+                                                        }
+                                                    >
+                                                        {group.name}
+                                                    </h3>
+                                                    <Badge
+                                                        variant="secondary"
+                                                        className="h-4.5 px-1.5 text-[10px] font-medium tabular-nums"
+                                                    >
+                                                        {items.length}
+                                                    </Badge>
+                                                </div>
                                                 {items.map((u) => {
                                                     const done = u.state === 'completed' && u.verified;
                                                     const rate = rates[u.id];
@@ -2131,65 +2257,102 @@ export default memo(function TransferManager({
                                                               ]
                                                             : []),
                                                     ];
+                                                    const cardTone = transferCardToneClass(
+                                                        transferToneForState(
+                                                            u.state,
+                                                            u.expired && !terminal.has(u.state),
+                                                        ),
+                                                    );
                                                     return (
                                                         <article
                                                             key={u.id}
-                                                            className="min-w-0 space-y-2.5 rounded-xl border border-border/75 bg-card p-3 shadow-2xs"
+                                                            className={
+                                                                'min-w-0 space-y-2.5 rounded-2xl border p-3.5 shadow-2xs ' +
+                                                                cardTone
+                                                            }
                                                         >
-                                                            <p className="flex flex-wrap items-center justify-between gap-2 text-sm font-medium">
-                                                                <span className="min-w-0 wrap-anywhere">{u.name}</span>
-                                                                <Badge variant="outline" className="tabular-nums">
-                                                                    {progress(u.confirmed_bytes, u.total_bytes, done)}%
-                                                                </Badge>
-                                                            </p>
-                                                            <p
-                                                                className={
-                                                                    u.state === 'failed'
-                                                                        ? 'text-xs font-medium text-red-700 dark:text-red-300'
-                                                                        : 'text-xs text-muted-foreground'
-                                                                }
-                                                            >
-                                                                {u.protected ? (
-                                                                    <Badge
-                                                                        variant="outline"
-                                                                        data-transfer-protection="protected"
-                                                                        className="me-1.5 border-emerald-500/30 bg-emerald-500/10 text-[10px] text-emerald-700 dark:text-emerald-300"
+                                                            <div className="flex items-start gap-2.5">
+                                                                <CatalogIcon
+                                                                    kind="file"
+                                                                    mime={inferTransferMime(u.name)}
+                                                                    size="sm"
+                                                                    encrypted={Boolean(u.protected)}
+                                                                />
+                                                                <div className="min-w-0 flex-1 space-y-1">
+                                                                    <p className="flex flex-wrap items-center justify-between gap-2 text-sm font-medium">
+                                                                        <span className="min-w-0 wrap-anywhere">
+                                                                            {u.name}
+                                                                        </span>
+                                                                        <Badge
+                                                                            variant={done ? 'secondary' : 'outline'}
+                                                                            className={
+                                                                                'font-mono tabular-nums ' +
+                                                                                (done
+                                                                                    ? 'border-emerald-500/25 bg-emerald-500/12 text-emerald-700 dark:text-emerald-300'
+                                                                                    : '')
+                                                                            }
+                                                                        >
+                                                                            {progress(
+                                                                                u.confirmed_bytes,
+                                                                                u.total_bytes,
+                                                                                done,
+                                                                            )}
+                                                                            %
+                                                                        </Badge>
+                                                                    </p>
+                                                                    <p
+                                                                        className={
+                                                                            u.state === 'failed'
+                                                                                ? 'text-xs font-medium text-red-700 dark:text-red-300'
+                                                                                : 'text-xs text-muted-foreground'
+                                                                        }
                                                                     >
-                                                                        {t('Protected (E2EE)', 'محافظت‌شده (E2EE)')}
-                                                                    </Badge>
-                                                                ) : (
-                                                                    <Badge
-                                                                        variant="outline"
-                                                                        data-transfer-protection="standard"
-                                                                        className="me-1.5 text-[10px] text-muted-foreground"
-                                                                    >
-                                                                        {t('Standard', 'معمولی')}
-                                                                    </Badge>
-                                                                )}
-                                                                {stateLabel(
-                                                                    u.expired && !terminal.has(u.state)
-                                                                        ? 'expired'
-                                                                        : u.state,
-                                                                    locale,
-                                                                )}
-                                                                {u.state === 'cancelled'
-                                                                    ? ' · ' +
-                                                                      t(
-                                                                          'Telegram already confirmed ',
-                                                                          'تلگرام قبلاً تأیید کرده: ',
-                                                                      ) +
-                                                                      count(u.confirmed_bytes)
-                                                                    : ''}
-                                                                {(u.state === 'retry_waiting' ||
-                                                                    (u.flood_remaining_ms ?? 0) > 0) && (
-                                                                    <RetryWait
-                                                                        row={u}
-                                                                        receivedAt={receivedAt}
-                                                                        stale={stale}
-                                                                        locale={locale}
-                                                                    />
-                                                                )}
-                                                            </p>
+                                                                        {u.protected ? (
+                                                                            <Badge
+                                                                                variant="outline"
+                                                                                data-transfer-protection="protected"
+                                                                                className="me-1.5 border-emerald-500/30 bg-emerald-500/10 text-[10px] text-emerald-700 dark:text-emerald-300"
+                                                                            >
+                                                                                {t(
+                                                                                    'Protected (E2EE)',
+                                                                                    'محافظت‌شده (E2EE)',
+                                                                                )}
+                                                                            </Badge>
+                                                                        ) : (
+                                                                            <Badge
+                                                                                variant="outline"
+                                                                                data-transfer-protection="standard"
+                                                                                className="me-1.5 text-[10px] text-muted-foreground"
+                                                                            >
+                                                                                {t('Standard', 'معمولی')}
+                                                                            </Badge>
+                                                                        )}
+                                                                        {stateLabel(
+                                                                            u.expired && !terminal.has(u.state)
+                                                                                ? 'expired'
+                                                                                : u.state,
+                                                                            locale,
+                                                                        )}
+                                                                        {u.state === 'cancelled'
+                                                                            ? ' · ' +
+                                                                              t(
+                                                                                  'Telegram already confirmed ',
+                                                                                  'تلگرام قبلاً تأیید کرده: ',
+                                                                              ) +
+                                                                              count(u.confirmed_bytes)
+                                                                            : ''}
+                                                                        {(u.state === 'retry_waiting' ||
+                                                                            (u.flood_remaining_ms ?? 0) > 0) && (
+                                                                            <RetryWait
+                                                                                row={u}
+                                                                                receivedAt={receivedAt}
+                                                                                stale={stale}
+                                                                                locale={locale}
+                                                                            />
+                                                                        )}
+                                                                    </p>
+                                                                </div>
+                                                            </div>
                                                             <DualProgress
                                                                 first={{
                                                                     label: t(
@@ -2248,7 +2411,7 @@ export default memo(function TransferManager({
                                                                     )}
                                                                 </p>
                                                             )}
-                                                            <details className="group rounded-lg bg-muted/30 px-2.5 py-1.5 text-xs">
+                                                            <details className="group rounded-xl border border-border/60 bg-muted/25 px-3 py-2 text-xs">
                                                                 <summary className="flex cursor-pointer list-none items-center gap-1.5 font-medium text-muted-foreground select-none hover:text-foreground [&::-webkit-details-marker]:hidden">
                                                                     <ChevronDown
                                                                         className="size-3.5 shrink-0 transition-transform duration-200 group-open:rotate-180"
@@ -2392,7 +2555,7 @@ export default memo(function TransferManager({
                                     );
                                 })}
                                 {view === 'uploads' && snapshot && !uploads.length && !queue.length && (
-                                    <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-dashed border-border/75 bg-card/70 px-4 py-3.5 text-xs">
+                                    <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-dashed border-border/75 bg-card/80 px-4 py-4 text-xs">
                                         <div className="flex min-w-0 items-center gap-2.5">
                                             <IconBadge icon={ArrowUpFromLine} tone="sky" size="sm" />
                                             <div className="min-w-0 space-y-0.5">
@@ -2426,7 +2589,7 @@ export default memo(function TransferManager({
                                 )}
                             </div>
                             {view === 'all' && snapshot && !hasAnyActiveOrRecent && (
-                                <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-dashed border-border/75 bg-card/70 px-4 py-4 text-xs">
+                                <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-dashed border-border/75 bg-card/80 px-4 py-5 text-xs">
                                     <div className="flex min-w-0 items-center gap-3">
                                         <IconBadge icon={ArrowLeftRight} tone="sky" size="sm" />
                                         <div className="min-w-0 space-y-0.5">
@@ -2613,7 +2776,7 @@ export default memo(function TransferManager({
                                     !downloads.length &&
                                     !retryCache.length &&
                                     !detachedDownloads.length && (
-                                        <div className="flex items-center gap-3 rounded-xl border border-dashed border-border/75 bg-card/70 px-4 py-3.5 text-xs">
+                                        <div className="flex items-center gap-3 rounded-2xl border border-dashed border-border/75 bg-card/80 px-4 py-4 text-xs">
                                             <IconBadge icon={HardDriveDownload} tone="emerald" size="sm" />
                                             <div className="min-w-0 space-y-0.5">
                                                 <p className="font-medium text-foreground">
@@ -2636,38 +2799,53 @@ export default memo(function TransferManager({
                                         {downloads.map((d) => (
                                             <article
                                                 key={d.object_id}
-                                                className="min-w-0 space-y-2.5 rounded-xl border border-border/75 bg-card p-3 shadow-2xs"
+                                                className={
+                                                    'min-w-0 space-y-2.5 rounded-2xl border p-3.5 shadow-2xs ' +
+                                                    transferCardToneClass(transferToneForState(d.state))
+                                                }
                                             >
-                                                <p className="break-all text-sm font-medium">{d.name}</p>
-                                                <p className="text-xs text-muted-foreground">
-                                                    {stateLabel(d.state, locale)}
-                                                    {d.invalid_session &&
-                                                        ' · ' +
-                                                            t('Telegram session is invalid', 'نشست تلگرام نامعتبر است')}
-                                                    {d.authentication_required &&
-                                                        !d.invalid_session &&
-                                                        ' · ' +
-                                                            t(
-                                                                'Telegram authentication requires attention',
-                                                                'احراز هویت تلگرام نیازمند بررسی است',
+                                                <div className="flex items-start gap-2.5">
+                                                    <CatalogIcon
+                                                        kind="file"
+                                                        mime={inferTransferMime(d.name)}
+                                                        size="sm"
+                                                    />
+                                                    <div className="min-w-0 flex-1 space-y-0.5">
+                                                        <p className="break-all text-sm font-medium">{d.name}</p>
+                                                        <p className="text-xs text-muted-foreground">
+                                                            {stateLabel(d.state, locale)}
+                                                            {d.invalid_session &&
+                                                                ' · ' +
+                                                                    t(
+                                                                        'Telegram session is invalid',
+                                                                        'نشست تلگرام نامعتبر است',
+                                                                    )}
+                                                            {d.authentication_required &&
+                                                                !d.invalid_session &&
+                                                                ' · ' +
+                                                                    t(
+                                                                        'Telegram authentication requires attention',
+                                                                        'احراز هویت تلگرام نیازمند بررسی است',
+                                                                    )}
+                                                            {d.dc_migration_required &&
+                                                                ' · ' +
+                                                                    t(
+                                                                        'Telegram DC migration requires review',
+                                                                        'تغییر دیتاسنتر تلگرام نیازمند بررسی است',
+                                                                    )}
+                                                            {(d.state === 'retry_waiting' ||
+                                                                (d.flood_remaining_ms ?? 0) > 0) && (
+                                                                <RetryWait
+                                                                    row={d}
+                                                                    receivedAt={receivedAt}
+                                                                    stale={stale}
+                                                                    locale={locale}
+                                                                />
                                                             )}
-                                                    {d.dc_migration_required &&
-                                                        ' · ' +
-                                                            t(
-                                                                'Telegram DC migration requires review',
-                                                                'تغییر دیتاسنتر تلگرام نیازمند بررسی است',
-                                                            )}
-                                                    {(d.state === 'retry_waiting' ||
-                                                        (d.flood_remaining_ms ?? 0) > 0) && (
-                                                        <RetryWait
-                                                            row={d}
-                                                            receivedAt={receivedAt}
-                                                            stale={stale}
-                                                            locale={locale}
-                                                        />
-                                                    )}
-                                                </p>
-                                                <details className="group rounded-lg bg-muted/30 px-2.5 py-1.5 text-xs text-muted-foreground">
+                                                        </p>
+                                                    </div>
+                                                </div>
+                                                <details className="group rounded-xl border border-border/60 bg-muted/25 px-3 py-2 text-xs text-muted-foreground">
                                                     <summary className="flex cursor-pointer list-none items-center gap-1.5 font-medium select-none hover:text-foreground [&::-webkit-details-marker]:hidden">
                                                         <ChevronDown
                                                             className="size-3.5 shrink-0 transition-transform duration-200 group-open:rotate-180"
