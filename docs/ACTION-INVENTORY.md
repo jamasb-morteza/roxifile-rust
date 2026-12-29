@@ -564,7 +564,7 @@ Domain action module count: `95` top-level / `96` total (excluding `mod.rs`).
 | `identity/http/handlers/consent.rs` | 10 authenticated `/account/consent-center*` endpoints mounted in `identity/http/handlers/account.rs` (throttled + `LimitBody`) |
 | `identity/http/handlers/mcp.rs` & `http/middleware/groups.rs` (`ResolvedApiToken`, `require_ai_mcp_token`) | Bearer-authenticated `GET /api/v1/mcp/files` and `POST /api/v1/mcp/directories` isolated from ordinary REST `api_v1` scopes (`list_api_tokens` filters to `standard_api`; AI/MCP tokens receive `403` on ordinary `/api/v1/*` routes) |
 
-## Music Showcase («معرفی موسیقی»), Track Dossiers, Lyrics & Timestamped Comments — media (Phase 1, uncommitted above `5537f9b`)
+## Music Showcase («معرفی موسیقی»), Track Dossiers, Lyrics & Timestamped Comments — media (Phase 1, deployed `f57b99b`)
 
 Current domain action module count: `94` top-level / `97` total (excluding `mod.rs`; 3 nested under `networking/actions/proxy_probe/`).
 
