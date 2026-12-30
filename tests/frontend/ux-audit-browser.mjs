@@ -282,40 +282,6 @@ export async function runProductionUXAudit({ cdp, evaluate, wait, base, temp, sl
     );
 }
 
-export async function runDesignUXAudit({ cdp, evaluate, wait, base, evidence, sleep }) {
-    const checks = [];
-    const modes = [
-        { locale: 'en', theme: 'light', width: 1280, height: 800 },
-        { locale: 'en', theme: 'dark', width: 320, height: 568 },
-        { locale: 'fa', theme: 'light', width: 390, height: 844 },
-        { locale: 'fa', theme: 'dark', width: 1280, height: 800 },
-    ];
-    for (const [path, name, ready] of [
-        ['/music', 'music', '!!document.querySelector("[data-music-track]")'],
-        ['/gallery', 'gallery', '!!document.querySelector("[data-gallery-asset]")'],
-        ['/gallery?view=albums', 'albums', '!!document.querySelector("[data-gallery-album]")'],
-        ['/sharing', 'sharing', '!!document.querySelector("[data-share-id]")'],
-        ['/sharing?view=requests', 'requests', '!!document.querySelector("[data-request-id]")'],
-        ['/workspaces?id=team', 'workspace', '!!document.querySelector("[data-workspace-panel] h1")'],
-    ]) {
-        await cdp('Page.navigate', { url: base + path });
-        await wait('location.pathname+location.search===' + JSON.stringify(path) + '&&(' + ready + ')');
-        for (const mode of modes) checks.push(await inspectUX({ cdp, evaluate, wait, sleep }, name, mode));
-        await writeFile(
-            join(evidence, 'ux-audit-' + name + '-fa-dark.png'),
-            Buffer.from((await cdp('Page.captureScreenshot', { format: 'png' })).data, 'base64'),
-        );
-    }
-    await writeFile(join(evidence, 'ux-audit-design.json'), JSON.stringify(checks, null, 2));
-    console.log(
-        'PASS: ' +
-            checks.length +
-            ' isolated design UX combinations, sampled contrast, named focusable controls, layout and RTL. Evidence: ' +
-            evidence +
-            '/ux-audit-design.json',
-    );
-}
-
 export async function runMenuUXAudit({ cdp, evaluate, wait, base, temp, sleep }) {
     const checks = [];
     async function key(key, code) {

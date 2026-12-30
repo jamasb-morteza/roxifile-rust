@@ -7,6 +7,7 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
+import { AppSelect } from '@/components/ui/select';
 import { RequestError, errorLabel, json, mutate, type FileEntry } from '@/lib/catalog-ui';
 import { listStoredDeviceIds, loadDeviceKeyPair } from '@/lib/device-key-store';
 import { MAX_BROWSER_E2EE_UPLOAD_BYTES, decryptedFilename, isEncryptedCatalogEntry } from '@/lib/protected-transfer';
@@ -439,41 +440,39 @@ export function EncryptedGrantsPanel({ ownerId, files }: { ownerId: string | nul
                                     <Label htmlFor="encrypted-grant-file" className="text-xs">
                                         {t('Encrypted file', 'فایل رمزنگاری‌شده')}
                                     </Label>
-                                    <select
+                                    <AppSelect
                                         id="encrypted-grant-file"
                                         required
                                         value={fileId}
-                                        onChange={(e) => setFileId(e.target.value)}
-                                        className="h-9 w-full rounded-md border border-input bg-background px-2.5 text-xs"
-                                    >
-                                        <option value="">{t('Select file…', 'انتخاب فایل…')}</option>
-                                        {sortedFiles.map((f) => (
-                                            <option key={f.id} value={f.id}>
-                                                {f.name} (#{f.id})
-                                            </option>
-                                        ))}
-                                    </select>
+                                        onValueChange={setFileId}
+                                        className="h-9 text-xs"
+                                        options={[
+                                            { value: '', label: t('Select file…', 'انتخاب فایل…') },
+                                            ...sortedFiles.map((f) => ({
+                                                value: f.id,
+                                                label: `${f.name} (#${f.id})`,
+                                            })),
+                                        ]}
+                                    />
                                 </div>
                                 <div className="space-y-1.5">
                                     <Label htmlFor="encrypted-grant-recipient" className="text-xs">
                                         {t('Trusted recipient device', 'دستگاه مورد اعتماد گیرنده')}
                                     </Label>
-                                    <select
+                                    <AppSelect
                                         id="encrypted-grant-recipient"
                                         required
                                         value={recipientId}
-                                        onChange={(e) => setRecipientId(e.target.value)}
-                                        className="h-9 w-full rounded-md border border-input bg-background px-2.5 text-xs"
-                                    >
-                                        <option value="">{t('Select recipient…', 'انتخاب گیرنده…')}</option>
-                                        {recipients.map((r) => (
-                                            <option key={r.id} value={r.id}>
-                                                {r.label || t('Trusted device', 'دستگاه مورد اعتماد')} · #
-                                                {r.recipient_user_id}/#{r.recipient_device_id} ·{' '}
-                                                {r.verified_fingerprint.slice(0, 10)}…
-                                            </option>
-                                        ))}
-                                    </select>
+                                        onValueChange={setRecipientId}
+                                        className="h-9 text-xs"
+                                        options={[
+                                            { value: '', label: t('Select recipient…', 'انتخاب گیرنده…') },
+                                            ...recipients.map((r) => ({
+                                                value: r.id,
+                                                label: `${r.label || t('Trusted device', 'دستگاه مورد اعتماد')} · #${r.recipient_user_id}/#${r.recipient_device_id} · ${r.verified_fingerprint.slice(0, 10)}…`,
+                                            })),
+                                        ]}
+                                    />
                                 </div>
                             </div>
                             <div className="grid gap-3 sm:grid-cols-2">

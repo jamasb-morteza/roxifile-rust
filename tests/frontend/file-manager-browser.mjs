@@ -7550,13 +7550,9 @@ try {
         `Array.from(document.querySelectorAll('[data-encrypted-grants-panel] button')).find(b => b.textContent.includes('دسترسی رمزنگاری‌شده جدید')).click()`,
     );
     await wait('!!document.querySelector("[data-encrypted-grant-form]")');
+    await pickSelect('#encrypted-grant-file', '99');
+    await pickSelect('#encrypted-grant-recipient', '201');
     await evaluate(`(() => {
-        const f = document.querySelector('#encrypted-grant-file');
-        f.value = '99';
-        f.dispatchEvent(new Event('change', { bubbles: true }));
-        const r = document.querySelector('#encrypted-grant-recipient');
-        r.value = '201';
-        r.dispatchEvent(new Event('change', { bubbles: true }));
         const pw = document.querySelector('#encrypted-grant-vault-password');
         Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(pw, 'managed-vault-pass-2');
         pw.dispatchEvent(new Event('input', { bubbles: true }));
