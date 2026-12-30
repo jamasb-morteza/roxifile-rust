@@ -4,11 +4,12 @@ import com.roxifile.mobile.core.CacheSummary
 import com.roxifile.mobile.core.DriveSummary
 import com.roxifile.mobile.core.FolderSummary
 import com.roxifile.mobile.core.ItemSummary
-import com.roxifile.mobile.core.MiniPlayerState
 import com.roxifile.mobile.core.PlaylistSummary
 import com.roxifile.mobile.core.ServerLinkSummary
+import com.roxifile.mobile.gallery.CameraBackupPolicy
 import com.roxifile.mobile.i18n.AppLanguage
 import com.roxifile.mobile.i18n.AppThemeMode
+import com.roxifile.mobile.media.MusicPlayerUiState
 
 enum class AppDestination {
     FILES,
@@ -52,6 +53,25 @@ data class MeshUiState(
     val busy: Boolean = false,
 )
 
+data class ProtectedItemDisplay(
+    val item: ItemSummary,
+    val decryptedName: String,
+    val decryptedTags: List<String> = emptyList(),
+    val decryptedDescription: String = "",
+)
+
+data class VaultUiState(
+    val open: Boolean = false,
+    val busy: Boolean = false,
+    val driveId: String? = null,
+    val driveLabel: String? = null,
+    val hasVault: Boolean = false,
+    val unlocked: Boolean = false,
+    val pendingRecoveryKitJson: String? = null,
+    val protectedItems: List<ProtectedItemDisplay> = emptyList(),
+    val errorMessage: String? = null,
+)
+
 data class FolderCrumb(
     val id: String,
     val name: String,
@@ -74,7 +94,9 @@ data class RoxiAppUiState(
     val items: List<ItemSummary> = emptyList(),
     val allAudioItems: List<ItemSummary> = emptyList(),
     val allMediaItems: List<ItemSummary> = emptyList(),
+    val cachedItemIds: Set<String> = emptySet(),
     val playlists: List<PlaylistSummary> = emptyList(),
+    val playlistTrackCounts: Map<String, Int> = emptyMap(),
     val itemTags: Map<String, List<String>> = emptyMap(),
     val searchQuery: String = "",
     val searchResults: List<ItemSummary> = emptyList(),
@@ -84,7 +106,9 @@ data class RoxiAppUiState(
     val deviceModel: String = "RoxiFile Mobile",
     val recommendedWakeSecs: Long = 180L,
     val mesh: MeshUiState = MeshUiState(),
-    val miniPlayer: MiniPlayerState = MiniPlayerState(),
+    val musicPlayer: MusicPlayerUiState = MusicPlayerUiState(),
+    val cameraBackup: CameraBackupPolicy = CameraBackupPolicy(),
+    val vault: VaultUiState = VaultUiState(),
     val snackbarMessage: String? = null,
 ) {
     val currentFolderId: String?

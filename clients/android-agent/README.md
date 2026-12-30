@@ -14,9 +14,11 @@ This Android project pairs a native **Kotlin + Jetpack Compose + Material 3 + Me
 ## Architecture & Privacy Guarantees
 
 1. **Zero-account standalone mode (Mode A):** Onboarding, local folders, Files browser, Direct
-   Telegram Drive records, Media3 audio playback, and offline cache reconciliation operate locally
-   with zero RoxiFile Web dependency. Optional server link disconnect returns to standalone mode
-   without wiping local drives.
+   Telegram Drive records, background Media3 playback (`RoxiPlaybackService` with lock-screen /
+   Bluetooth controls, queue, crossfade & 5-band EQ), Gallery with opt-in default-OFF camera backup
+   (`CameraBackupWorker`), on-device `ROXIF001` Vault (`VaultSheet` + `LocalVaultStore`), and offline
+   cache reconciliation operate locally with zero RoxiFile Web dependency. Optional server link
+   disconnect returns to standalone mode without wiping local drives.
 2. **Hardware-backed secret sealing:** `AndroidSecretKeystore.kt` uses Android Keystore
    (`AES/GCM/NoPadding`) to seal per-drive credentials inside `noBackupFilesDir` with
    `android:allowBackup="false"`. Raw secrets are never stored in SQLite, SharedPreferences, or logs.

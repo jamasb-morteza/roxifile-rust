@@ -1,6 +1,8 @@
 package com.roxifile.mobile.state
 
 import android.app.Application
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.net.Uri
 import android.os.Build
@@ -19,13 +21,23 @@ import com.roxifile.mobile.core.DriveSummary
 import com.roxifile.mobile.core.FolderSummary
 import com.roxifile.mobile.core.ItemKind
 import com.roxifile.mobile.core.ItemSummary
-import com.roxifile.mobile.core.MediaPlayerFoundation
 import com.roxifile.mobile.core.MobileCoreGateway
+import com.roxifile.mobile.core.PlaylistSummary
 import com.roxifile.mobile.core.ProxyCheckResult
 import com.roxifile.mobile.core.UniFfiMobileCoreGateway
+import com.roxifile.mobile.core.WorkloadKind
+import com.roxifile.mobile.gallery.CameraBackupPolicy
+import com.roxifile.mobile.gallery.CameraBackupPrefs
+import com.roxifile.mobile.gallery.CameraBackupWorker
+import com.roxifile.mobile.gallery.LocalThumbnailLoader
 import com.roxifile.mobile.i18n.AppLanguage
 import com.roxifile.mobile.i18n.AppThemeMode
 import com.roxifile.mobile.i18n.stringsFor
+import com.roxifile.mobile.media.EqPreset
+import com.roxifile.mobile.media.MusicPlayerUiState
+import com.roxifile.mobile.media.RoxiMusicController
+import com.roxifile.mobile.vault.LocalVaultStore
+import com.roxifile.mobile.vault.VaultUnlockedSession
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -67,7 +79,12 @@ class RoxiAppController(
     )
     val uiState: StateFlow<RoxiAppUiState> = _uiState.asStateFlow()
 
-    fun bootstrap(onWifi: Boolean = true, batteryPercent: Int = 80, charging: Boolean = false) {
+    fun bootstrap(
+        onWifi: Boolean = true,
+        batteryPercent: Int = 80,
+        charging: Boolean = false,
+        onPlaybackStateLoaded: ((List<ItemSummary>, String?, Long, List<String>) -> Unit)? = null,
+    ) {
         scope.launch {
             val loaded = withContext(ioDispatcher) {
                 val model = gateway.mobileDeviceModel()
@@ -76,15 +93,26 @@ class RoxiAppController(
                 val usage = gateway.cacheUsage()
                 val link = gateway.loadServerLink()
                 val playlists = gateway.listPlaylists()
+                val playlistCounts = playlists.associate { it.id to gateway.getPlaylistItems(it.id).size }
                 val wakeSecs = gateway.recommendedWakeIntervalSecs(onWifi, batteryPercent, charging)
                 val selectedId = _uiState.value.selectedDriveId?.takeIf { id -> drives.any { it.id == id } }
                     ?: drives.firstOrNull()?.id
                 val folders = if (selectedId != null) gateway.listFolders(selectedId, null) else emptyList()
                 val items = if (selectedId != null) gateway.listItems(selectedId, null, _uiState.value.showTrash) else emptyList()
                 val audio = gateway.searchItems("", null, ItemKind.AUDIO)
-                val media = gateway.searchItems("", null, ItemKind.IMAGE) + gateway.searchItems("", null, ItemKind.VIDEO)
+                val cachedIds = audio.filter {
+                    gateway.verifyOfflineFile(UniFfiMobileCoreGateway.OFFLINE_SCOPE_LOCAL, it.id) != null
+                }.map { it.id }.toSet()
+                val protectedMedia = drives.flatMap { gateway.listProtectedItems(it.id) }
+                val media = gateway.searchItems("", null, ItemKind.IMAGE) +
+                    gateway.searchItems("", null, ItemKind.VIDEO) +
+                    protectedMedia
+                val playback = gateway.loadPlaybackState()
                 val doneOnboarding = _uiState.value.onboardingCompleted || drives.isNotEmpty()
-                BootstrapData(model, drives, secrets, usage, link, playlists, wakeSecs, selectedId, folders, items, audio, media, doneOnboarding)
+                BootstrapData(
+                    model, drives, secrets, usage, link, playlists, playlistCounts, wakeSecs,
+                    selectedId, folders, items, audio, cachedIds, media, playback, doneOnboarding,
+                )
             }
             val wasDone = _uiState.value.onboardingCompleted
             _uiState.update {
@@ -96,15 +124,20 @@ class RoxiAppController(
                     cacheUsage = loaded.usage,
                     serverLink = loaded.link,
                     playlists = loaded.playlists,
+                    playlistTrackCounts = loaded.playlistCounts,
                     recommendedWakeSecs = loaded.wakeSecs,
                     selectedDriveId = loaded.selectedId,
                     folderStack = emptyList(),
                     folders = loaded.folders,
                     items = loaded.items,
                     allAudioItems = loaded.audio,
+                    cachedItemIds = loaded.cachedIds,
                     allMediaItems = loaded.media,
                     onboardingCompleted = loaded.onboardingCompleted,
                 )
+            }
+            loaded.playback?.let { pb ->
+                onPlaybackStateLoaded?.invoke(loaded.audio, pb.currentItemId, pb.positionMs, pb.queueIds)
             }
             if (loaded.onboardingCompleted && !wasDone) {
                 persistPrefs()
@@ -128,12 +161,7 @@ class RoxiAppController(
     }
 
     fun completeOnboardingStandalone() {
-        _uiState.update {
-            it.copy(
-                onboardingCompleted = true,
-                activeTab = AppDestination.FILES,
-            )
-        }
+        _uiState.update { it.copy(onboardingCompleted = true, activeTab = AppDestination.FILES) }
         persistPrefs()
     }
 
@@ -244,9 +272,7 @@ class RoxiAppController(
                     }
                     refreshCatalogState()
                 },
-                onFailure = { err ->
-                    postSnackbar(err.message ?: strings.addDriveProxyInvalid)
-                },
+                onFailure = { err -> postSnackbar(err.message ?: strings.addDriveProxyInvalid) },
             )
         }
     }
@@ -279,12 +305,7 @@ class RoxiAppController(
 
     fun selectDrive(driveId: String) {
         _uiState.update {
-            it.copy(
-                selectedDriveId = driveId,
-                folderStack = emptyList(),
-                searchQuery = "",
-                searchResults = emptyList(),
-            )
+            it.copy(selectedDriveId = driveId, folderStack = emptyList(), searchQuery = "", searchResults = emptyList())
         }
         refreshCatalogState()
     }
@@ -295,10 +316,7 @@ class RoxiAppController(
     }
 
     fun navigateBreadcrumb(index: Int) {
-        _uiState.update {
-            val nextStack = if (index < 0) emptyList() else it.folderStack.take(index + 1)
-            it.copy(folderStack = nextStack)
-        }
+        _uiState.update { it.copy(folderStack = if (index < 0) emptyList() else it.folderStack.take(index + 1)) }
         refreshCatalogState()
     }
 
@@ -315,9 +333,7 @@ class RoxiAppController(
             return
         }
         scope.launch {
-            val found = withContext(ioDispatcher) {
-                gateway.searchItems(query, driveId, null)
-            }
+            val found = withContext(ioDispatcher) { gateway.searchItems(query, driveId, null) }
             if (_uiState.value.searchQuery == query) {
                 _uiState.update { it.copy(searchResults = found) }
             }
@@ -347,17 +363,27 @@ class RoxiAppController(
 
     fun deleteFolder(folder: FolderSummary) {
         scope.launch {
-            withContext(ioDispatcher) {
-                gateway.deleteFolder(folder.id)
-            }
+            withContext(ioDispatcher) { gateway.deleteFolder(folder.id) }
             refreshCatalogState()
         }
     }
 
     fun toggleFavorite(item: ItemSummary) {
         scope.launch {
-            withContext(ioDispatcher) {
-                gateway.setItemFavorite(item.id, !item.favorite)
+            withContext(ioDispatcher) { gateway.setItemFavorite(item.id, !item.favorite) }
+            refreshCatalogState()
+        }
+    }
+
+    fun setItemRating(item: ItemSummary, rating: Int?) {
+        scope.launch {
+            withContext(ioDispatcher) { gateway.setItemRating(item.id, rating) }
+            val updatedItem = item.copy(rating = rating)
+            _uiState.update { cur ->
+                val curTrack = cur.musicPlayer.currentItem
+                cur.copy(
+                    musicPlayer = if (curTrack?.id == item.id) cur.musicPlayer.copy(currentItem = updatedItem) else cur.musicPlayer,
+                )
             }
             refreshCatalogState()
         }
@@ -367,9 +393,7 @@ class RoxiAppController(
         scope.launch {
             withContext(ioDispatcher) {
                 runCatching { gateway.renameItem(item.id, newName) }
-            }.onFailure { err ->
-                postSnackbar(err.message ?: "Rename failed")
-            }
+            }.onFailure { err -> postSnackbar(err.message ?: "Rename failed") }
             refreshCatalogState()
         }
     }
@@ -388,6 +412,66 @@ class RoxiAppController(
             if (_uiState.value.searchQuery.isNotBlank()) {
                 updateSearchQuery(_uiState.value.searchQuery)
             }
+        }
+    }
+
+    fun createPlaylist(name: String, description: String, initialItemIds: List<String>) {
+        scope.launch {
+            withContext(ioDispatcher) {
+                val id = "pl_${UUID.randomUUID().toString().replace("-", "").take(12)}"
+                gateway.createPlaylist(id, name.trim(), description.trim())
+                if (initialItemIds.isNotEmpty()) {
+                    gateway.setPlaylistItems(id, initialItemIds.distinct())
+                }
+            }
+            refreshCatalogState()
+        }
+    }
+
+    fun deletePlaylist(playlist: PlaylistSummary) {
+        scope.launch {
+            withContext(ioDispatcher) { gateway.deletePlaylist(playlist.id) }
+            refreshCatalogState()
+        }
+    }
+
+    fun addTrackToPlaylist(playlist: PlaylistSummary, track: ItemSummary) {
+        scope.launch {
+            withContext(ioDispatcher) {
+                val existing = gateway.getPlaylistItems(playlist.id).map { it.id }
+                if (track.id !in existing) {
+                    gateway.setPlaylistItems(playlist.id, existing + track.id)
+                }
+            }
+            refreshCatalogState()
+        }
+    }
+
+    fun loadPlaylistItems(playlistId: String, onLoaded: (List<ItemSummary>) -> Unit) {
+        scope.launch {
+            val items = withContext(ioDispatcher) { gateway.getPlaylistItems(playlistId) }
+            onLoaded(items)
+        }
+    }
+
+    fun pinPlaylistOffline(playlist: PlaylistSummary, onWifi: Boolean, batteryPercent: Int, charging: Boolean) {
+        scope.launch {
+            val summary = withContext(ioDispatcher) {
+                val check = gateway.checkWorkload(WorkloadKind.OFFLINE_PLAYLIST_SYNC, onWifi, batteryPercent, charging, 0)
+                if (check.isFailure) {
+                    return@withContext check.exceptionOrNull()?.message ?: "Blocked by power policy"
+                }
+                val tracks = gateway.getPlaylistItems(playlist.id)
+                var pinned = 0
+                for (t in tracks) {
+                    if (gateway.setOfflinePinned(UniFfiMobileCoreGateway.OFFLINE_SCOPE_LOCAL, t.id, true)) {
+                        pinned++
+                    }
+                }
+                "Pinned $pinned/${tracks.size} tracks offline"
+            }
+            postSnackbar(summary)
+            refreshCatalogState()
         }
     }
 
@@ -415,9 +499,7 @@ class RoxiAppController(
 
     fun setItemTrashed(item: ItemSummary, trashed: Boolean) {
         scope.launch {
-            withContext(ioDispatcher) {
-                gateway.setItemTrashed(item.id, trashed)
-            }
+            withContext(ioDispatcher) { gateway.setItemTrashed(item.id, trashed) }
             refreshCatalogState()
         }
     }
@@ -435,15 +517,10 @@ class RoxiAppController(
     fun reconcileCache() {
         val strings = stringsFor(_uiState.value.language)
         scope.launch {
-            val (report, usage) = withContext(ioDispatcher) {
-                gateway.reconcileCache() to gateway.cacheUsage()
-            }
+            val (report, usage) = withContext(ioDispatcher) { gateway.reconcileCache() to gateway.cacheUsage() }
             val removedTotal = report.removedTempFiles + report.removedOrphanBlobs + report.removedStaleRows
             _uiState.update {
-                it.copy(
-                    cacheUsage = usage,
-                    snackbarMessage = "${strings.msgReconciled}: $removedTotal",
-                )
+                it.copy(cacheUsage = usage, snackbarMessage = "${strings.msgReconciled}: $removedTotal")
             }
         }
     }
@@ -452,12 +529,7 @@ class RoxiAppController(
         val strings = stringsFor(_uiState.value.language)
         scope.launch {
             withContext(ioDispatcher) { gateway.disconnectServerLink() }
-            _uiState.update {
-                it.copy(
-                    serverLink = null,
-                    snackbarMessage = strings.settingsDisconnectSuccess,
-                )
-            }
+            _uiState.update { it.copy(serverLink = null, snackbarMessage = strings.settingsDisconnectSuccess) }
             refreshCatalogState()
         }
     }
@@ -489,10 +561,21 @@ class RoxiAppController(
                     emptyList()
                 }
                 val audio = gateway.searchItems("", null, ItemKind.AUDIO)
-                val media = gateway.searchItems("", null, ItemKind.IMAGE) + gateway.searchItems("", null, ItemKind.VIDEO)
+                val cachedIds = audio.filter {
+                    gateway.verifyOfflineFile(UniFfiMobileCoreGateway.OFFLINE_SCOPE_LOCAL, it.id) != null
+                }.map { it.id }.toSet()
+                val protectedMedia = drives.flatMap { gateway.listProtectedItems(it.id) }
+                val media = gateway.searchItems("", null, ItemKind.IMAGE) +
+                    gateway.searchItems("", null, ItemKind.VIDEO) +
+                    protectedMedia
+                val playlists = gateway.listPlaylists()
+                val playlistCounts = playlists.associate { it.id to gateway.getPlaylistItems(it.id).size }
                 val usage = gateway.cacheUsage()
                 val link = gateway.loadServerLink()
-                RefreshData(drives, secrets, selectedId, folders, items, searchResults, audio, media, usage, link)
+                RefreshData(
+                    drives, secrets, selectedId, folders, items, searchResults,
+                    audio, cachedIds, media, playlists, playlistCounts, usage, link,
+                )
             }
             _uiState.update {
                 it.copy(
@@ -504,7 +587,10 @@ class RoxiAppController(
                     items = loaded.items,
                     searchResults = loaded.searchResults,
                     allAudioItems = loaded.audio,
+                    cachedItemIds = loaded.cachedIds,
                     allMediaItems = loaded.media,
+                    playlists = loaded.playlists,
+                    playlistTrackCounts = loaded.playlistCounts,
                     cacheUsage = loaded.usage,
                     serverLink = loaded.link,
                 )
@@ -516,8 +602,16 @@ class RoxiAppController(
         _uiState.update { it.copy(mesh = transform(it.mesh)) }
     }
 
-    fun updateMiniPlayer(transform: (com.roxifile.mobile.core.MiniPlayerState) -> com.roxifile.mobile.core.MiniPlayerState) {
-        _uiState.update { it.copy(miniPlayer = transform(it.miniPlayer)) }
+    fun updateMusicPlayer(state: MusicPlayerUiState) {
+        _uiState.update { it.copy(musicPlayer = state) }
+    }
+
+    fun updateCameraBackupState(policy: CameraBackupPolicy) {
+        _uiState.update { it.copy(cameraBackup = policy) }
+    }
+
+    fun updateVaultState(transform: (VaultUiState) -> VaultUiState) {
+        _uiState.update { it.copy(vault = transform(it.vault)) }
     }
 
     private fun persistPrefs() {
@@ -531,13 +625,16 @@ class RoxiAppController(
         val secrets: Set<String>,
         val usage: com.roxifile.mobile.core.CacheSummary,
         val link: com.roxifile.mobile.core.ServerLinkSummary?,
-        val playlists: List<com.roxifile.mobile.core.PlaylistSummary>,
+        val playlists: List<PlaylistSummary>,
+        val playlistCounts: Map<String, Int>,
         val wakeSecs: Long,
         val selectedId: String?,
         val folders: List<FolderSummary>,
         val items: List<ItemSummary>,
         val audio: List<ItemSummary>,
+        val cachedIds: Set<String>,
         val media: List<ItemSummary>,
+        val playback: com.roxifile.mobile.core.PlaybackStateSummary?,
         val onboardingCompleted: Boolean,
     )
 
@@ -549,7 +646,10 @@ class RoxiAppController(
         val items: List<ItemSummary>,
         val searchResults: List<ItemSummary>,
         val audio: List<ItemSummary>,
+        val cachedIds: Set<String>,
         val media: List<ItemSummary>,
+        val playlists: List<PlaylistSummary>,
+        val playlistCounts: Map<String, Int>,
         val usage: com.roxifile.mobile.core.CacheSummary,
         val link: com.roxifile.mobile.core.ServerLinkSummary?,
     )
@@ -561,14 +661,41 @@ class RoxiAppViewModel(application: Application) : AndroidViewModel(application)
     private val meshPrefs = appContext.getSharedPreferences(MeshPowerWorker.PREFS_NAME, Context.MODE_PRIVATE)
     private val keystore = AndroidSecretKeystore(appContext)
     private val gateway = UniFfiMobileCoreGateway.openForApp(appContext)
-    private val mediaPlayer = MediaPlayerFoundation(appContext)
+    private val vaultStore = LocalVaultStore.forApp(appContext)
+    private var unlockedVault: VaultUnlockedSession? = null
+    private var pendingDecryptItem: ItemSummary? = null
+    private var pendingRecoveryKitToSave: String? = null
+
+    val thumbnailLoader = LocalThumbnailLoader { itemId ->
+        gateway.verifyOfflineFile(UniFfiMobileCoreGateway.OFFLINE_SCOPE_LOCAL, itemId)
+    }
+
+    private val musicController = RoxiMusicController(
+        context = appContext,
+        scope = viewModelScope,
+        resolveLocalPath = { itemId -> gateway.verifyOfflineFile(UniFfiMobileCoreGateway.OFFLINE_SCOPE_LOCAL, itemId) },
+        onRecordPlay = { itemId ->
+            viewModelScope.launch(Dispatchers.IO) {
+                runCatching { gateway.recordItemPlay(itemId) }
+                controller.refreshCatalogState()
+            }
+        },
+        onPersistPlaybackState = { itemId, posMs, queueIds ->
+            viewModelScope.launch(Dispatchers.IO) {
+                runCatching { gateway.savePlaybackState(itemId, posMs, queueIds) }
+            }
+        },
+    )
 
     val controller = RoxiAppController(
         gateway = gateway,
         scope = viewModelScope,
         hasSecret = { alias -> keystore.hasSecret(alias) },
         saveSecret = { alias, bytes -> keystore.saveSecret(alias, bytes) },
-        deleteSecret = { alias -> keystore.deleteSecret(alias) },
+        deleteSecret = { alias ->
+            keystore.deleteSecret(alias)
+            vaultStore.deleteEnvelope(alias.removePrefix("roxi_drive_"))
+        },
         persistPreferences = { lang, theme, done ->
             uiPrefs.edit()
                 .putString(KEY_LANGUAGE, lang.code)
@@ -589,20 +716,27 @@ class RoxiAppViewModel(application: Application) : AndroidViewModel(application)
         NativeMeshBridge.init(minBattery, wifiOnly)
 
         val power = DevicePowerReader.snapshot(appContext)
-        controller.bootstrap(power.onWifi, power.batteryPercent, power.charging)
+        controller.updateCameraBackupState(CameraBackupPrefs.load(appContext))
+        controller.bootstrap(power.onWifi, power.batteryPercent, power.charging) { audio, itemId, posMs, queueIds ->
+            musicController.restoreSavedState(audio, itemId, posMs, queueIds)
+        }
         refreshMeshState()
 
         viewModelScope.launch {
-            mediaPlayer.state.collect { playerState ->
-                controller.updateMiniPlayer { playerState }
+            musicController.state.collect { playerState ->
+                controller.updateMusicPlayer(playerState)
             }
         }
     }
 
     override fun onCleared() {
-        mediaPlayer.release()
+        lockVaultInternal()
+        thumbnailLoader.clear()
+        musicController.release()
         super.onCleared()
     }
+
+    // --- Files & SAF ---
 
     fun importDocumentUri(uri: Uri) {
         val driveId = uiState.value.selectedDriveId ?: return
@@ -617,9 +751,7 @@ class RoxiAppViewModel(application: Application) : AndroidViewModel(application)
                     controller.postSnackbar(strings.msgImported)
                     controller.refreshCatalogState()
                 },
-                onFailure = { err ->
-                    controller.postSnackbar(err.message ?: "Import failed")
-                },
+                onFailure = { err -> controller.postSnackbar(err.message ?: "Import failed") },
             )
         }
     }
@@ -629,7 +761,7 @@ class RoxiAppViewModel(application: Application) : AndroidViewModel(application)
         val strings = stringsFor(uiState.value.language)
         viewModelScope.launch {
             val count = withContext(Dispatchers.IO) {
-                runCatching { gateway.indexSafFolderIntoDrive(appContext, uri.toString(), driveId) }.getOrNull()
+                runCatching { gateway.indexSafFolderIntoDrive(appContext, uri.toString(), driveId).first }.getOrNull()
             }
             if (count != null) {
                 controller.postSnackbar("${strings.msgSafIndexed}: $count")
@@ -640,6 +772,29 @@ class RoxiAppViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    fun syncAudioFolderSaf(uri: Uri) {
+        val driveId = uiState.value.selectedDriveId ?: uiState.value.drives.firstOrNull()?.id ?: return
+        val strings = stringsFor(uiState.value.language)
+        viewModelScope.launch {
+            val indexed = withContext(Dispatchers.IO) {
+                runCatching { gateway.indexSafFolderIntoDrive(appContext, uri.toString(), driveId, audioOnly = true) }.getOrNull()
+            }
+            if (indexed != null) {
+                val (count, audioIds) = indexed
+                if (audioIds.isNotEmpty()) {
+                    val label = SafStorageBridge.friendlyTreeLabel(uri.toString())
+                    controller.createPlaylist(label, "Synced local audio folder", audioIds)
+                }
+                controller.postSnackbar("${strings.msgSafIndexed}: $count")
+                controller.refreshCatalogState()
+            } else {
+                controller.postSnackbar("Audio folder sync failed")
+            }
+        }
+    }
+
+    // --- Media3 Music Player ---
+
     fun playAudioItem(item: ItemSummary) {
         val strings = stringsFor(uiState.value.language)
         viewModelScope.launch {
@@ -649,14 +804,411 @@ class RoxiAppViewModel(application: Application) : AndroidViewModel(application)
             if (path == null) {
                 controller.postSnackbar(strings.msgAudioNotCached)
             } else {
-                mediaPlayer.playLocalFile(item.id, item.name, path)
+                musicController.playSingleItem(item, path)
             }
         }
     }
 
-    fun togglePlayPause() = mediaPlayer.togglePlayPause()
+    fun playQueue(items: List<ItemSummary>, startIndex: Int) {
+        val strings = stringsFor(uiState.value.language)
+        viewModelScope.launch {
+            val ok = withContext(Dispatchers.IO) {
+                items.getOrNull(startIndex)?.let {
+                    gateway.verifyOfflineFile(UniFfiMobileCoreGateway.OFFLINE_SCOPE_LOCAL, it.id) != null
+                } ?: false
+            }
+            if (!ok) {
+                controller.postSnackbar(strings.msgAudioNotCached)
+            } else {
+                musicController.playQueue(items, startIndex)
+            }
+        }
+    }
 
-    fun stopAudio() = mediaPlayer.stop()
+    fun playPlaylist(playlist: PlaylistSummary) {
+        controller.loadPlaylistItems(playlist.id) { tracks ->
+            if (tracks.isNotEmpty()) playQueue(tracks, 0)
+        }
+    }
+
+    fun pinPlaylistOffline(playlist: PlaylistSummary) {
+        val power = DevicePowerReader.snapshot(appContext)
+        controller.pinPlaylistOffline(playlist, power.onWifi, power.batteryPercent, power.charging)
+    }
+
+    fun addToQueue(item: ItemSummary) = musicController.addToQueue(item)
+    fun removeFromQueue(index: Int) = musicController.removeFromQueue(index)
+    fun moveQueueItem(from: Int, to: Int) = musicController.moveQueueItem(from, to)
+    fun clearQueue() = musicController.clearQueue()
+    fun togglePlayPause() = musicController.togglePlayPause()
+    fun skipNext() = musicController.skipNext()
+    fun skipPrevious() = musicController.skipPrevious()
+    fun seekTo(positionMs: Long) = musicController.seekTo(positionMs)
+    fun toggleShuffle() = musicController.toggleShuffle()
+    fun cycleRepeatMode() = musicController.cycleRepeatMode()
+    fun setPlaybackSpeed(speed: Float) = musicController.setPlaybackSpeed(speed)
+    fun setCrossfadeSecs(secs: Int) = musicController.setCrossfadeSecs(secs)
+    fun setEqEnabled(enabled: Boolean) = musicController.setEqEnabled(enabled)
+    fun applyEqPreset(preset: EqPreset) = musicController.applyEqPreset(preset)
+    fun setEqBandLevel(bandIndex: Int, levelMb: Int) = musicController.setEqBandLevel(bandIndex, levelMb)
+    fun stopAudio() = musicController.stop()
+
+    // --- Opt-in Camera Backup ---
+
+    fun updateCameraBackupPolicy(policy: CameraBackupPolicy) {
+        CameraBackupPrefs.save(appContext, policy)
+        CameraBackupPrefs.syncSchedule(appContext, policy)
+        controller.updateCameraBackupState(policy)
+    }
+
+    fun onCameraBackupFolderPicked(uri: Uri) {
+        val cur = uiState.value.cameraBackup
+        val destId = cur.destinationDriveId ?: uiState.value.selectedDriveId ?: uiState.value.drives.firstOrNull()?.id
+        updateCameraBackupPolicy(cur.copy(sourceTreeUri = uri.toString(), destinationDriveId = destId))
+    }
+
+    fun runCameraBackupNow() {
+        val policy = uiState.value.cameraBackup
+        viewModelScope.launch {
+            val power = DevicePowerReader.snapshot(appContext)
+            withContext(Dispatchers.IO) {
+                CameraBackupWorker.executeBackupCycle(appContext, gateway, policy, power.onWifi, power.batteryPercent, power.charging)
+            }
+            val updated = CameraBackupPrefs.load(appContext)
+            controller.updateCameraBackupState(updated)
+            updated.lastStatusMessage?.let { controller.postSnackbar(it) }
+            controller.refreshCatalogState()
+        }
+    }
+
+    // --- On-Device ROXIF001 Vault ---
+
+    fun openVaultForDrive(driveId: String?) {
+        val targetId = driveId ?: uiState.value.selectedDriveId ?: uiState.value.drives.firstOrNull()?.id ?: return
+        val drive = uiState.value.drives.firstOrNull { it.id == targetId } ?: return
+        val hasVault = vaultStore.hasEnvelope(targetId)
+        val isUnlocked = unlockedVault?.driveId == targetId
+        controller.updateVaultState {
+            VaultUiState(
+                open = true,
+                driveId = targetId,
+                driveLabel = drive.label,
+                hasVault = hasVault,
+                unlocked = isUnlocked,
+                errorMessage = null,
+            )
+        }
+        if (isUnlocked) {
+            loadProtectedItemsForUnlockedVault()
+        }
+    }
+
+    fun closeVault() {
+        controller.updateVaultState { it.copy(open = false, pendingRecoveryKitJson = null, errorMessage = null) }
+    }
+
+    fun lockVault() {
+        lockVaultInternal()
+        controller.updateVaultState {
+            it.copy(unlocked = false, pendingRecoveryKitJson = null, protectedItems = emptyList(), errorMessage = null)
+        }
+    }
+
+    private fun lockVaultInternal() {
+        unlockedVault?.zeroize()
+        unlockedVault = null
+    }
+
+    fun createVault(password: String) {
+        val driveId = uiState.value.vault.driveId ?: return
+        controller.updateVaultState { it.copy(busy = true, errorMessage = null) }
+        viewModelScope.launch {
+            val res = withContext(Dispatchers.IO) {
+                runCatching {
+                    val ctx = LocalVaultStore.localVaultContextForDrive(driveId)
+                    val created = gateway.vaultCreate(password, ctx)
+                    vaultStore.saveEnvelope(driveId, created.envelope)
+                    val kitJson = LocalVaultStore.encodeRecoveryKitJson(ctx, created.recoverySecret, created.envelope)
+                    Triple(ctx, created, kitJson)
+                }
+            }
+            res.fold(
+                onSuccess = { (ctx, _, kitJson) ->
+                    lockVaultInternal()
+                    unlockedVault = VaultUnlockedSession(driveId, ctx, password.toCharArray(), isRecovery = false)
+                    controller.updateVaultState {
+                        it.copy(
+                            busy = false,
+                            hasVault = true,
+                            unlocked = true,
+                            pendingRecoveryKitJson = kitJson,
+                            errorMessage = null,
+                        )
+                    }
+                    loadProtectedItemsForUnlockedVault()
+                },
+                onFailure = { err ->
+                    controller.updateVaultState { it.copy(busy = false, errorMessage = err.message) }
+                },
+            )
+        }
+    }
+
+    fun unlockVaultWithPassword(password: String) {
+        val driveId = uiState.value.vault.driveId ?: return
+        val strings = stringsFor(uiState.value.language)
+        controller.updateVaultState { it.copy(busy = true, errorMessage = null) }
+        viewModelScope.launch {
+            val ok = withContext(Dispatchers.IO) {
+                val env = vaultStore.loadEnvelope(driveId) ?: return@withContext null
+                val ctx = LocalVaultStore.localVaultContextForDrive(driveId)
+                runCatching {
+                    if (gateway.vaultVerifyUnlock(env, password, ctx, isRecovery = false)) ctx else null
+                }.getOrNull()
+            }
+            if (ok != null) {
+                lockVaultInternal()
+                unlockedVault = VaultUnlockedSession(driveId, ok, password.toCharArray(), isRecovery = false)
+                controller.updateVaultState { it.copy(busy = false, unlocked = true, errorMessage = null) }
+                loadProtectedItemsForUnlockedVault()
+            } else {
+                controller.updateVaultState { it.copy(busy = false, errorMessage = strings.vaultUnlockFailed) }
+            }
+        }
+    }
+
+    fun unlockVaultWithRecoveryJson(rawJson: String) {
+        val driveId = uiState.value.vault.driveId ?: return
+        val strings = stringsFor(uiState.value.language)
+        controller.updateVaultState { it.copy(busy = true, errorMessage = null) }
+        viewModelScope.launch {
+            val unlocked = withContext(Dispatchers.IO) {
+                val ctx = LocalVaultStore.localVaultContextForDrive(driveId)
+                runCatching {
+                    val secret = gateway.vaultReadRecoveryKit(rawJson, ctx)
+                    val env = vaultStore.loadEnvelope(driveId) ?: LocalVaultStore.decodeRecoveryKitEnvelope(rawJson)
+                    if (gateway.vaultVerifyUnlock(env, secret, ctx, isRecovery = true)) {
+                        vaultStore.saveEnvelope(driveId, env)
+                        ctx to secret
+                    } else {
+                        null
+                    }
+                }.getOrNull()
+            }
+            if (unlocked != null) {
+                val (ctx, secret) = unlocked
+                lockVaultInternal()
+                unlockedVault = VaultUnlockedSession(driveId, ctx, secret.toCharArray(), isRecovery = true)
+                controller.updateVaultState { it.copy(busy = false, hasVault = true, unlocked = true, errorMessage = null) }
+                loadProtectedItemsForUnlockedVault()
+            } else {
+                controller.updateVaultState { it.copy(busy = false, errorMessage = strings.vaultUnlockFailed) }
+            }
+        }
+    }
+
+    fun encryptFileIntoVault(uri: Uri) {
+        val session = unlockedVault ?: return
+        val strings = stringsFor(uiState.value.language)
+        controller.updateVaultState { it.copy(busy = true, errorMessage = null) }
+        viewModelScope.launch {
+            val res = withContext(Dispatchers.IO) {
+                runCatching {
+                    val env = vaultStore.loadEnvelope(session.driveId) ?: error("Vault envelope missing")
+                    gateway.importEncryptedDocumentUri(
+                        context = appContext,
+                        uri = uri,
+                        driveId = session.driveId,
+                        folderId = null,
+                        envelope = env,
+                        credential = session.credentialString(),
+                        isRecovery = session.isRecovery,
+                        vaultContext = session.context,
+                    )
+                }
+            }
+            res.fold(
+                onSuccess = {
+                    controller.updateVaultState { it.copy(busy = false) }
+                    controller.postSnackbar(strings.vaultFileEncrypted)
+                    loadProtectedItemsForUnlockedVault()
+                    controller.refreshCatalogState()
+                },
+                onFailure = { err ->
+                    controller.updateVaultState { it.copy(busy = false, errorMessage = err.message) }
+                },
+            )
+        }
+    }
+
+    fun prepareDecryptExport(item: ItemSummary): String {
+        pendingDecryptItem = item
+        val display = uiState.value.vault.protectedItems.firstOrNull { it.item.id == item.id }?.decryptedName ?: item.name
+        return display.removeSuffix(".roxif")
+    }
+
+    fun executeDecryptExportToUri(destUri: Uri) {
+        val item = pendingDecryptItem ?: return
+        pendingDecryptItem = null
+        val session = unlockedVault ?: return
+        val strings = stringsFor(uiState.value.language)
+        controller.updateVaultState { it.copy(busy = true, errorMessage = null) }
+        viewModelScope.launch {
+            val res = withContext(Dispatchers.IO) {
+                runCatching {
+                    val env = vaultStore.loadEnvelope(session.driveId) ?: error("Vault envelope missing")
+                    gateway.exportDecryptedItemToUri(
+                        context = appContext,
+                        item = item,
+                        destUri = destUri,
+                        envelope = env,
+                        credential = session.credentialString(),
+                        isRecovery = session.isRecovery,
+                        vaultContext = session.context,
+                    )
+                }
+            }
+            res.fold(
+                onSuccess = {
+                    controller.updateVaultState { it.copy(busy = false) }
+                    controller.postSnackbar(strings.vaultFileDecrypted)
+                },
+                onFailure = { err ->
+                    controller.updateVaultState { it.copy(busy = false, errorMessage = err.message) }
+                },
+            )
+        }
+    }
+
+    fun exportRecoveryKit() {
+        val session = unlockedVault ?: return
+        controller.updateVaultState { it.copy(busy = true, errorMessage = null) }
+        viewModelScope.launch {
+            val res = withContext(Dispatchers.IO) {
+                runCatching {
+                    val env = vaultStore.loadEnvelope(session.driveId) ?: error("Vault envelope missing")
+                    val (rotatedEnv, json) = gateway.vaultCreateRecoveryKitJson(
+                        env,
+                        session.credentialString(),
+                        session.context,
+                        session.isRecovery,
+                    )
+                    vaultStore.saveEnvelope(session.driveId, rotatedEnv)
+                    val newSecret = if (session.isRecovery) {
+                        gateway.vaultReadRecoveryKit(json, session.context)
+                    } else {
+                        null
+                    }
+                    json to newSecret
+                }
+            }
+            res.fold(
+                onSuccess = { (json, newSecret) ->
+                    if (newSecret != null) {
+                        lockVaultInternal()
+                        unlockedVault = VaultUnlockedSession(session.driveId, session.context, newSecret.toCharArray(), isRecovery = true)
+                    }
+                    controller.updateVaultState { it.copy(busy = false, pendingRecoveryKitJson = json) }
+                },
+                onFailure = { err ->
+                    controller.updateVaultState { it.copy(busy = false, errorMessage = err.message) }
+                },
+            )
+        }
+    }
+
+    fun copyRecoveryKitToClipboard(json: String) {
+        val strings = stringsFor(uiState.value.language)
+        val cm = appContext.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+        cm?.setPrimaryClip(ClipData.newPlainText("RoxiFile Recovery Kit", json))
+        controller.postSnackbar(strings.vaultRecoveryCopied)
+    }
+
+    fun prepareSaveRecoveryKit(json: String) {
+        pendingRecoveryKitToSave = json
+    }
+
+    fun writePendingRecoveryKitToUri(uri: Uri) {
+        val json = pendingRecoveryKitToSave ?: return
+        pendingRecoveryKitToSave = null
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                appContext.contentResolver.openOutputStream(uri)?.use { out ->
+                    out.write(json.toByteArray(Charsets.UTF_8))
+                    out.flush()
+                }
+            }
+        }
+    }
+
+    fun dismissRecoveryKitPreview() {
+        controller.updateVaultState { it.copy(pendingRecoveryKitJson = null) }
+    }
+
+    fun changeVaultPassword(newPassword: String) {
+        val session = unlockedVault ?: return
+        val strings = stringsFor(uiState.value.language)
+        controller.updateVaultState { it.copy(busy = true, errorMessage = null) }
+        viewModelScope.launch {
+            val res = withContext(Dispatchers.IO) {
+                runCatching {
+                    val env = vaultStore.loadEnvelope(session.driveId) ?: error("Vault envelope missing")
+                    val rotated = gateway.vaultChangePassword(
+                        env,
+                        session.credentialString(),
+                        newPassword,
+                        session.context,
+                        session.isRecovery,
+                    )
+                    vaultStore.saveEnvelope(session.driveId, rotated)
+                }
+            }
+            res.fold(
+                onSuccess = {
+                    lockVaultInternal()
+                    unlockedVault = VaultUnlockedSession(session.driveId, session.context, newPassword.toCharArray(), isRecovery = false)
+                    controller.updateVaultState { it.copy(busy = false) }
+                    controller.postSnackbar(strings.vaultPasswordChanged)
+                },
+                onFailure = { err ->
+                    controller.updateVaultState { it.copy(busy = false, errorMessage = err.message) }
+                },
+            )
+        }
+    }
+
+    private fun loadProtectedItemsForUnlockedVault() {
+        val session = unlockedVault ?: return
+        viewModelScope.launch {
+            val list = withContext(Dispatchers.IO) {
+                val env = vaultStore.loadEnvelope(session.driveId) ?: return@withContext emptyList()
+                gateway.listProtectedItems(session.driveId).map { item ->
+                    val metaEnv = gateway.decodeProtectedMetadataJson(item.protectedMetadataJson)
+                    val decrypted = if (metaEnv != null) {
+                        runCatching {
+                            gateway.vaultDecryptMetadata(
+                                env,
+                                session.credentialString(),
+                                session.context,
+                                session.isRecovery,
+                                item.id,
+                                metaEnv,
+                            )
+                        }.getOrNull()
+                    } else {
+                        null
+                    }
+                    ProtectedItemDisplay(
+                        item = item,
+                        decryptedName = decrypted?.name ?: item.name,
+                        decryptedTags = decrypted?.tags.orEmpty(),
+                        decryptedDescription = decrypted?.description.orEmpty(),
+                    )
+                }
+            }
+            controller.updateVaultState { it.copy(protectedItems = list) }
+        }
+    }
 
     // --- Mesh P2P Agent integration (preserves ROXI-21B.16 behavior) ---
 
@@ -704,11 +1256,7 @@ class RoxiAppViewModel(application: Application) : AndroidViewModel(application)
         val parsed = PairingLinkParser.parse(raw)
         if (parsed == null) {
             controller.updateMeshState {
-                it.copy(
-                    badgeText = "Invalid QR",
-                    badgeTone = MeshBadgeTone.ERR,
-                    bannerMessage = strings.msgInvalidQr,
-                )
+                it.copy(badgeText = "Invalid QR", badgeTone = MeshBadgeTone.ERR, bannerMessage = strings.msgInvalidQr)
             }
             appendMeshLog("Rejected QR payload: not a roxifile://pair link.")
             return
@@ -721,11 +1269,7 @@ class RoxiAppViewModel(application: Application) : AndroidViewModel(application)
         val parsed = PairingLinkParser.parse(raw)
         if (parsed == null) {
             controller.updateMeshState {
-                it.copy(
-                    badgeText = "Invalid Link",
-                    badgeTone = MeshBadgeTone.ERR,
-                    bannerMessage = strings.msgInvalidPairingLink,
-                )
+                it.copy(badgeText = "Invalid Link", badgeTone = MeshBadgeTone.ERR, bannerMessage = strings.msgInvalidPairingLink)
             }
             return
         }
@@ -750,9 +1294,7 @@ class RoxiAppViewModel(application: Application) : AndroidViewModel(application)
                 },
             )
         }
-        if (autoSubmit) {
-            performMeshPair(parsed.serverUrl, parsed.pairingCode, devName)
-        }
+        if (autoSubmit) performMeshPair(parsed.serverUrl, parsed.pairingCode, devName)
     }
 
     fun pairMeshFromInputs() {
@@ -763,11 +1305,7 @@ class RoxiAppViewModel(application: Application) : AndroidViewModel(application)
         val devName = mesh.deviceNameInput.trim().ifEmpty { Build.MODEL }
         if (srv.isEmpty() || code.isEmpty()) {
             controller.updateMeshState {
-                it.copy(
-                    badgeText = "Missing Fields",
-                    badgeTone = MeshBadgeTone.ERR,
-                    bannerMessage = strings.msgMissingFields,
-                )
+                it.copy(badgeText = "Missing Fields", badgeTone = MeshBadgeTone.ERR, bannerMessage = strings.msgMissingFields)
             }
             return
         }
@@ -942,10 +1480,7 @@ class RoxiAppViewModel(application: Application) : AndroidViewModel(application)
 
     fun appendMeshLog(line: String) {
         val stamp = SimpleDateFormat("HH:mm:ss", Locale.US).format(Date())
-        controller.updateMeshState {
-            val next = (it.logs + "[$stamp] $line").takeLast(60)
-            it.copy(logs = next)
-        }
+        controller.updateMeshState { it.copy(logs = (it.logs + "[$stamp] $line").takeLast(60)) }
     }
 
     fun clearMeshLogs() {
@@ -969,12 +1504,7 @@ class RoxiAppViewModel(application: Application) : AndroidViewModel(application)
             conn.disconnect()
             ProbeResult(code in 200..299, code, System.currentTimeMillis() - start, "HTTP $code")
         } catch (err: Exception) {
-            ProbeResult(
-                false,
-                0,
-                System.currentTimeMillis() - start,
-                "${err.javaClass.simpleName}: ${err.message ?: "connection error"}",
-            )
+            ProbeResult(false, 0, System.currentTimeMillis() - start, "${err.javaClass.simpleName}: ${err.message ?: "connection error"}")
         }
     }
 

@@ -107,16 +107,92 @@ interface AppStrings {
 
     // Music & Gallery
     val musicTitle: String
+    val musicTabTracks: String
+    val musicTabPlaylists: String
+    val musicTabQueue: String
     val musicEmptyTitle: String
     val musicEmptyBody: String
     val musicPlaylistsLabel: String
-    val musicFoundationNotice: String
+    val musicPlaylistsEmpty: String
+    val musicQueueEmpty: String
+    val musicSyncFolderAction: String
+    val musicCreatePlaylistAction: String
+    val musicPlaylistNameLabel: String
+    val musicPlaylistDescLabel: String
+    val musicPlayPlaylist: String
+    val musicPinPlaylistOffline: String
+    val musicAddToQueue: String
+    val musicAddToPlaylist: String
+    val musicClearQueue: String
+    val musicSaveQueueAsPlaylist: String
+    val musicCrossfadeLabel: String
+    val musicEqualizerLabel: String
+    val musicEqUnsupported: String
+    val musicSpeedLabel: String
+    val musicShuffleLabel: String
+    val musicRepeatLabel: String
+    val musicPlaysSuffix: String
+    val musicCachedBadge: String
+    val musicRatingLabel: String
+    val musicEqFlat: String
+    val musicEqBassBoost: String
+    val musicEqVocal: String
+    val musicEqAcoustic: String
+    val musicEqLateNight: String
     val galleryTitle: String
+    val galleryFilterAll: String
+    val galleryFilterPhotos: String
+    val galleryFilterVideos: String
+    val galleryFilterProtected: String
     val galleryEmptyTitle: String
     val galleryEmptyBody: String
-    val galleryFoundationNotice: String
+    val galleryBackupTitle: String
+    val galleryBackupEnabled: String
+    val galleryBackupPickFolder: String
+    val galleryBackupWifiOnly: String
+    val galleryBackupChargingOnly: String
+    val galleryBackupIncludeVideos: String
+    val galleryBackupMinBattery: String
+    val galleryBackupRunNow: String
+    val galleryBackupNoFolder: String
+    val galleryBackupOffHint: String
+    val galleryProtectedPreviewBlocked: String
     val miniPlayerPlaying: String
     val miniPlayerPaused: String
+
+    // ROXIF001 Vault
+    val vaultTitle: String
+    val vaultActionOpen: String
+    val vaultWarningTitle: String
+    val vaultWarningBody: String
+    val vaultCreateTitle: String
+    val vaultPasswordLabel: String
+    val vaultConfirmPasswordLabel: String
+    val vaultPasswordMismatch: String
+    val vaultPasswordTooShort: String
+    val vaultCreateButton: String
+    val vaultRecoveryKitTitle: String
+    val vaultRecoveryKitHint: String
+    val vaultSaveRecoveryKit: String
+    val vaultCopyRecoveryKit: String
+    val vaultUnlockTitle: String
+    val vaultUnlockWithPassword: String
+    val vaultUnlockWithRecovery: String
+    val vaultRecoveryJsonLabel: String
+    val vaultUnlockButton: String
+    val vaultUnlockedBadge: String
+    val vaultLockButton: String
+    val vaultEncryptFileButton: String
+    val vaultDecryptExportButton: String
+    val vaultExportRecoveryButton: String
+    val vaultChangePasswordButton: String
+    val vaultNewPasswordLabel: String
+    val vaultEmptyProtected: String
+    val vaultFileEncrypted: String
+    val vaultFileDecrypted: String
+    val vaultPasswordChanged: String
+    val vaultUnlockFailed: String
+    val vaultRecoveryCopied: String
 
     // Drives & Mesh
     val drivesTabDirect: String
@@ -291,16 +367,91 @@ object EnStrings : AppStrings {
     override val itemInspectorMime = "MIME"
 
     override val musicTitle = "Music"
+    override val musicTabTracks = "Tracks"
+    override val musicTabPlaylists = "Playlists"
+    override val musicTabQueue = "Queue"
     override val musicEmptyTitle = "No audio tracks yet"
-    override val musicEmptyBody = "Import audio files in the Files tab to build your offline library."
+    override val musicEmptyBody = "Import audio files in Files or tap Sync Folder to index local music."
     override val musicPlaylistsLabel = "Playlists"
-    override val musicFoundationNotice = "Media3 playback ready. Background lock-screen controls, crossfade, EQ, and channel sync arrive in M2-B (ROXI-MOBILE.07)."
+    override val musicPlaylistsEmpty = "No playlists yet. Create one to organize tracks offline."
+    override val musicQueueEmpty = "Playback queue is empty."
+    override val musicSyncFolderAction = "Sync folder"
+    override val musicCreatePlaylistAction = "New playlist"
+    override val musicPlaylistNameLabel = "Playlist name"
+    override val musicPlaylistDescLabel = "Description (optional)"
+    override val musicPlayPlaylist = "Play"
+    override val musicPinPlaylistOffline = "Pin offline"
+    override val musicAddToQueue = "Add to queue"
+    override val musicAddToPlaylist = "Add to playlist"
+    override val musicClearQueue = "Clear queue"
+    override val musicSaveQueueAsPlaylist = "Save as playlist"
+    override val musicCrossfadeLabel = "Crossfade"
+    override val musicEqualizerLabel = "5-Band Equalizer"
+    override val musicEqUnsupported = "Hardware equalizer unavailable on this device."
+    override val musicSpeedLabel = "Speed"
+    override val musicShuffleLabel = "Shuffle"
+    override val musicRepeatLabel = "Repeat"
+    override val musicPlaysSuffix = "plays"
+    override val musicCachedBadge = "Offline"
+    override val musicRatingLabel = "Rating"
+    override val musicEqFlat = "Flat"
+    override val musicEqBassBoost = "Bass"
+    override val musicEqVocal = "Vocal"
+    override val musicEqAcoustic = "Acoustic"
+    override val musicEqLateNight = "Night"
     override val galleryTitle = "Gallery"
+    override val galleryFilterAll = "All"
+    override val galleryFilterPhotos = "Photos"
+    override val galleryFilterVideos = "Videos"
+    override val galleryFilterProtected = "Protected"
     override val galleryEmptyTitle = "No photos or videos yet"
-    override val galleryEmptyBody = "Import images or videos in Files, or scan a SAF folder."
-    override val galleryFoundationNotice = "Automatic camera backup and on-device ROXIF001 Vault UX arrive in M2-B (ROXI-MOBILE.08)."
+    override val galleryEmptyBody = "Import media in Files or enable automatic camera backup below."
+    override val galleryBackupTitle = "Automatic Camera Backup"
+    override val galleryBackupEnabled = "Enable background camera backup (opt-in)"
+    override val galleryBackupPickFolder = "Choose camera folder"
+    override val galleryBackupWifiOnly = "Wi-Fi only"
+    override val galleryBackupChargingOnly = "Charging only"
+    override val galleryBackupIncludeVideos = "Include videos"
+    override val galleryBackupMinBattery = "Min battery"
+    override val galleryBackupRunNow = "Backup now"
+    override val galleryBackupNoFolder = "No camera folder selected"
+    override val galleryBackupOffHint = "Off by default. Backups run via WorkManager only under your power and Wi-Fi rules."
+    override val galleryProtectedPreviewBlocked = "Encrypted (unlock Vault to decrypt)"
     override val miniPlayerPlaying = "Playing"
     override val miniPlayerPaused = "Paused"
+
+    override val vaultTitle = "ROXIF001 Vault"
+    override val vaultActionOpen = "Vault"
+    override val vaultWarningTitle = "Irreversible loss warning"
+    override val vaultWarningBody = "If you lose both your Vault password and your roxifile-recovery-v1 Recovery Kit, encrypted files cannot be recovered by anyone."
+    override val vaultCreateTitle = "Create local Vault"
+    override val vaultPasswordLabel = "Vault password (min 12 chars)"
+    override val vaultConfirmPasswordLabel = "Confirm password"
+    override val vaultPasswordMismatch = "Passwords do not match"
+    override val vaultPasswordTooShort = "Use at least 12 characters"
+    override val vaultCreateButton = "Create Vault"
+    override val vaultRecoveryKitTitle = "Save your Recovery Kit"
+    override val vaultRecoveryKitHint = "Store this roxifile-recovery-v1 JSON safely offline before closing."
+    override val vaultSaveRecoveryKit = "Save .json"
+    override val vaultCopyRecoveryKit = "Copy JSON"
+    override val vaultUnlockTitle = "Unlock Vault"
+    override val vaultUnlockWithPassword = "Password"
+    override val vaultUnlockWithRecovery = "Recovery Kit"
+    override val vaultRecoveryJsonLabel = "Paste roxifile-recovery-v1 JSON"
+    override val vaultUnlockButton = "Unlock"
+    override val vaultUnlockedBadge = "Unlocked"
+    override val vaultLockButton = "Lock"
+    override val vaultEncryptFileButton = "Encrypt file"
+    override val vaultDecryptExportButton = "Decrypt & export"
+    override val vaultExportRecoveryButton = "Export Recovery Kit"
+    override val vaultChangePasswordButton = "Change password"
+    override val vaultNewPasswordLabel = "New password (min 12 chars)"
+    override val vaultEmptyProtected = "No encrypted files in this drive yet."
+    override val vaultFileEncrypted = "File encrypted and stored in local Vault cache"
+    override val vaultFileDecrypted = "File decrypted and exported"
+    override val vaultPasswordChanged = "Vault password updated"
+    override val vaultUnlockFailed = "Invalid password or Recovery Kit"
+    override val vaultRecoveryCopied = "Recovery Kit copied to clipboard"
 
     override val drivesTabDirect = "Direct Drives"
     override val drivesTabMesh = "Mesh P2P"
@@ -471,16 +622,91 @@ object FaStrings : AppStrings {
     override val itemInspectorMime = "نوع MIME"
 
     override val musicTitle = "موسیقی"
+    override val musicTabTracks = "آهنگ‌ها"
+    override val musicTabPlaylists = "پلی‌لیست‌ها"
+    override val musicTabQueue = "صف پخش"
     override val musicEmptyTitle = "هنوز آهنگی اضافه نشده"
-    override val musicEmptyBody = "برای ساخت کتابخانهٔ آفلاین، فایل‌های صوتی را از بخش فایل‌ها وارد کنید."
+    override val musicEmptyBody = "فایل‌های صوتی را از بخش فایل‌ها وارد کنید یا یک پوشهٔ موسیقی را همگام کنید."
     override val musicPlaylistsLabel = "پلی‌لیست‌ها"
-    override val musicFoundationNotice = "هستهٔ پخش Media3 آماده است. کنترل‌های قفل صفحه، کراس‌فید، اکولایزر و همگام‌سازی کانال در M2-B (ROXI-MOBILE.07) اضافه می‌شوند."
+    override val musicPlaylistsEmpty = "هنوز پلی‌لیستی ندارید. برای دسته‌بندی آفلاین یکی بسازید."
+    override val musicQueueEmpty = "صف پخش خالی است."
+    override val musicSyncFolderAction = "همگام‌سازی پوشه"
+    override val musicCreatePlaylistAction = "پلی‌لیست جدید"
+    override val musicPlaylistNameLabel = "نام پلی‌لیست"
+    override val musicPlaylistDescLabel = "توضیحات (اختیاری)"
+    override val musicPlayPlaylist = "پخش"
+    override val musicPinPlaylistOffline = "سنجاق آفلاین"
+    override val musicAddToQueue = "افزودن به صف"
+    override val musicAddToPlaylist = "افزودن به پلی‌لیست"
+    override val musicClearQueue = "پاک کردن صف"
+    override val musicSaveQueueAsPlaylist = "ذخیره به‌عنوان پلی‌لیست"
+    override val musicCrossfadeLabel = "کراس‌فید"
+    override val musicEqualizerLabel = "اکولایزر ۵ بانده"
+    override val musicEqUnsupported = "اکولایزر سخت‌افزاری روی این دستگاه در دسترس نیست."
+    override val musicSpeedLabel = "سرعت"
+    override val musicShuffleLabel = "پخش تصادفی"
+    override val musicRepeatLabel = "تکرار"
+    override val musicPlaysSuffix = "پخش"
+    override val musicCachedBadge = "آفلاین"
+    override val musicRatingLabel = "امتیاز"
+    override val musicEqFlat = "یکسان"
+    override val musicEqBassBoost = "بیس"
+    override val musicEqVocal = "وکال"
+    override val musicEqAcoustic = "آکوستیک"
+    override val musicEqLateNight = "شبانه"
     override val galleryTitle = "گالری"
+    override val galleryFilterAll = "همه"
+    override val galleryFilterPhotos = "عکس‌ها"
+    override val galleryFilterVideos = "ویدیوها"
+    override val galleryFilterProtected = "محافظت‌شده"
     override val galleryEmptyTitle = "هنوز عکس یا ویدیویی نیست"
-    override val galleryEmptyBody = "تصاویر یا ویدیوها را در بخش فایل‌ها وارد کنید یا یک پوشهٔ SAF را اسکن کنید."
-    override val galleryFoundationNotice = "بکاپ خودکار دوربین و رابط خزانهٔ ROXIF001 در M2-B (ROXI-MOBILE.08) اضافه می‌شوند."
+    override val galleryEmptyBody = "تصاویر را از بخش فایل‌ها وارد کنید یا بکاپ خودکار دوربین را فعال کنید."
+    override val galleryBackupTitle = "بکاپ خودکار دوربین"
+    override val galleryBackupEnabled = "فعال‌سازی بکاپ پس‌زمینه (اختیاری)"
+    override val galleryBackupPickFolder = "انتخاب پوشهٔ دوربین"
+    override val galleryBackupWifiOnly = "فقط روی Wi-Fi"
+    override val galleryBackupChargingOnly = "فقط هنگام شارژ"
+    override val galleryBackupIncludeVideos = "شامل ویدیوها"
+    override val galleryBackupMinBattery = "حداقل باتری"
+    override val galleryBackupRunNow = "بکاپ اکنون"
+    override val galleryBackupNoFolder = "پوشهٔ دوربین انتخاب نشده"
+    override val galleryBackupOffHint = "به‌صورت پیش‌فرض خاموش است و فقط با قوانین Wi-Fi و باتری شما اجرا می‌شود."
+    override val galleryProtectedPreviewBlocked = "رمزنگاری‌شده (برای مشاهده خزانه را باز کنید)"
     override val miniPlayerPlaying = "در حال پخش"
     override val miniPlayerPaused = "متوقف"
+
+    override val vaultTitle = "خزانهٔ ROXIF001"
+    override val vaultActionOpen = "خزانه"
+    override val vaultWarningTitle = "هشدار از دست رفتن دائمی"
+    override val vaultWarningBody = "در صورت گم کردن همزمان رمز خزانه و کیت بازیابی roxifile-recovery-v1، فایل‌های رمزنگاری‌شده توسط هیچ‌کس قابل بازیابی نیستند."
+    override val vaultCreateTitle = "ساخت خزانهٔ محلی"
+    override val vaultPasswordLabel = "رمز خزانه (حداقل ۱۲ نویسه)"
+    override val vaultConfirmPasswordLabel = "تکرار رمز"
+    override val vaultPasswordMismatch = "رمزها مطابقت ندارند"
+    override val vaultPasswordTooShort = "حداقل ۱۲ نویسه وارد کنید"
+    override val vaultCreateButton = "ساخت خزانه"
+    override val vaultRecoveryKitTitle = "ذخیرهٔ کیت بازیابی"
+    override val vaultRecoveryKitHint = "پیش از بستن، این فایل roxifile-recovery-v1 را در جای امن آفلاین ذخیره کنید."
+    override val vaultSaveRecoveryKit = "ذخیره .json"
+    override val vaultCopyRecoveryKit = "کپی JSON"
+    override val vaultUnlockTitle = "باز کردن خزانه"
+    override val vaultUnlockWithPassword = "رمز عبور"
+    override val vaultUnlockWithRecovery = "کیت بازیابی"
+    override val vaultRecoveryJsonLabel = "چسباندن JSON کیت roxifile-recovery-v1"
+    override val vaultUnlockButton = "باز کردن"
+    override val vaultUnlockedBadge = "باز است"
+    override val vaultLockButton = "قفل کردن"
+    override val vaultEncryptFileButton = "رمزنگاری فایل"
+    override val vaultDecryptExportButton = "رمزگشایی و خروجی"
+    override val vaultExportRecoveryButton = "خروجی کیت بازیابی"
+    override val vaultChangePasswordButton = "تغییر رمز"
+    override val vaultNewPasswordLabel = "رمز جدید (حداقل ۱۲ نویسه)"
+    override val vaultEmptyProtected = "هنوز فایل رمزنگاری‌شده‌ای در این درایو نیست."
+    override val vaultFileEncrypted = "فایل رمزنگاری و در کش محلی ذخیره شد"
+    override val vaultFileDecrypted = "فایل رمزگشایی و ذخیره شد"
+    override val vaultPasswordChanged = "رمز خزانه به‌روزرسانی شد"
+    override val vaultUnlockFailed = "رمز عبور یا کیت بازیابی نامعتبر است"
+    override val vaultRecoveryCopied = "کیت بازیابی در کلیپ‌بورد کپی شد"
 
     override val drivesTabDirect = "درایوهای مستقیم"
     override val drivesTabMesh = "Mesh همتا‌به‌همتا"

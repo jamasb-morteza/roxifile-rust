@@ -1,6 +1,9 @@
-use std::fs::File;
+use std::fs::{self, File};
+use std::io::{BufReader, BufWriter};
 use std::sync::{Arc, Mutex};
 
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
 use roxifile_mesh_core::power::DevicePowerState;
 
 use crate::MobileCore;
@@ -14,8 +17,8 @@ use crate::mtproto::{MOBILE_DEVICE_MODEL, MobileProxyRoute};
 use crate::offline_cache::{CacheUsage, ReconcileReport};
 use crate::vault::{
     KeyWrap, MetadataEnvelope, ProtectedMetadata, RecoveryKit, VaultContext, VaultEnvelope, VaultScope,
-    change_vault_password, create_recovery_kit, create_vault, decrypt_contents, decrypt_metadata, encrypt_contents,
-    encrypt_metadata, read_recovery_kit, unlock_vault, unlock_vault_with_recovery,
+    change_vault_password, create_recovery_kit, create_vault, decrypt_contents, decrypt_metadata, decrypt_stream,
+    encrypt_contents, encrypt_metadata, encrypt_stream, read_recovery_kit, unlock_vault, unlock_vault_with_recovery,
 };
 
 #[derive(Debug, thiserror::Error, uniffi::Error)]
@@ -625,6 +628,13 @@ pub struct FfiEncryptedFile {
 }
 
 #[derive(Clone, Debug, uniffi::Record)]
+pub struct FfiStreamEncryptedFile {
+    pub header_b64: String,
+    pub expected_sha256: String,
+    pub ciphertext_size_bytes: u64,
+}
+
+#[derive(Clone, Debug, uniffi::Record)]
 pub struct FfiProtectedMetadata {
     pub name: String,
     pub mime: String,
@@ -816,6 +826,97 @@ pub fn vault_decrypt_file(
     let ctx: VaultContext = context.into();
     let key = open_vault_key(envelope, credential, &ctx, is_recovery)?;
     Ok(decrypt_contents(&ciphertext, &key, &ctx)?)
+}
+
+#[uniffi::export]
+pub fn vault_verify_unlock(
+    envelope: FfiVaultEnvelope,
+    credential: String,
+    context: FfiVaultContext,
+    is_recovery: bool,
+) -> Result<bool, FfiError> {
+    let ctx: VaultContext = context.into();
+    let _key = open_vault_key(envelope, credential, &ctx, is_recovery)?;
+    Ok(true)
+}
+
+#[uniffi::export]
+pub fn vault_encrypt_file_path(
+    envelope: FfiVaultEnvelope,
+    credential: String,
+    context: FfiVaultContext,
+    is_recovery: bool,
+    source_path: String,
+    dest_path: String,
+) -> Result<FfiStreamEncryptedFile, FfiError> {
+    let ctx: VaultContext = context.into();
+    let key = open_vault_key(envelope, credential, &ctx, is_recovery)?;
+    let src_file = File::open(&source_path).map_err(|err| FfiError::Storage {
+        detail: format!("failed to open source file: {err}"),
+    })?;
+    let plaintext_size = src_file
+        .metadata()
+        .map_err(|err| FfiError::Storage {
+            detail: format!("failed to stat source file: {err}"),
+        })?
+        .len();
+    let mut reader = BufReader::new(src_file);
+    let dest_file = File::create(&dest_path).map_err(|err| FfiError::Storage {
+        detail: format!("failed to create destination file: {err}"),
+    })?;
+    let mut writer = BufWriter::new(dest_file);
+    let res = encrypt_stream(&mut reader, plaintext_size, &mut writer, &key, &ctx);
+    let (header, expected_sha256) = match res {
+        Ok(ok) => ok,
+        Err(err) => {
+            drop(writer);
+            let _ = fs::remove_file(&dest_path);
+            return Err(err.into());
+        }
+    };
+    drop(writer);
+    let ciphertext_size_bytes = fs::metadata(&dest_path)
+        .map_err(|err| FfiError::Storage {
+            detail: format!("failed to stat encrypted output: {err}"),
+        })?
+        .len();
+    Ok(FfiStreamEncryptedFile {
+        header_b64: STANDARD.encode(header),
+        expected_sha256,
+        ciphertext_size_bytes,
+    })
+}
+
+#[uniffi::export]
+pub fn vault_decrypt_file_path(
+    envelope: FfiVaultEnvelope,
+    credential: String,
+    context: FfiVaultContext,
+    is_recovery: bool,
+    source_path: String,
+    dest_path: String,
+) -> Result<u64, FfiError> {
+    let ctx: VaultContext = context.into();
+    let key = open_vault_key(envelope, credential, &ctx, is_recovery)?;
+    let src_file = File::open(&source_path).map_err(|err| FfiError::Storage {
+        detail: format!("failed to open encrypted source file: {err}"),
+    })?;
+    let mut reader = BufReader::new(src_file);
+    let dest_file = File::create(&dest_path).map_err(|err| FfiError::Storage {
+        detail: format!("failed to create decrypted destination file: {err}"),
+    })?;
+    let mut writer = BufWriter::new(dest_file);
+    match decrypt_stream(&mut reader, &mut writer, &key, &ctx) {
+        Ok(bytes) => {
+            drop(writer);
+            Ok(bytes)
+        }
+        Err(err) => {
+            drop(writer);
+            let _ = fs::remove_file(&dest_path);
+            Err(err.into())
+        }
+    }
 }
 
 #[uniffi::export]
@@ -1026,6 +1127,11 @@ impl MobileCoreHandle {
             .into_iter()
             .map(Into::into)
             .collect())
+    }
+
+    pub fn delete_playlist(&self, playlist_id: String) -> Result<bool, FfiError> {
+        let core = self.lock()?;
+        Ok(core.catalog.delete_playlist(&playlist_id)?)
     }
 
     pub fn save_playback_state(

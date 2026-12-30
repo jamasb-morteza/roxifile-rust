@@ -910,6 +910,13 @@ impl MobileCatalog {
         rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
     }
 
+    pub fn delete_playlist(&self, playlist_id: &str) -> MobileResult<bool> {
+        let affected = self
+            .conn
+            .execute("DELETE FROM local_playlists WHERE id = ?1", params![playlist_id])?;
+        Ok(affected > 0)
+    }
+
     pub fn save_playback_state(
         &self,
         current_item_id: Option<&str>,

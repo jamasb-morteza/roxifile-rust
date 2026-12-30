@@ -8,7 +8,8 @@ use roxifile_mobile_core::ffi::{
     FfiDrive, FfiDriveKind, FfiFolder, FfiItem, FfiItemKind, FfiOfflineAssetKind, FfiPlatform, FfiPowerState,
     FfiProtectedMetadata, FfiVaultContext, FfiVaultScope, FfiWorkload, MobileCoreHandle, mobile_device_model,
     validate_proxy_route, vault_change_password, vault_create, vault_create_recovery_kit, vault_decrypt_file,
-    vault_decrypt_metadata, vault_encrypt_file, vault_encrypt_metadata, vault_read_recovery_kit,
+    vault_decrypt_file_path, vault_decrypt_metadata, vault_encrypt_file, vault_encrypt_file_path,
+    vault_encrypt_metadata, vault_read_recovery_kit, vault_verify_unlock,
 };
 use roxifile_mobile_core::mtproto::{
     LocalHttpConnectBridge, MOBILE_DEVICE_MODEL, MOBILE_SESSION_FORMAT, MemoryKeystore, MobileProxyRoute,
@@ -395,7 +396,9 @@ fn uniffi_mobile_core_handle_and_vault_exports_work_end_to_end() {
     handle
         .set_playlist_items(pl.id.clone(), vec!["i1".to_owned()])
         .expect("pl items");
-    assert_eq!(handle.get_playlist_items(pl.id).expect("get pl items").len(), 1);
+    assert_eq!(handle.get_playlist_items(pl.id.clone()).expect("get pl items").len(), 1);
+    assert!(handle.delete_playlist(pl.id).expect("delete playlist"));
+    assert!(handle.list_playlists().expect("playlists empty").is_empty());
     handle
         .save_playback_state(Some("i1".to_owned()), 15_000, vec!["i1".to_owned()])
         .expect("save pb");
@@ -531,4 +534,72 @@ fn uniffi_mobile_core_handle_and_vault_exports_work_end_to_end() {
         vault_read_recovery_kit(kit_json, ctx).expect("read kit"),
         kit.recovery_secret
     );
+
+    // Streaming file path Vault exports + verify_unlock + tampered cleanup.
+    let vault_env = vault_create("stream-strong-pass!".to_owned(), ctx).expect("create stream vault");
+    assert!(
+        vault_verify_unlock(vault_env.envelope.clone(), "stream-strong-pass!".to_owned(), ctx, false,)
+            .expect("unlock with password")
+    );
+    assert!(
+        vault_verify_unlock(vault_env.envelope.clone(), vault_env.recovery_secret.clone(), ctx, true,)
+            .expect("unlock with recovery")
+    );
+    assert!(vault_verify_unlock(vault_env.envelope.clone(), "wrong-pass-attempt!".to_owned(), ctx, false,).is_err());
+
+    let plain_path = dir.path().join("plain-stream.bin");
+    let enc_path = dir.path().join("enc-stream.roxif");
+    let dec_path = dir.path().join("dec-stream.bin");
+    let payload = vec![0x5au8; 1024 * 1024 + 37];
+    fs::write(&plain_path, &payload).expect("write plain");
+    let streamed = vault_encrypt_file_path(
+        vault_env.envelope.clone(),
+        "stream-strong-pass!".to_owned(),
+        ctx,
+        false,
+        plain_path.to_string_lossy().into_owned(),
+        enc_path.to_string_lossy().into_owned(),
+    )
+    .expect("encrypt file path");
+    assert!(!streamed.header_b64.is_empty());
+    assert_eq!(
+        streamed.expected_sha256,
+        sha256_hex(&fs::read(&enc_path).expect("read enc"))
+    );
+    assert_eq!(
+        streamed.ciphertext_size_bytes,
+        fs::metadata(&enc_path).expect("stat enc").len()
+    );
+    let dec_len = vault_decrypt_file_path(
+        vault_env.envelope.clone(),
+        vault_env.recovery_secret,
+        ctx,
+        true,
+        enc_path.to_string_lossy().into_owned(),
+        dec_path.to_string_lossy().into_owned(),
+    )
+    .expect("decrypt file path");
+    assert_eq!(dec_len, payload.len() as u64);
+    assert_eq!(fs::read(&dec_path).expect("read dec"), payload);
+
+    // Tampered ciphertext removes partial output file.
+    let mut tampered = fs::read(&enc_path).expect("read enc for tamper");
+    if let Some(last) = tampered.last_mut() {
+        *last ^= 0x01;
+    }
+    let bad_enc = dir.path().join("tampered.roxif");
+    let bad_dec = dir.path().join("tampered-out.bin");
+    fs::write(&bad_enc, tampered).expect("write tampered");
+    assert!(
+        vault_decrypt_file_path(
+            vault_env.envelope,
+            "stream-strong-pass!".to_owned(),
+            ctx,
+            false,
+            bad_enc.to_string_lossy().into_owned(),
+            bad_dec.to_string_lossy().into_owned(),
+        )
+        .is_err()
+    );
+    assert!(!bad_dec.exists());
 }

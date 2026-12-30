@@ -745,13 +745,19 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_roxifile_mobile_core_checksum_func_vault_decrypt_file(
     ): Int
+    external fun uniffi_roxifile_mobile_core_checksum_func_vault_decrypt_file_path(
+    ): Int
     external fun uniffi_roxifile_mobile_core_checksum_func_vault_decrypt_metadata(
     ): Int
     external fun uniffi_roxifile_mobile_core_checksum_func_vault_encrypt_file(
     ): Int
+    external fun uniffi_roxifile_mobile_core_checksum_func_vault_encrypt_file_path(
+    ): Int
     external fun uniffi_roxifile_mobile_core_checksum_func_vault_encrypt_metadata(
     ): Int
     external fun uniffi_roxifile_mobile_core_checksum_func_vault_read_recovery_kit(
+    ): Int
+    external fun uniffi_roxifile_mobile_core_checksum_func_vault_verify_unlock(
     ): Int
     external fun uniffi_roxifile_mobile_core_checksum_method_mobilecorehandle_cache_usage(
     ): Int
@@ -764,6 +770,8 @@ internal object IntegrityCheckingUniffiLib {
     external fun uniffi_roxifile_mobile_core_checksum_method_mobilecorehandle_delete_folder(
     ): Int
     external fun uniffi_roxifile_mobile_core_checksum_method_mobilecorehandle_delete_item(
+    ): Int
+    external fun uniffi_roxifile_mobile_core_checksum_method_mobilecorehandle_delete_playlist(
     ): Int
     external fun uniffi_roxifile_mobile_core_checksum_method_mobilecorehandle_disconnect_server_link(
     ): Int
@@ -868,6 +876,8 @@ internal object UniffiLib {
     ): Byte
     external fun uniffi_roxifile_mobile_core_fn_method_mobilecorehandle_delete_item(`ptr`: Long,`itemId`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): Byte
+    external fun uniffi_roxifile_mobile_core_fn_method_mobilecorehandle_delete_playlist(`ptr`: Long,`playlistId`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): Byte
     external fun uniffi_roxifile_mobile_core_fn_method_mobilecorehandle_disconnect_server_link(`ptr`: Long,uniffi_out_err: Pointer, 
     ): Byte
     external fun uniffi_roxifile_mobile_core_fn_method_mobilecorehandle_get_item(`ptr`: Long,`itemId`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
@@ -942,14 +952,20 @@ internal object UniffiLib {
     ): RustBuffer.ByValue
     external fun uniffi_roxifile_mobile_core_fn_func_vault_decrypt_file(`envelope`: RustBuffer.ByValue,`credential`: RustBuffer.ByValue,`context`: RustBuffer.ByValue,`isRecovery`: Byte,`ciphertext`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
+    external fun uniffi_roxifile_mobile_core_fn_func_vault_decrypt_file_path(`envelope`: RustBuffer.ByValue,`credential`: RustBuffer.ByValue,`context`: RustBuffer.ByValue,`isRecovery`: Byte,`sourcePath`: RustBuffer.ByValue,`destPath`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): Long
     external fun uniffi_roxifile_mobile_core_fn_func_vault_decrypt_metadata(`envelope`: RustBuffer.ByValue,`credential`: RustBuffer.ByValue,`context`: RustBuffer.ByValue,`isRecovery`: Byte,`identity`: RustBuffer.ByValue,`metadataEnvelope`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
     external fun uniffi_roxifile_mobile_core_fn_func_vault_encrypt_file(`envelope`: RustBuffer.ByValue,`credential`: RustBuffer.ByValue,`context`: RustBuffer.ByValue,`isRecovery`: Byte,`plaintext`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_roxifile_mobile_core_fn_func_vault_encrypt_file_path(`envelope`: RustBuffer.ByValue,`credential`: RustBuffer.ByValue,`context`: RustBuffer.ByValue,`isRecovery`: Byte,`sourcePath`: RustBuffer.ByValue,`destPath`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
     external fun uniffi_roxifile_mobile_core_fn_func_vault_encrypt_metadata(`envelope`: RustBuffer.ByValue,`credential`: RustBuffer.ByValue,`context`: RustBuffer.ByValue,`isRecovery`: Byte,`identity`: RustBuffer.ByValue,`metadata`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
     external fun uniffi_roxifile_mobile_core_fn_func_vault_read_recovery_kit(`contentsJson`: RustBuffer.ByValue,`context`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
+    external fun uniffi_roxifile_mobile_core_fn_func_vault_verify_unlock(`envelope`: RustBuffer.ByValue,`credential`: RustBuffer.ByValue,`context`: RustBuffer.ByValue,`isRecovery`: Byte,uniffi_out_err: Pointer, 
+    ): Byte
     external fun ffi_roxifile_mobile_core_rustbuffer_alloc(`size`: Long,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
     external fun ffi_roxifile_mobile_core_rustbuffer_from_bytes(`bytes`: ForeignBytes.ByValue,uniffi_out_err: Pointer, 
@@ -1087,16 +1103,25 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_roxifile_mobile_core_checksum_func_vault_decrypt_file() and 0xFFFF) != 49853) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if ((lib.uniffi_roxifile_mobile_core_checksum_func_vault_decrypt_file_path() and 0xFFFF) != 48012) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if ((lib.uniffi_roxifile_mobile_core_checksum_func_vault_decrypt_metadata() and 0xFFFF) != 43306) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_roxifile_mobile_core_checksum_func_vault_encrypt_file() and 0xFFFF) != 56994) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if ((lib.uniffi_roxifile_mobile_core_checksum_func_vault_encrypt_file_path() and 0xFFFF) != 16601) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if ((lib.uniffi_roxifile_mobile_core_checksum_func_vault_encrypt_metadata() and 0xFFFF) != 32287) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_roxifile_mobile_core_checksum_func_vault_read_recovery_kit() and 0xFFFF) != 59151) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_roxifile_mobile_core_checksum_func_vault_verify_unlock() and 0xFFFF) != 51898) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_roxifile_mobile_core_checksum_method_mobilecorehandle_cache_usage() and 0xFFFF) != 43676) {
@@ -1115,6 +1140,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_roxifile_mobile_core_checksum_method_mobilecorehandle_delete_item() and 0xFFFF) != 56136) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_roxifile_mobile_core_checksum_method_mobilecorehandle_delete_playlist() and 0xFFFF) != 27222) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_roxifile_mobile_core_checksum_method_mobilecorehandle_disconnect_server_link() and 0xFFFF) != 35960) {
@@ -1702,6 +1730,8 @@ public interface MobileCoreHandleInterface {
     
     fun `deleteItem`(`itemId`: kotlin.String): kotlin.Boolean
     
+    fun `deletePlaylist`(`playlistId`: kotlin.String): kotlin.Boolean
+    
     fun `disconnectServerLink`(): kotlin.Boolean
     
     fun `getItem`(`itemId`: kotlin.String): FfiItem?
@@ -1958,6 +1988,21 @@ open class MobileCoreHandle: Disposable, AutoCloseable, MobileCoreHandleInterfac
         it,
         
         FfiConverterString.lower(`itemId`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    @Throws(FfiException::class)override fun `deletePlaylist`(`playlistId`: kotlin.String): kotlin.Boolean {
+            return FfiConverterBoolean.lift(
+    callWithHandle {
+    uniffiRustCallWithError(FfiException) { _status ->
+    UniffiLib.uniffi_roxifile_mobile_core_fn_method_mobilecorehandle_delete_playlist(
+        it,
+        
+        FfiConverterString.lower(`playlistId`),_status)
 }
     }
     )
@@ -3398,6 +3443,49 @@ public object FfiConverterTypeFfiServerLink: FfiConverterRustBuffer<FfiServerLin
 
 
 
+data class FfiStreamEncryptedFile (
+    var `headerB64`: kotlin.String
+    , 
+    var `expectedSha256`: kotlin.String
+    , 
+    var `ciphertextSizeBytes`: kotlin.ULong
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeFfiStreamEncryptedFile: FfiConverterRustBuffer<FfiStreamEncryptedFile> {
+    override fun read(buf: ByteBuffer): FfiStreamEncryptedFile {
+        return FfiStreamEncryptedFile(
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterULong.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: FfiStreamEncryptedFile) = (
+            FfiConverterString.allocationSize(value.`headerB64`) +
+            FfiConverterString.allocationSize(value.`expectedSha256`) +
+            FfiConverterULong.allocationSize(value.`ciphertextSizeBytes`)
+    )
+
+    override fun write(value: FfiStreamEncryptedFile, buf: ByteBuffer) {
+            FfiConverterString.write(value.`headerB64`, buf)
+            FfiConverterString.write(value.`expectedSha256`, buf)
+            FfiConverterULong.write(value.`ciphertextSizeBytes`, buf)
+    }
+}
+
+
+
 data class FfiValidatedProxy (
     var `kind`: kotlin.String
     , 
@@ -4429,6 +4517,23 @@ public object FfiConverterSequenceTypeFfiPlaylist: FfiConverterRustBuffer<List<F
     }
     
 
+    @Throws(FfiException::class) fun `vaultDecryptFilePath`(`envelope`: FfiVaultEnvelope, `credential`: kotlin.String, `context`: FfiVaultContext, `isRecovery`: kotlin.Boolean, `sourcePath`: kotlin.String, `destPath`: kotlin.String): kotlin.ULong {
+            return FfiConverterULong.lift(
+    uniffiRustCallWithError(FfiException) { _status ->
+    UniffiLib.uniffi_roxifile_mobile_core_fn_func_vault_decrypt_file_path(
+    
+        
+        FfiConverterTypeFfiVaultEnvelope.lower(`envelope`),
+        FfiConverterString.lower(`credential`),
+        FfiConverterTypeFfiVaultContext.lower(`context`),
+        FfiConverterBoolean.lower(`isRecovery`),
+        FfiConverterString.lower(`sourcePath`),
+        FfiConverterString.lower(`destPath`),_status)
+}
+    )
+    }
+    
+
     @Throws(FfiException::class) fun `vaultDecryptMetadata`(`envelope`: FfiVaultEnvelope, `credential`: kotlin.String, `context`: FfiVaultContext, `isRecovery`: kotlin.Boolean, `identity`: kotlin.String, `metadataEnvelope`: FfiMetadataEnvelope): FfiProtectedMetadata {
             return FfiConverterTypeFfiProtectedMetadata.lift(
     uniffiRustCallWithError(FfiException) { _status ->
@@ -4462,6 +4567,23 @@ public object FfiConverterSequenceTypeFfiPlaylist: FfiConverterRustBuffer<List<F
     }
     
 
+    @Throws(FfiException::class) fun `vaultEncryptFilePath`(`envelope`: FfiVaultEnvelope, `credential`: kotlin.String, `context`: FfiVaultContext, `isRecovery`: kotlin.Boolean, `sourcePath`: kotlin.String, `destPath`: kotlin.String): FfiStreamEncryptedFile {
+            return FfiConverterTypeFfiStreamEncryptedFile.lift(
+    uniffiRustCallWithError(FfiException) { _status ->
+    UniffiLib.uniffi_roxifile_mobile_core_fn_func_vault_encrypt_file_path(
+    
+        
+        FfiConverterTypeFfiVaultEnvelope.lower(`envelope`),
+        FfiConverterString.lower(`credential`),
+        FfiConverterTypeFfiVaultContext.lower(`context`),
+        FfiConverterBoolean.lower(`isRecovery`),
+        FfiConverterString.lower(`sourcePath`),
+        FfiConverterString.lower(`destPath`),_status)
+}
+    )
+    }
+    
+
     @Throws(FfiException::class) fun `vaultEncryptMetadata`(`envelope`: FfiVaultEnvelope, `credential`: kotlin.String, `context`: FfiVaultContext, `isRecovery`: kotlin.Boolean, `identity`: kotlin.String, `metadata`: FfiProtectedMetadata): FfiMetadataEnvelope {
             return FfiConverterTypeFfiMetadataEnvelope.lift(
     uniffiRustCallWithError(FfiException) { _status ->
@@ -4487,6 +4609,21 @@ public object FfiConverterSequenceTypeFfiPlaylist: FfiConverterRustBuffer<List<F
         
         FfiConverterString.lower(`contentsJson`),
         FfiConverterTypeFfiVaultContext.lower(`context`),_status)
+}
+    )
+    }
+    
+
+    @Throws(FfiException::class) fun `vaultVerifyUnlock`(`envelope`: FfiVaultEnvelope, `credential`: kotlin.String, `context`: FfiVaultContext, `isRecovery`: kotlin.Boolean): kotlin.Boolean {
+            return FfiConverterBoolean.lift(
+    uniffiRustCallWithError(FfiException) { _status ->
+    UniffiLib.uniffi_roxifile_mobile_core_fn_func_vault_verify_unlock(
+    
+        
+        FfiConverterTypeFfiVaultEnvelope.lower(`envelope`),
+        FfiConverterString.lower(`credential`),
+        FfiConverterTypeFfiVaultContext.lower(`context`),
+        FfiConverterBoolean.lower(`isRecovery`),_status)
 }
     )
     }

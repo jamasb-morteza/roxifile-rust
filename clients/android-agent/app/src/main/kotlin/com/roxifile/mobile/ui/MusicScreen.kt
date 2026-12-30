@@ -4,124 +4,392 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.ArrowDownward
+import androidx.compose.material.icons.outlined.ArrowUpward
 import androidx.compose.material.icons.outlined.AudioFile
-import androidx.compose.material.icons.outlined.GraphicEq
+import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.LibraryMusic
+import androidx.compose.material.icons.outlined.OfflinePin
 import androidx.compose.material.icons.outlined.Pause
 import androidx.compose.material.icons.outlined.PlayArrow
+import androidx.compose.material.icons.outlined.PlaylistAdd
 import androidx.compose.material.icons.outlined.QueueMusic
+import androidx.compose.material.icons.outlined.Star
+import androidx.compose.material.icons.outlined.StarBorder
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.roxifile.mobile.core.ItemSummary
+import com.roxifile.mobile.core.PlaylistSummary
 import com.roxifile.mobile.i18n.AppLanguage
 import com.roxifile.mobile.i18n.AppStrings
 import com.roxifile.mobile.i18n.Formatters
 import com.roxifile.mobile.state.RoxiAppUiState
+import com.roxifile.mobile.ui.theme.LocalRoxiSemanticColors
+
+private enum class MusicSubTab { TRACKS, PLAYLISTS, QUEUE }
 
 @Composable
 fun MusicScreen(
     state: RoxiAppUiState,
     strings: AppStrings,
-    onPlayTrack: (ItemSummary) -> Unit,
+    onPlayQueue: (List<ItemSummary>, Int) -> Unit,
     onTogglePlayPause: () -> Unit,
+    onAddToQueue: (ItemSummary) -> Unit,
+    onRemoveFromQueue: (Int) -> Unit,
+    onMoveQueueItem: (Int, Int) -> Unit,
+    onClearQueue: () -> Unit,
+    onToggleFavorite: (ItemSummary) -> Unit,
+    onSetRating: (ItemSummary, Int?) -> Unit,
+    onRequestSyncAudioFolder: () -> Unit,
+    onCreatePlaylist: (String, String, List<String>) -> Unit,
+    onDeletePlaylist: (PlaylistSummary) -> Unit,
+    onAddTrackToPlaylist: (PlaylistSummary, ItemSummary) -> Unit,
+    onPlayPlaylist: (PlaylistSummary) -> Unit,
+    onPinPlaylistOffline: (PlaylistSummary) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    var subTab by remember { mutableStateOf(MusicSubTab.TRACKS) }
+    var showCreatePlaylistDialog by remember { mutableStateOf(false) }
+    var saveQueueAsPlaylist by remember { mutableStateOf(false) }
+    var addToPlaylistTarget by remember { mutableStateOf<ItemSummary?>(null) }
+
     LazyColumn(
         modifier = modifier.fillMaxSize(),
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         item {
-            Text(
-                text = strings.musicTitle,
-                style = MaterialTheme.typography.titleLarge,
-                color = MaterialTheme.colorScheme.onBackground,
-            )
-        }
-        item {
-            InfoBanner(
-                icon = Icons.Outlined.GraphicEq,
-                title = strings.musicTitle,
-                body = strings.musicFoundationNotice,
-            )
-        }
-        if (state.playlists.isNotEmpty()) {
-            item {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
                 Text(
-                    text = strings.musicPlaylistsLabel,
-                    style = MaterialTheme.typography.titleMedium,
-                    modifier = Modifier.padding(top = 4.dp),
+                    text = strings.musicTitle,
+                    style = MaterialTheme.typography.titleLarge,
+                    color = MaterialTheme.colorScheme.onBackground,
                 )
+                OutlinedButton(
+                    onClick = onRequestSyncAudioFolder,
+                    shape = RoundedCornerShape(10.dp),
+                ) {
+                    Icon(Icons.Outlined.FolderOpen, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.size(6.dp))
+                    Text(strings.musicSyncFolderAction)
+                }
             }
-            items(state.playlists, key = { it.id }) { pl ->
-                RoxiCard {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.QueueMusic,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
+        }
+
+        item {
+            SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                SegmentedButton(
+                    selected = subTab == MusicSubTab.TRACKS,
+                    onClick = { subTab = MusicSubTab.TRACKS },
+                    shape = SegmentedButtonDefaults.itemShape(0, 3),
+                ) { Text(strings.musicTabTracks, maxLines = 1) }
+                SegmentedButton(
+                    selected = subTab == MusicSubTab.PLAYLISTS,
+                    onClick = { subTab = MusicSubTab.PLAYLISTS },
+                    shape = SegmentedButtonDefaults.itemShape(1, 3),
+                ) { Text(strings.musicTabPlaylists, maxLines = 1) }
+                SegmentedButton(
+                    selected = subTab == MusicSubTab.QUEUE,
+                    onClick = { subTab = MusicSubTab.QUEUE },
+                    shape = SegmentedButtonDefaults.itemShape(2, 3),
+                ) { Text("${strings.musicTabQueue} (${state.musicPlayer.queue.size})", maxLines = 1) }
+            }
+        }
+
+        when (subTab) {
+            MusicSubTab.TRACKS -> {
+                if (state.allAudioItems.isEmpty()) {
+                    item {
+                        EmptyStatePanel(
+                            icon = Icons.Outlined.LibraryMusic,
+                            title = strings.musicEmptyTitle,
+                            body = strings.musicEmptyBody,
                         )
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = pl.name,
-                                style = MaterialTheme.typography.titleMedium,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            if (pl.description.isNotBlank()) {
+                    }
+                } else {
+                    itemsIndexed(state.allAudioItems, key = { _, t -> t.id }) { idx, track ->
+                        val isCurrent = state.musicPlayer.currentItem?.id == track.id
+                        AudioTrackRow(
+                            track = track,
+                            isCurrent = isCurrent,
+                            isPlaying = isCurrent && state.musicPlayer.isPlaying,
+                            isCached = track.id in state.cachedItemIds,
+                            language = state.language,
+                            strings = strings,
+                            onPlay = {
+                                if (isCurrent) onTogglePlayPause() else onPlayQueue(state.allAudioItems, idx)
+                            },
+                            onAddToQueue = { onAddToQueue(track) },
+                            onAddToPlaylist = { addToPlaylistTarget = track },
+                            onToggleFavorite = { onToggleFavorite(track) },
+                            onSetRating = { r -> onSetRating(track, r) },
+                        )
+                    }
+                }
+            }
+
+            MusicSubTab.PLAYLISTS -> {
+                item {
+                    Button(
+                        onClick = {
+                            saveQueueAsPlaylist = false
+                            showCreatePlaylistDialog = true
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(12.dp),
+                    ) {
+                        Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.size(6.dp))
+                        Text(strings.musicCreatePlaylistAction)
+                    }
+                }
+                if (state.playlists.isEmpty()) {
+                    item {
+                        EmptyStatePanel(
+                            icon = Icons.Outlined.QueueMusic,
+                            title = strings.musicPlaylistsLabel,
+                            body = strings.musicPlaylistsEmpty,
+                        )
+                    }
+                } else {
+                    items(state.playlists, key = { it.id }) { pl ->
+                        val count = state.playlistTrackCounts[pl.id] ?: 0
+                        RoxiCard {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.QueueMusic,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                    )
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = pl.name,
+                                            style = MaterialTheme.typography.titleMedium,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        Text(
+                                            text = listOfNotNull(
+                                                "$count",
+                                                pl.description.takeIf { it.isNotBlank() },
+                                            ).joinToString(" · "),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                    IconButton(onClick = { onDeletePlaylist(pl) }) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.DeleteOutline,
+                                            contentDescription = strings.actionDelete,
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                }
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Button(
+                                        onClick = { onPlayPlaylist(pl) },
+                                        enabled = count > 0,
+                                        modifier = Modifier.weight(1f),
+                                    ) {
+                                        Icon(Icons.Outlined.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(modifier = Modifier.size(4.dp))
+                                        Text(strings.musicPlayPlaylist)
+                                    }
+                                    OutlinedButton(
+                                        onClick = { onPinPlaylistOffline(pl) },
+                                        enabled = count > 0,
+                                        modifier = Modifier.weight(1f),
+                                    ) {
+                                        Icon(Icons.Outlined.OfflinePin, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(modifier = Modifier.size(4.dp))
+                                        Text(strings.musicPinPlaylistOffline)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            MusicSubTab.QUEUE -> {
+                if (state.musicPlayer.queue.isEmpty()) {
+                    item {
+                        EmptyStatePanel(
+                            icon = Icons.Outlined.QueueMusic,
+                            title = strings.musicTabQueue,
+                            body = strings.musicQueueEmpty,
+                        )
+                    }
+                } else {
+                    item {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton(
+                                onClick = {
+                                    saveQueueAsPlaylist = true
+                                    showCreatePlaylistDialog = true
+                                },
+                                modifier = Modifier.weight(1f),
+                            ) { Text(strings.musicSaveQueueAsPlaylist) }
+                            OutlinedButton(
+                                onClick = onClearQueue,
+                            ) { Text(strings.musicClearQueue) }
+                        }
+                    }
+                    itemsIndexed(state.musicPlayer.queue, key = { idx, t -> "${t.id}:$idx" }) { idx, track ->
+                        val isCurrent = idx == state.musicPlayer.queueIndex
+                        RoxiCard(onClick = { onPlayQueue(state.musicPlayer.queue, idx) }) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
                                 Text(
-                                    text = pl.description,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    text = "${idx + 1}.",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (isCurrent) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                Text(
+                                    text = track.name,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = if (isCurrent) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
                                 )
+                                IconButton(
+                                    onClick = { onMoveQueueItem(idx, idx - 1) },
+                                    enabled = idx > 0,
+                                    modifier = Modifier.size(32.dp),
+                                ) { Icon(Icons.Outlined.ArrowUpward, contentDescription = null, modifier = Modifier.size(16.dp)) }
+                                IconButton(
+                                    onClick = { onMoveQueueItem(idx, idx + 1) },
+                                    enabled = idx < state.musicPlayer.queue.lastIndex,
+                                    modifier = Modifier.size(32.dp),
+                                ) { Icon(Icons.Outlined.ArrowDownward, contentDescription = null, modifier = Modifier.size(16.dp)) }
+                                IconButton(
+                                    onClick = { onRemoveFromQueue(idx) },
+                                    modifier = Modifier.size(32.dp),
+                                ) { Icon(Icons.Outlined.Close, contentDescription = null, modifier = Modifier.size(16.dp)) }
                             }
                         }
                     }
                 }
             }
         }
-        if (state.allAudioItems.isEmpty()) {
-            item {
-                EmptyStatePanel(
-                    icon = Icons.Outlined.LibraryMusic,
-                    title = strings.musicEmptyTitle,
-                    body = strings.musicEmptyBody,
-                )
-            }
-        } else {
-            items(state.allAudioItems, key = { it.id }) { track ->
-                val isCurrent = state.miniPlayer.itemId == track.id
-                AudioTrackRow(
-                    track = track,
-                    isCurrent = isCurrent,
-                    isPlaying = isCurrent && state.miniPlayer.isPlaying,
-                    language = state.language,
-                    strings = strings,
-                    onClick = { if (isCurrent) onTogglePlayPause() else onPlayTrack(track) },
-                )
-            }
-        }
+    }
+
+    if (showCreatePlaylistDialog) {
+        var name by remember { mutableStateOf("") }
+        var desc by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { showCreatePlaylistDialog = false },
+            title = { Text(strings.musicCreatePlaylistAction) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = name,
+                        onValueChange = { name = it },
+                        label = { Text(strings.musicPlaylistNameLabel) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    OutlinedTextField(
+                        value = desc,
+                        onValueChange = { desc = it },
+                        label = { Text(strings.musicPlaylistDescLabel) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showCreatePlaylistDialog = false }) { Text(strings.actionCancel) }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val trimmed = name.trim()
+                        if (trimmed.isNotEmpty()) {
+                            val ids = if (saveQueueAsPlaylist) state.musicPlayer.queue.map { it.id } else emptyList()
+                            onCreatePlaylist(trimmed, desc.trim(), ids)
+                            showCreatePlaylistDialog = false
+                        }
+                    },
+                ) { Text(strings.actionCreate) }
+            },
+        )
+    }
+
+    addToPlaylistTarget?.let { track ->
+        AlertDialog(
+            onDismissRequest = { addToPlaylistTarget = null },
+            title = { Text(strings.musicAddToPlaylist) },
+            text = {
+                if (state.playlists.isEmpty()) {
+                    Text(strings.musicPlaylistsEmpty, style = MaterialTheme.typography.bodySmall)
+                } else {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        state.playlists.forEach { pl ->
+                            OutlinedButton(
+                                onClick = {
+                                    onAddTrackToPlaylist(pl, track)
+                                    addToPlaylistTarget = null
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text(pl.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { addToPlaylistTarget = null }) { Text(strings.actionClose) }
+            },
+        )
     }
 }
 
@@ -130,60 +398,118 @@ private fun AudioTrackRow(
     track: ItemSummary,
     isCurrent: Boolean,
     isPlaying: Boolean,
+    isCached: Boolean,
     language: AppLanguage,
     strings: AppStrings,
-    onClick: () -> Unit,
+    onPlay: () -> Unit,
+    onAddToQueue: () -> Unit,
+    onAddToPlaylist: () -> Unit,
+    onToggleFavorite: () -> Unit,
+    onSetRating: (Int?) -> Unit,
 ) {
-    RoxiCard(onClick = onClick) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            Surface(
-                color = if (isCurrent) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
-                contentColor = if (isCurrent) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                shape = RoundedCornerShape(10.dp),
-                modifier = Modifier.size(40.dp),
+    val semantic = LocalRoxiSemanticColors.current
+    RoxiCard(onClick = onPlay) {
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                Icon(
-                    imageVector = Icons.Outlined.AudioFile,
-                    contentDescription = null,
-                    modifier = Modifier.padding(9.dp),
-                )
-            }
-            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(
-                    text = track.name,
-                    style = MaterialTheme.typography.titleMedium,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
+                Surface(
+                    color = if (isCurrent) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
+                    contentColor = if (isCurrent) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.size(40.dp),
                 ) {
+                    Icon(
+                        imageVector = Icons.Outlined.AudioFile,
+                        contentDescription = null,
+                        modifier = Modifier.padding(9.dp),
+                    )
+                }
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(
-                        text = listOfNotNull(
-                            track.artist?.takeIf { it.isNotBlank() },
-                            Formatters.formatBytes(track.sizeBytes, language),
-                        ).joinToString(" · "),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        text = track.name,
+                        style = MaterialTheme.typography.titleMedium,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = listOfNotNull(
+                                track.artist?.takeIf { it.isNotBlank() },
+                                Formatters.formatBytes(track.sizeBytes, language),
+                                if (track.playCount > 0L) "${track.playCount} ${strings.musicPlaysSuffix}" else null,
+                            ).joinToString(" · "),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+                IconButton(onClick = onPlay) {
+                    Icon(
+                        imageVector = if (isPlaying) Icons.Outlined.Pause else Icons.Outlined.PlayArrow,
+                        contentDescription = strings.actionPlayAudio,
+                        tint = MaterialTheme.colorScheme.primary,
+                    )
+                }
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    if (isCached) {
+                        StatusPill(
+                            label = strings.musicCachedBadge,
+                            backgroundColor = semantic.okBg,
+                            contentColor = semantic.okFg,
+                            icon = Icons.Outlined.OfflinePin,
+                        )
+                    }
                     if (track.isProtected) {
                         ProtectionBadge(isProtected = true, strings = strings)
                     }
+                    for (star in 1..5) {
+                        val filled = (track.rating ?: 0) >= star
+                        IconButton(
+                            onClick = { onSetRating(if (track.rating == star) null else star) },
+                            modifier = Modifier.size(24.dp),
+                        ) {
+                            Icon(
+                                imageVector = if (filled) Icons.Outlined.Star else Icons.Outlined.StarBorder,
+                                contentDescription = "$star",
+                                tint = if (filled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(15.dp),
+                            )
+                        }
+                    }
                 }
-            }
-            IconButton(onClick = onClick) {
-                Icon(
-                    imageVector = if (isPlaying) Icons.Outlined.Pause else Icons.Outlined.PlayArrow,
-                    contentDescription = strings.actionPlayAudio,
-                    tint = MaterialTheme.colorScheme.primary,
-                )
+                Row {
+                    IconButton(onClick = onToggleFavorite, modifier = Modifier.size(32.dp)) {
+                        Icon(
+                            imageVector = if (track.favorite) Icons.Outlined.Star else Icons.Outlined.StarBorder,
+                            contentDescription = strings.actionFavorite,
+                            tint = if (track.favorite) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                    IconButton(onClick = onAddToQueue, modifier = Modifier.size(32.dp)) {
+                        Icon(Icons.Outlined.QueueMusic, contentDescription = strings.musicAddToQueue, modifier = Modifier.size(18.dp))
+                    }
+                    IconButton(onClick = onAddToPlaylist, modifier = Modifier.size(32.dp)) {
+                        Icon(Icons.Outlined.PlaylistAdd, contentDescription = strings.musicAddToPlaylist, modifier = Modifier.size(18.dp))
+                    }
+                }
             }
         }
     }

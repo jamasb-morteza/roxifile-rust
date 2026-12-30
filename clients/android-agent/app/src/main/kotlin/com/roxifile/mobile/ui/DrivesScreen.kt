@@ -86,6 +86,7 @@ fun DrivesScreen(
     ) -> Unit,
     onToggleDriveEnabled: (DriveSummary, Boolean) -> Unit,
     onDeleteDrive: (DriveSummary) -> Unit,
+    onOpenVaultForDrive: (DriveSummary) -> Unit,
     onMeshScanQr: () -> Unit,
     onMeshApplyLink: (String) -> Unit,
     onMeshToggleManual: () -> Unit,
@@ -171,6 +172,7 @@ fun DrivesScreen(
                         hasKeystoreSecret = drive.id in state.secretSavedDriveIds,
                         strings = strings,
                         onToggleEnabled = { enabled -> onToggleDriveEnabled(drive, enabled) },
+                        onOpenVault = { onOpenVaultForDrive(drive) },
                         onDelete = { deleteDriveTarget = drive },
                     )
                 }
@@ -270,6 +272,7 @@ private fun DriveCard(
     hasKeystoreSecret: Boolean,
     strings: AppStrings,
     onToggleEnabled: (Boolean) -> Unit,
+    onOpenVault: () -> Unit,
     onDelete: () -> Unit,
 ) {
     val semantic = LocalRoxiSemanticColors.current
@@ -340,7 +343,13 @@ private fun DriveCard(
                     text = "${strings.addDriveSessionIdentityLabel}: ${drive.sessionLabel}",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
+                TextButton(onClick = onOpenVault) {
+                    Text(strings.vaultActionOpen)
+                }
                 IconButton(onClick = onDelete) {
                     Icon(
                         imageVector = Icons.Outlined.DeleteOutline,

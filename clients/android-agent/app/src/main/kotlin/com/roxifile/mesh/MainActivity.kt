@@ -37,15 +37,46 @@ class MainActivity : AppCompatActivity() {
 
     private val pickCatalogSafFolderLauncher = registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri: Uri? ->
         if (uri != null) {
-            val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION
-            contentResolver.takePersistableUriPermission(uri, flags)
+            contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
             viewModel.indexSafFolderIntoSelectedDrive(uri)
+        }
+    }
+
+    private val pickAudioSafFolderLauncher = registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri: Uri? ->
+        if (uri != null) {
+            contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            viewModel.syncAudioFolderSaf(uri)
+        }
+    }
+
+    private val pickCameraBackupFolderLauncher = registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri: Uri? ->
+        if (uri != null) {
+            contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            viewModel.onCameraBackupFolderPicked(uri)
         }
     }
 
     private val importDocumentLauncher = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
         if (uri != null) {
             viewModel.importDocumentUri(uri)
+        }
+    }
+
+    private val encryptVaultFileLauncher = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
+        if (uri != null) {
+            viewModel.encryptFileIntoVault(uri)
+        }
+    }
+
+    private val saveRecoveryKitLauncher = registerForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri: Uri? ->
+        if (uri != null) {
+            viewModel.writePendingRecoveryKitToUri(uri)
+        }
+    }
+
+    private val exportDecryptedVaultFileLauncher = registerForActivityResult(ActivityResultContracts.CreateDocument("*/*")) { uri: Uri? ->
+        if (uri != null) {
+            viewModel.executeDecryptExportToUri(uri)
         }
     }
 
@@ -57,6 +88,7 @@ class MainActivity : AppCompatActivity() {
             val state by viewModel.uiState.collectAsState()
             RoxiFileApp(
                 state = state,
+                thumbnailLoader = viewModel.thumbnailLoader,
                 onToggleLanguage = { viewModel.controller.toggleLanguage() },
                 onSelectLanguage = { viewModel.controller.selectLanguage(it) },
                 onSelectTheme = { viewModel.controller.selectTheme(it) },
@@ -76,13 +108,57 @@ class MainActivity : AppCompatActivity() {
                 onRequestImportFile = { importDocumentLauncher.launch(arrayOf("*/*")) },
                 onRequestScanSaf = { pickCatalogSafFolderLauncher.launch(null) },
                 onToggleFavorite = { viewModel.controller.toggleFavorite(it) },
+                onSetRating = { item, rating -> viewModel.controller.setItemRating(item, rating) },
                 onRenameItem = { item, newName -> viewModel.controller.renameItem(item, newName) },
                 onLoadItemTags = { viewModel.controller.loadItemTags(it) },
                 onSaveItemTags = { item, tags -> viewModel.controller.saveItemTags(item, tags) },
                 onSetItemOfflinePinned = { item, pinned -> viewModel.controller.setItemOfflinePinned(item, pinned) },
                 onPlayAudio = { viewModel.playAudioItem(it) },
+                onPlayQueue = { items, idx -> viewModel.playQueue(items, idx) },
                 onTogglePlayPause = { viewModel.togglePlayPause() },
+                onSkipNext = { viewModel.skipNext() },
+                onSkipPrevious = { viewModel.skipPrevious() },
+                onSeekTo = { viewModel.seekTo(it) },
+                onToggleShuffle = { viewModel.toggleShuffle() },
+                onCycleRepeat = { viewModel.cycleRepeatMode() },
+                onSetPlaybackSpeed = { viewModel.setPlaybackSpeed(it) },
+                onSetCrossfadeSecs = { viewModel.setCrossfadeSecs(it) },
+                onSetEqEnabled = { viewModel.setEqEnabled(it) },
+                onApplyEqPreset = { viewModel.applyEqPreset(it) },
+                onSetEqBandLevel = { idx, level -> viewModel.setEqBandLevel(idx, level) },
+                onAddToQueue = { viewModel.addToQueue(it) },
+                onRemoveFromQueue = { viewModel.removeFromQueue(it) },
+                onMoveQueueItem = { from, to -> viewModel.moveQueueItem(from, to) },
+                onClearQueue = { viewModel.clearQueue() },
                 onStopAudio = { viewModel.stopAudio() },
+                onRequestSyncAudioFolder = { pickAudioSafFolderLauncher.launch(null) },
+                onCreatePlaylist = { name, desc, ids -> viewModel.controller.createPlaylist(name, desc, ids) },
+                onDeletePlaylist = { viewModel.controller.deletePlaylist(it) },
+                onAddTrackToPlaylist = { pl, track -> viewModel.controller.addTrackToPlaylist(pl, track) },
+                onPlayPlaylist = { viewModel.playPlaylist(it) },
+                onPinPlaylistOffline = { viewModel.pinPlaylistOffline(it) },
+                onUpdateCameraBackup = { viewModel.updateCameraBackupPolicy(it) },
+                onPickCameraFolder = { pickCameraBackupFolderLauncher.launch(null) },
+                onRunCameraBackupNow = { viewModel.runCameraBackupNow() },
+                onOpenVaultForDrive = { viewModel.openVaultForDrive(it) },
+                onCloseVault = { viewModel.closeVault() },
+                onCreateVault = { viewModel.createVault(it) },
+                onUnlockVaultWithPassword = { viewModel.unlockVaultWithPassword(it) },
+                onUnlockVaultWithRecoveryJson = { viewModel.unlockVaultWithRecoveryJson(it) },
+                onLockVault = { viewModel.lockVault() },
+                onRequestEncryptFileIntoVault = { encryptVaultFileLauncher.launch(arrayOf("*/*")) },
+                onRequestDecryptExportItem = { item ->
+                    val suggested = viewModel.prepareDecryptExport(item)
+                    exportDecryptedVaultFileLauncher.launch(suggested)
+                },
+                onExportRecoveryKit = { viewModel.exportRecoveryKit() },
+                onCopyRecoveryKit = { viewModel.copyRecoveryKitToClipboard(it) },
+                onSaveRecoveryKitFile = { json ->
+                    viewModel.prepareSaveRecoveryKit(json)
+                    saveRecoveryKitLauncher.launch("roxifile-recovery-kit.json")
+                },
+                onDismissRecoveryKitPreview = { viewModel.dismissRecoveryKitPreview() },
+                onChangeVaultPassword = { viewModel.changeVaultPassword(it) },
                 onSetItemTrashed = { item, trashed -> viewModel.controller.setItemTrashed(item, trashed) },
                 onDeleteItemPermanently = { viewModel.controller.deleteItemPermanently(it) },
                 onValidateProxy = { viewModel.controller.validateProxy(it) },

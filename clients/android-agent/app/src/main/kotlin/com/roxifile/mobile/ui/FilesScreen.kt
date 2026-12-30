@@ -85,6 +85,7 @@ fun FilesScreen(
     onDeleteFolder: (FolderSummary) -> Unit,
     onRequestImportFile: () -> Unit,
     onRequestScanSaf: () -> Unit,
+    onOpenVault: () -> Unit,
     onToggleFavorite: (ItemSummary) -> Unit,
     onRenameItem: (ItemSummary, String) -> Unit,
     onLoadItemTags: (String) -> Unit,
@@ -257,6 +258,14 @@ fun FilesScreen(
                                 Spacer(modifier = Modifier.size(6.dp))
                                 Text(strings.filesScanSafAction)
                             }
+                        }
+                        OutlinedButton(
+                            onClick = onOpenVault,
+                            shape = RoundedCornerShape(10.dp),
+                        ) {
+                            Icon(Icons.Outlined.Lock, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.size(6.dp))
+                            Text(strings.vaultActionOpen)
                         }
                     }
                 }

@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -17,9 +18,12 @@ import androidx.compose.material.icons.outlined.Pause
 import androidx.compose.material.icons.outlined.PhotoLibrary
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.outlined.SkipNext
+import androidx.compose.material.icons.outlined.SkipPrevious
 import androidx.compose.material.icons.outlined.Storage
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
@@ -30,7 +34,10 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
@@ -39,10 +46,14 @@ import com.roxifile.mobile.core.DriveKind
 import com.roxifile.mobile.core.DriveSummary
 import com.roxifile.mobile.core.FolderSummary
 import com.roxifile.mobile.core.ItemSummary
+import com.roxifile.mobile.core.PlaylistSummary
 import com.roxifile.mobile.core.ProxyCheckResult
+import com.roxifile.mobile.gallery.CameraBackupPolicy
+import com.roxifile.mobile.gallery.LocalThumbnailLoader
 import com.roxifile.mobile.i18n.AppLanguage
 import com.roxifile.mobile.i18n.AppThemeMode
 import com.roxifile.mobile.i18n.stringsFor
+import com.roxifile.mobile.media.EqPreset
 import com.roxifile.mobile.state.AppDestination
 import com.roxifile.mobile.state.DrivesSubTab
 import com.roxifile.mobile.state.RoxiAppUiState
@@ -51,6 +62,7 @@ import com.roxifile.mobile.ui.theme.RoxiTheme
 @Composable
 fun RoxiFileApp(
     state: RoxiAppUiState,
+    thumbnailLoader: LocalThumbnailLoader?,
     onToggleLanguage: () -> Unit,
     onSelectLanguage: (AppLanguage) -> Unit,
     onSelectTheme: (AppThemeMode) -> Unit,
@@ -70,13 +82,51 @@ fun RoxiFileApp(
     onRequestImportFile: () -> Unit,
     onRequestScanSaf: () -> Unit,
     onToggleFavorite: (ItemSummary) -> Unit,
+    onSetRating: (ItemSummary, Int?) -> Unit,
     onRenameItem: (ItemSummary, String) -> Unit,
     onLoadItemTags: (String) -> Unit,
     onSaveItemTags: (ItemSummary, List<String>) -> Unit,
     onSetItemOfflinePinned: (ItemSummary, Boolean) -> Unit,
     onPlayAudio: (ItemSummary) -> Unit,
+    onPlayQueue: (List<ItemSummary>, Int) -> Unit,
     onTogglePlayPause: () -> Unit,
+    onSkipNext: () -> Unit,
+    onSkipPrevious: () -> Unit,
+    onSeekTo: (Long) -> Unit,
+    onToggleShuffle: () -> Unit,
+    onCycleRepeat: () -> Unit,
+    onSetPlaybackSpeed: (Float) -> Unit,
+    onSetCrossfadeSecs: (Int) -> Unit,
+    onSetEqEnabled: (Boolean) -> Unit,
+    onApplyEqPreset: (EqPreset) -> Unit,
+    onSetEqBandLevel: (Int, Int) -> Unit,
+    onAddToQueue: (ItemSummary) -> Unit,
+    onRemoveFromQueue: (Int) -> Unit,
+    onMoveQueueItem: (Int, Int) -> Unit,
+    onClearQueue: () -> Unit,
     onStopAudio: () -> Unit,
+    onRequestSyncAudioFolder: () -> Unit,
+    onCreatePlaylist: (String, String, List<String>) -> Unit,
+    onDeletePlaylist: (PlaylistSummary) -> Unit,
+    onAddTrackToPlaylist: (PlaylistSummary, ItemSummary) -> Unit,
+    onPlayPlaylist: (PlaylistSummary) -> Unit,
+    onPinPlaylistOffline: (PlaylistSummary) -> Unit,
+    onUpdateCameraBackup: (CameraBackupPolicy) -> Unit,
+    onPickCameraFolder: () -> Unit,
+    onRunCameraBackupNow: () -> Unit,
+    onOpenVaultForDrive: (String?) -> Unit,
+    onCloseVault: () -> Unit,
+    onCreateVault: (String) -> Unit,
+    onUnlockVaultWithPassword: (String) -> Unit,
+    onUnlockVaultWithRecoveryJson: (String) -> Unit,
+    onLockVault: () -> Unit,
+    onRequestEncryptFileIntoVault: () -> Unit,
+    onRequestDecryptExportItem: (ItemSummary) -> Unit,
+    onExportRecoveryKit: () -> Unit,
+    onCopyRecoveryKit: (String) -> Unit,
+    onSaveRecoveryKitFile: (String) -> Unit,
+    onDismissRecoveryKitPreview: () -> Unit,
+    onChangeVaultPassword: (String) -> Unit,
     onSetItemTrashed: (ItemSummary, Boolean) -> Unit,
     onDeleteItemPermanently: (ItemSummary) -> Unit,
     onValidateProxy: (String) -> Result<ProxyCheckResult>,
@@ -103,6 +153,7 @@ fun RoxiFileApp(
 ) {
     val strings = stringsFor(state.language)
     val snackbarHostState = remember { SnackbarHostState() }
+    var showNowPlaying by remember { mutableStateOf(false) }
 
     LaunchedEffect(state.snackbarMessage) {
         val message = state.snackbarMessage
@@ -127,67 +178,82 @@ fun RoxiFileApp(
                 )
             }
         } else {
+            val player = state.musicPlayer
+            val activeTrack = player.currentItem
             Scaffold(
                 snackbarHost = { SnackbarHost(snackbarHostState) },
                 bottomBar = {
                     Column {
-                        if (state.miniPlayer.itemId != null) {
+                        if (activeTrack != null) {
+                            val progress = if (player.durationMs > 0L) {
+                                (player.positionMs.toFloat() / player.durationMs.toFloat()).coerceIn(0f, 1f)
+                            } else {
+                                0f
+                            }
                             Surface(
+                                onClick = { showNowPlaying = true },
                                 color = MaterialTheme.colorScheme.surfaceVariant,
                                 shape = RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp),
                                 tonalElevation = 3.dp,
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = 14.dp, vertical = 6.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Outlined.LibraryMusic,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.size(18.dp),
+                                Column {
+                                    LinearProgressIndicator(
+                                        progress = { progress },
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(2.dp),
                                     )
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = state.miniPlayer.title,
-                                            style = MaterialTheme.typography.labelMedium,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 12.dp, vertical = 4.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.LibraryMusic,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(18.dp),
                                         )
-                                        Text(
-                                            text = state.miniPlayer.error
-                                                ?: if (state.miniPlayer.isPlaying) {
-                                                    strings.miniPlayerPlaying
+                                        Column(
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .padding(horizontal = 6.dp),
+                                        ) {
+                                            Text(
+                                                text = activeTrack.name,
+                                                style = MaterialTheme.typography.labelMedium,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                            Text(
+                                                text = player.error
+                                                    ?: if (player.isPlaying) strings.miniPlayerPlaying else strings.miniPlayerPaused,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = if (player.error != null) {
+                                                    MaterialTheme.colorScheme.error
                                                 } else {
-                                                    strings.miniPlayerPaused
+                                                    MaterialTheme.colorScheme.onSurfaceVariant
                                                 },
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = if (state.miniPlayer.error != null) {
-                                                MaterialTheme.colorScheme.error
-                                            } else {
-                                                MaterialTheme.colorScheme.onSurfaceVariant
-                                            },
-                                        )
-                                    }
-                                    IconButton(onClick = onTogglePlayPause) {
-                                        Icon(
-                                            imageVector = if (state.miniPlayer.isPlaying) {
-                                                Icons.Outlined.Pause
-                                            } else {
-                                                Icons.Outlined.PlayArrow
-                                            },
-                                            contentDescription = strings.actionPlayAudio,
-                                        )
-                                    }
-                                    IconButton(onClick = onStopAudio) {
-                                        Icon(
-                                            imageVector = Icons.Outlined.Close,
-                                            contentDescription = strings.actionClose,
-                                        )
+                                            )
+                                        }
+                                        IconButton(onClick = onSkipPrevious, modifier = Modifier.size(34.dp)) {
+                                            Icon(Icons.Outlined.SkipPrevious, contentDescription = null, modifier = Modifier.size(20.dp))
+                                        }
+                                        IconButton(onClick = onTogglePlayPause, modifier = Modifier.size(36.dp)) {
+                                            Icon(
+                                                imageVector = if (player.isPlaying) Icons.Outlined.Pause else Icons.Outlined.PlayArrow,
+                                                contentDescription = strings.actionPlayAudio,
+                                            )
+                                        }
+                                        IconButton(onClick = onSkipNext, modifier = Modifier.size(34.dp)) {
+                                            Icon(Icons.Outlined.SkipNext, contentDescription = null, modifier = Modifier.size(20.dp))
+                                        }
+                                        IconButton(onClick = onStopAudio, modifier = Modifier.size(32.dp)) {
+                                            Icon(Icons.Outlined.Close, contentDescription = strings.actionClose, modifier = Modifier.size(18.dp))
+                                        }
                                     }
                                 }
                             }
@@ -250,6 +316,7 @@ fun RoxiFileApp(
                             onDeleteFolder = onDeleteFolder,
                             onRequestImportFile = onRequestImportFile,
                             onRequestScanSaf = onRequestScanSaf,
+                            onOpenVault = { onOpenVaultForDrive(state.selectedDriveId) },
                             onToggleFavorite = onToggleFavorite,
                             onRenameItem = onRenameItem,
                             onLoadItemTags = onLoadItemTags,
@@ -262,12 +329,30 @@ fun RoxiFileApp(
                         AppDestination.MUSIC -> MusicScreen(
                             state = state,
                             strings = strings,
-                            onPlayTrack = onPlayAudio,
+                            onPlayQueue = onPlayQueue,
                             onTogglePlayPause = onTogglePlayPause,
+                            onAddToQueue = onAddToQueue,
+                            onRemoveFromQueue = onRemoveFromQueue,
+                            onMoveQueueItem = onMoveQueueItem,
+                            onClearQueue = onClearQueue,
+                            onToggleFavorite = onToggleFavorite,
+                            onSetRating = onSetRating,
+                            onRequestSyncAudioFolder = onRequestSyncAudioFolder,
+                            onCreatePlaylist = onCreatePlaylist,
+                            onDeletePlaylist = onDeletePlaylist,
+                            onAddTrackToPlaylist = onAddTrackToPlaylist,
+                            onPlayPlaylist = onPlayPlaylist,
+                            onPinPlaylistOffline = onPinPlaylistOffline,
                         )
                         AppDestination.GALLERY -> GalleryScreen(
                             state = state,
                             strings = strings,
+                            thumbnailLoader = thumbnailLoader,
+                            onToggleFavorite = onToggleFavorite,
+                            onUpdateCameraBackup = onUpdateCameraBackup,
+                            onPickCameraFolder = onPickCameraFolder,
+                            onRunCameraBackupNow = onRunCameraBackupNow,
+                            onOpenVaultForDrive = { driveId -> onOpenVaultForDrive(driveId) },
                         )
                         AppDestination.DRIVES -> DrivesScreen(
                             state = state,
@@ -278,6 +363,7 @@ fun RoxiFileApp(
                             onAddDrive = onAddDrive,
                             onToggleDriveEnabled = onToggleDriveEnabled,
                             onDeleteDrive = onDeleteDrive,
+                            onOpenVaultForDrive = { drive -> onOpenVaultForDrive(drive.id) },
                             onMeshScanQr = onMeshScanQr,
                             onMeshApplyLink = onMeshApplyLink,
                             onMeshToggleManual = onMeshToggleManual,
@@ -303,6 +389,47 @@ fun RoxiFileApp(
                         )
                     }
                 }
+            }
+
+            if (showNowPlaying && activeTrack != null) {
+                NowPlayingSheet(
+                    player = player,
+                    strings = strings,
+                    onDismiss = { showNowPlaying = false },
+                    onTogglePlayPause = onTogglePlayPause,
+                    onSkipNext = onSkipNext,
+                    onSkipPrevious = onSkipPrevious,
+                    onSeekTo = onSeekTo,
+                    onToggleShuffle = onToggleShuffle,
+                    onCycleRepeat = onCycleRepeat,
+                    onSetSpeed = onSetPlaybackSpeed,
+                    onSetCrossfade = onSetCrossfadeSecs,
+                    onSetEqEnabled = onSetEqEnabled,
+                    onApplyEqPreset = onApplyEqPreset,
+                    onSetEqBand = onSetEqBandLevel,
+                    onSetRating = onSetRating,
+                    onToggleFavorite = onToggleFavorite,
+                )
+            }
+
+            if (state.vault.open) {
+                VaultSheet(
+                    vault = state.vault,
+                    language = state.language,
+                    strings = strings,
+                    onDismiss = onCloseVault,
+                    onCreateVault = onCreateVault,
+                    onUnlockWithPassword = onUnlockVaultWithPassword,
+                    onUnlockWithRecoveryJson = onUnlockVaultWithRecoveryJson,
+                    onLockVault = onLockVault,
+                    onRequestEncryptFile = onRequestEncryptFileIntoVault,
+                    onRequestDecryptExport = onRequestDecryptExportItem,
+                    onExportRecoveryKit = onExportRecoveryKit,
+                    onCopyRecoveryKit = onCopyRecoveryKit,
+                    onSaveRecoveryKitFile = onSaveRecoveryKitFile,
+                    onDismissRecoveryKitPreview = onDismissRecoveryKitPreview,
+                    onChangePassword = onChangeVaultPassword,
+                )
             }
         }
     }

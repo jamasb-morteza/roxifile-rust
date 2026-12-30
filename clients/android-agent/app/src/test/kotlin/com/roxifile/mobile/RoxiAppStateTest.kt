@@ -125,6 +125,22 @@ class RoxiAppStateTest {
             advanceUntilIdle()
             assertTrue(controller.uiState.value.items.first { it.id == "itm_1" }.favorite)
 
+            // Rating & playlist lifecycle.
+            controller.setItemRating(stdItem, 4)
+            advanceUntilIdle()
+            assertEquals(4, controller.uiState.value.items.first { it.id == "itm_1" }.rating)
+            controller.createPlaylist("Focus", "Work tracks", listOf("itm_1"))
+            advanceUntilIdle()
+            val playlist = controller.uiState.value.playlists.single()
+            assertEquals("Focus", playlist.name)
+            assertEquals(1, controller.uiState.value.playlistTrackCounts[playlist.id])
+            controller.deletePlaylist(playlist)
+            advanceUntilIdle()
+            assertTrue(controller.uiState.value.playlists.isEmpty())
+
+            // Protected item is visible in allMediaItems (locked) without leaking into plaintext search.
+            assertTrue(controller.uiState.value.allMediaItems.any { it.id == "itm_2" && it.isProtected })
+
             // Reject invalid proxy URL without adding a drive.
             controller.addDrive(
                 kind = DriveKind.PERSONAL_ACCOUNT,
