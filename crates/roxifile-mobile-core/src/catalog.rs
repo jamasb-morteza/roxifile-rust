@@ -1,0 +1,1082 @@
+use std::path::Path;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use rusqlite::{Connection, OptionalExtension, Row, params};
+use serde::{Deserialize, Serialize};
+
+use crate::error::{MobileCoreError, MobileResult};
+
+const SCHEMA_VERSION: i64 = 1;
+
+const SCHEMA_SQL: &str = r#"
+CREATE TABLE IF NOT EXISTS schema_migrations (
+    version INTEGER PRIMARY KEY,
+    applied_at_unix INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS local_drives (
+    id TEXT PRIMARY KEY,
+    kind TEXT NOT NULL CHECK(kind IN ('personal_account','bot_token','private_channel','mesh_peer','local_folder')),
+    label TEXT NOT NULL,
+    session_label TEXT NOT NULL DEFAULT 'RoxiFile Mobile',
+    keystore_alias TEXT NOT NULL,
+    telegram_peer_id TEXT,
+    proxy_url TEXT,
+    enabled INTEGER NOT NULL DEFAULT 1,
+    created_at_unix INTEGER NOT NULL,
+    updated_at_unix INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS local_folders (
+    id TEXT PRIMARY KEY,
+    drive_id TEXT NOT NULL REFERENCES local_drives(id) ON DELETE CASCADE,
+    parent_id TEXT REFERENCES local_folders(id) ON DELETE CASCADE,
+    name TEXT NOT NULL,
+    created_at_unix INTEGER NOT NULL,
+    updated_at_unix INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS local_items (
+    id TEXT PRIMARY KEY,
+    drive_id TEXT NOT NULL REFERENCES local_drives(id) ON DELETE CASCADE,
+    folder_id TEXT REFERENCES local_folders(id) ON DELETE SET NULL,
+    kind TEXT NOT NULL CHECK(kind IN ('file','audio','image','video')),
+    name TEXT NOT NULL,
+    mime_type TEXT NOT NULL,
+    size_bytes INTEGER NOT NULL CHECK(size_bytes >= 0),
+    sha256_hex TEXT NOT NULL,
+    is_protected INTEGER NOT NULL DEFAULT 0,
+    protected_header_b64 TEXT,
+    protected_metadata_json TEXT,
+    remote_locator_json TEXT,
+    favorite INTEGER NOT NULL DEFAULT 0,
+    rating INTEGER CHECK(rating IS NULL OR (rating >= 1 AND rating <= 5)),
+    play_count INTEGER NOT NULL DEFAULT 0,
+    duration_secs INTEGER,
+    artist TEXT,
+    album TEXT,
+    captured_at_unix INTEGER,
+    created_at_unix INTEGER NOT NULL,
+    updated_at_unix INTEGER NOT NULL,
+    trashed_at_unix INTEGER
+);
+
+CREATE INDEX IF NOT EXISTS local_items_drive_folder_idx
+    ON local_items(drive_id, folder_id, trashed_at_unix);
+CREATE INDEX IF NOT EXISTS local_items_search_idx
+    ON local_items(is_protected, trashed_at_unix, kind, name);
+
+CREATE TABLE IF NOT EXISTS local_item_tags (
+    item_id TEXT NOT NULL REFERENCES local_items(id) ON DELETE CASCADE,
+    tag TEXT NOT NULL,
+    PRIMARY KEY (item_id, tag)
+);
+
+CREATE TABLE IF NOT EXISTS local_playlists (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    created_at_unix INTEGER NOT NULL,
+    updated_at_unix INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS local_playlist_items (
+    playlist_id TEXT NOT NULL REFERENCES local_playlists(id) ON DELETE CASCADE,
+    item_id TEXT NOT NULL REFERENCES local_items(id) ON DELETE CASCADE,
+    position INTEGER NOT NULL,
+    PRIMARY KEY (playlist_id, item_id)
+);
+
+CREATE TABLE IF NOT EXISTS playback_state (
+    id INTEGER PRIMARY KEY CHECK(id = 1),
+    current_item_id TEXT,
+    position_ms INTEGER NOT NULL DEFAULT 0 CHECK(position_ms >= 0),
+    queue_json TEXT NOT NULL DEFAULT '[]',
+    updated_at_unix INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS server_link_state (
+    id INTEGER PRIMARY KEY CHECK(id = 1),
+    server_url TEXT NOT NULL,
+    user_id TEXT NOT NULL,
+    token_keystore_alias TEXT NOT NULL,
+    connected_at_unix INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS offline_cache_entries (
+    cache_key TEXT NOT NULL,
+    owner_scope TEXT NOT NULL,
+    kind TEXT NOT NULL CHECK(kind IN ('file','music_track','gallery_media')),
+    blob_name TEXT NOT NULL UNIQUE,
+    size_bytes INTEGER NOT NULL CHECK(size_bytes >= 0),
+    sha256_hex TEXT NOT NULL,
+    pinned INTEGER NOT NULL DEFAULT 0,
+    created_at_unix INTEGER NOT NULL,
+    last_accessed_at_unix INTEGER NOT NULL,
+    PRIMARY KEY (owner_scope, cache_key)
+);
+
+CREATE INDEX IF NOT EXISTS offline_cache_eviction_idx
+    ON offline_cache_entries(pinned, last_accessed_at_unix ASC);
+"#;
+
+pub(crate) fn now_unix() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
+        .unwrap_or(0)
+}
+
+fn validate_keystore_alias(alias: &str) -> MobileResult<()> {
+    let valid = !alias.is_empty()
+        && alias.len() <= 128
+        && alias
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b':' | b'-'));
+    if !valid {
+        return Err(MobileCoreError::InvalidInput(
+            "keystore_alias must be a short OS keystore identifier, never a raw secret or auth_key".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+fn validate_id(id: &str, field: &str) -> MobileResult<()> {
+    if id.trim().is_empty() || id.len() > 128 {
+        return Err(MobileCoreError::InvalidInput(format!(
+            "{field} must be between 1 and 128 bytes"
+        )));
+    }
+    Ok(())
+}
+
+fn to_sql_i64(value: u64, field: &str) -> MobileResult<i64> {
+    i64::try_from(value).map_err(|_| MobileCoreError::InvalidInput(format!("{field} exceeds SQLite INTEGER range")))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LocalDriveKind {
+    PersonalAccount,
+    BotToken,
+    PrivateChannel,
+    MeshPeer,
+    LocalFolder,
+}
+
+impl LocalDriveKind {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::PersonalAccount => "personal_account",
+            Self::BotToken => "bot_token",
+            Self::PrivateChannel => "private_channel",
+            Self::MeshPeer => "mesh_peer",
+            Self::LocalFolder => "local_folder",
+        }
+    }
+
+    fn from_sql(raw: &str) -> rusqlite::Result<Self> {
+        match raw {
+            "personal_account" => Ok(Self::PersonalAccount),
+            "bot_token" => Ok(Self::BotToken),
+            "private_channel" => Ok(Self::PrivateChannel),
+            "mesh_peer" => Ok(Self::MeshPeer),
+            "local_folder" => Ok(Self::LocalFolder),
+            other => Err(rusqlite::Error::FromSqlConversionFailure(
+                0,
+                rusqlite::types::Type::Text,
+                format!("unknown local drive kind: {other}").into(),
+            )),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LocalDriveRecord {
+    pub id: String,
+    pub kind: LocalDriveKind,
+    pub label: String,
+    pub session_label: String,
+    pub keystore_alias: String,
+    pub telegram_peer_id: Option<String>,
+    pub proxy_url: Option<String>,
+    pub enabled: bool,
+    pub created_at_unix: i64,
+    pub updated_at_unix: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LocalFolderRecord {
+    pub id: String,
+    pub drive_id: String,
+    pub parent_id: Option<String>,
+    pub name: String,
+    pub created_at_unix: i64,
+    pub updated_at_unix: i64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LocalItemKind {
+    File,
+    Audio,
+    Image,
+    Video,
+}
+
+impl LocalItemKind {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::File => "file",
+            Self::Audio => "audio",
+            Self::Image => "image",
+            Self::Video => "video",
+        }
+    }
+
+    fn from_sql(raw: &str) -> rusqlite::Result<Self> {
+        match raw {
+            "file" => Ok(Self::File),
+            "audio" => Ok(Self::Audio),
+            "image" => Ok(Self::Image),
+            "video" => Ok(Self::Video),
+            other => Err(rusqlite::Error::FromSqlConversionFailure(
+                0,
+                rusqlite::types::Type::Text,
+                format!("unknown local item kind: {other}").into(),
+            )),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LocalItemRecord {
+    pub id: String,
+    pub drive_id: String,
+    pub folder_id: Option<String>,
+    pub kind: LocalItemKind,
+    pub name: String,
+    pub mime_type: String,
+    pub size_bytes: u64,
+    pub sha256_hex: String,
+    pub is_protected: bool,
+    pub protected_header_b64: Option<String>,
+    pub protected_metadata_json: Option<String>,
+    pub remote_locator_json: Option<String>,
+    pub favorite: bool,
+    pub rating: Option<u8>,
+    pub play_count: u64,
+    pub duration_secs: Option<u64>,
+    pub artist: Option<String>,
+    pub album: Option<String>,
+    pub captured_at_unix: Option<i64>,
+    pub created_at_unix: i64,
+    pub updated_at_unix: i64,
+    pub trashed_at_unix: Option<i64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LocalPlaylistRecord {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub created_at_unix: i64,
+    pub updated_at_unix: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlaybackStateRecord {
+    pub current_item_id: Option<String>,
+    pub position_ms: u64,
+    pub queue: Vec<String>,
+    pub updated_at_unix: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ServerLinkRecord {
+    pub server_url: String,
+    pub user_id: String,
+    pub token_keystore_alias: String,
+    pub connected_at_unix: i64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OfflineAssetKind {
+    File,
+    MusicTrack,
+    GalleryMedia,
+}
+
+impl OfflineAssetKind {
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::File => "file",
+            Self::MusicTrack => "music_track",
+            Self::GalleryMedia => "gallery_media",
+        }
+    }
+
+    pub(crate) fn from_sql(raw: &str) -> rusqlite::Result<Self> {
+        match raw {
+            "file" => Ok(Self::File),
+            "music_track" => Ok(Self::MusicTrack),
+            "gallery_media" => Ok(Self::GalleryMedia),
+            other => Err(rusqlite::Error::FromSqlConversionFailure(
+                0,
+                rusqlite::types::Type::Text,
+                format!("unknown offline asset kind: {other}").into(),
+            )),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OfflineCacheEntry {
+    pub cache_key: String,
+    pub owner_scope: String,
+    pub kind: OfflineAssetKind,
+    pub blob_name: String,
+    pub size_bytes: u64,
+    pub sha256_hex: String,
+    pub pinned: bool,
+    pub created_at_unix: i64,
+    pub last_accessed_at_unix: i64,
+}
+
+fn map_item(row: &Row<'_>) -> rusqlite::Result<LocalItemRecord> {
+    let kind_raw: String = row.get(3)?;
+    let size_raw: i64 = row.get(6)?;
+    let rating_raw: Option<i64> = row.get(13)?;
+    let play_count_raw: i64 = row.get(14)?;
+    let duration_raw: Option<i64> = row.get(15)?;
+    Ok(LocalItemRecord {
+        id: row.get(0)?,
+        drive_id: row.get(1)?,
+        folder_id: row.get(2)?,
+        kind: LocalItemKind::from_sql(&kind_raw)?,
+        name: row.get(4)?,
+        mime_type: row.get(5)?,
+        size_bytes: u64::try_from(size_raw).unwrap_or(0),
+        sha256_hex: row.get(7)?,
+        is_protected: row.get::<_, i64>(8)? != 0,
+        protected_header_b64: row.get(9)?,
+        protected_metadata_json: row.get(10)?,
+        remote_locator_json: row.get(11)?,
+        favorite: row.get::<_, i64>(12)? != 0,
+        rating: rating_raw.and_then(|v| u8::try_from(v).ok()),
+        play_count: u64::try_from(play_count_raw).unwrap_or(0),
+        duration_secs: duration_raw.and_then(|v| u64::try_from(v).ok()),
+        artist: row.get(16)?,
+        album: row.get(17)?,
+        captured_at_unix: row.get(18)?,
+        created_at_unix: row.get(19)?,
+        updated_at_unix: row.get(20)?,
+        trashed_at_unix: row.get(21)?,
+    })
+}
+
+fn map_cache_entry(row: &Row<'_>) -> rusqlite::Result<OfflineCacheEntry> {
+    let kind_raw: String = row.get(2)?;
+    let size_raw: i64 = row.get(4)?;
+    Ok(OfflineCacheEntry {
+        cache_key: row.get(0)?,
+        owner_scope: row.get(1)?,
+        kind: OfflineAssetKind::from_sql(&kind_raw)?,
+        blob_name: row.get(3)?,
+        size_bytes: u64::try_from(size_raw).unwrap_or(0),
+        sha256_hex: row.get(5)?,
+        pinned: row.get::<_, i64>(6)? != 0,
+        created_at_unix: row.get(7)?,
+        last_accessed_at_unix: row.get(8)?,
+    })
+}
+
+const ITEM_COLUMNS: &str = "id, drive_id, folder_id, kind, name, mime_type, size_bytes, sha256_hex, \
+    is_protected, protected_header_b64, protected_metadata_json, remote_locator_json, \
+    favorite, rating, play_count, duration_secs, artist, album, captured_at_unix, \
+    created_at_unix, updated_at_unix, trashed_at_unix";
+
+pub struct MobileCatalog {
+    conn: Connection,
+}
+
+impl MobileCatalog {
+    pub fn open(path: impl AsRef<Path>) -> MobileResult<Self> {
+        let path = path.as_ref();
+        if let Some(parent) = path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            std::fs::create_dir_all(parent)?;
+        }
+        let conn = Connection::open(path)?;
+        Self::init(conn)
+    }
+
+    pub fn open_in_memory() -> MobileResult<Self> {
+        let conn = Connection::open_in_memory()?;
+        Self::init(conn)
+    }
+
+    fn init(conn: Connection) -> MobileResult<Self> {
+        conn.execute_batch(
+            "PRAGMA journal_mode = WAL;
+             PRAGMA foreign_keys = ON;
+             PRAGMA busy_timeout = 5000;",
+        )?;
+        conn.execute_batch(SCHEMA_SQL)?;
+        conn.execute(
+            "INSERT OR IGNORE INTO schema_migrations (version, applied_at_unix) VALUES (?1, ?2)",
+            params![SCHEMA_VERSION, now_unix()],
+        )?;
+        Ok(Self { conn })
+    }
+
+    pub fn schema_version(&self) -> MobileResult<i64> {
+        let version: i64 =
+            self.conn
+                .query_row("SELECT COALESCE(MAX(version), 0) FROM schema_migrations", [], |row| {
+                    row.get(0)
+                })?;
+        Ok(version)
+    }
+
+    pub fn upsert_drive(&self, drive: &LocalDriveRecord) -> MobileResult<()> {
+        validate_id(&drive.id, "drive.id")?;
+        validate_keystore_alias(&drive.keystore_alias)?;
+        let session_label = if drive.session_label.trim().is_empty() {
+            "RoxiFile Mobile"
+        } else {
+            drive.session_label.as_str()
+        };
+        self.conn.execute(
+            "INSERT INTO local_drives (
+                id, kind, label, session_label, keystore_alias, telegram_peer_id, proxy_url, enabled, created_at_unix, updated_at_unix
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+             ON CONFLICT(id) DO UPDATE SET
+                kind = excluded.kind,
+                label = excluded.label,
+                session_label = excluded.session_label,
+                keystore_alias = excluded.keystore_alias,
+                telegram_peer_id = excluded.telegram_peer_id,
+                proxy_url = excluded.proxy_url,
+                enabled = excluded.enabled,
+                updated_at_unix = excluded.updated_at_unix",
+            params![
+                drive.id,
+                drive.kind.as_str(),
+                drive.label,
+                session_label,
+                drive.keystore_alias,
+                drive.telegram_peer_id,
+                drive.proxy_url,
+                i64::from(drive.enabled),
+                drive.created_at_unix,
+                drive.updated_at_unix,
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn list_drives(&self) -> MobileResult<Vec<LocalDriveRecord>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, kind, label, session_label, keystore_alias, telegram_peer_id, proxy_url, enabled, created_at_unix, updated_at_unix
+             FROM local_drives ORDER BY created_at_unix ASC, id ASC",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            let kind_raw: String = row.get(1)?;
+            Ok(LocalDriveRecord {
+                id: row.get(0)?,
+                kind: LocalDriveKind::from_sql(&kind_raw)?,
+                label: row.get(2)?,
+                session_label: row.get(3)?,
+                keystore_alias: row.get(4)?,
+                telegram_peer_id: row.get(5)?,
+                proxy_url: row.get(6)?,
+                enabled: row.get::<_, i64>(7)? != 0,
+                created_at_unix: row.get(8)?,
+                updated_at_unix: row.get(9)?,
+            })
+        })?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
+    }
+
+    pub fn delete_drive(&self, drive_id: &str) -> MobileResult<bool> {
+        let affected = self
+            .conn
+            .execute("DELETE FROM local_drives WHERE id = ?1", params![drive_id])?;
+        Ok(affected > 0)
+    }
+
+    pub fn upsert_folder(&self, folder: &LocalFolderRecord) -> MobileResult<()> {
+        validate_id(&folder.id, "folder.id")?;
+        validate_id(&folder.drive_id, "folder.drive_id")?;
+        self.conn.execute(
+            "INSERT INTO local_folders (id, drive_id, parent_id, name, created_at_unix, updated_at_unix)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+             ON CONFLICT(id) DO UPDATE SET
+                drive_id = excluded.drive_id,
+                parent_id = excluded.parent_id,
+                name = excluded.name,
+                updated_at_unix = excluded.updated_at_unix",
+            params![
+                folder.id,
+                folder.drive_id,
+                folder.parent_id,
+                folder.name,
+                folder.created_at_unix,
+                folder.updated_at_unix,
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn list_folders(&self, drive_id: &str, parent_id: Option<&str>) -> MobileResult<Vec<LocalFolderRecord>> {
+        let mut stmt = match parent_id {
+            Some(_) => self.conn.prepare(
+                "SELECT id, drive_id, parent_id, name, created_at_unix, updated_at_unix
+                 FROM local_folders WHERE drive_id = ?1 AND parent_id = ?2
+                 ORDER BY name COLLATE NOCASE ASC, id ASC",
+            )?,
+            None => self.conn.prepare(
+                "SELECT id, drive_id, parent_id, name, created_at_unix, updated_at_unix
+                 FROM local_folders WHERE drive_id = ?1 AND parent_id IS NULL
+                 ORDER BY name COLLATE NOCASE ASC, id ASC",
+            )?,
+        };
+        let mapper = |row: &Row<'_>| {
+            Ok(LocalFolderRecord {
+                id: row.get(0)?,
+                drive_id: row.get(1)?,
+                parent_id: row.get(2)?,
+                name: row.get(3)?,
+                created_at_unix: row.get(4)?,
+                updated_at_unix: row.get(5)?,
+            })
+        };
+        let out = match parent_id {
+            Some(pid) => stmt
+                .query_map(params![drive_id, pid], mapper)?
+                .collect::<Result<Vec<_>, _>>()?,
+            None => stmt
+                .query_map(params![drive_id], mapper)?
+                .collect::<Result<Vec<_>, _>>()?,
+        };
+        Ok(out)
+    }
+
+    pub fn upsert_item(&self, item: &LocalItemRecord) -> MobileResult<()> {
+        validate_id(&item.id, "item.id")?;
+        validate_id(&item.drive_id, "item.drive_id")?;
+        if let Some(rating) = item.rating
+            && !(1..=5).contains(&rating)
+        {
+            return Err(MobileCoreError::InvalidInput(
+                "item rating must be between 1 and 5".to_owned(),
+            ));
+        }
+        let size_i64 = to_sql_i64(item.size_bytes, "item.size_bytes")?;
+        let play_count_i64 = to_sql_i64(item.play_count, "item.play_count")?;
+        let duration_i64 = item
+            .duration_secs
+            .map(|v| to_sql_i64(v, "item.duration_secs"))
+            .transpose()?;
+        self.conn.execute(
+            "INSERT INTO local_items (
+                id, drive_id, folder_id, kind, name, mime_type, size_bytes, sha256_hex,
+                is_protected, protected_header_b64, protected_metadata_json, remote_locator_json,
+                favorite, rating, play_count, duration_secs, artist, album, captured_at_unix,
+                created_at_unix, updated_at_unix, trashed_at_unix
+             ) VALUES (
+                ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8,
+                ?9, ?10, ?11, ?12,
+                ?13, ?14, ?15, ?16, ?17, ?18, ?19,
+                ?20, ?21, ?22
+             )
+             ON CONFLICT(id) DO UPDATE SET
+                drive_id = excluded.drive_id,
+                folder_id = excluded.folder_id,
+                kind = excluded.kind,
+                name = excluded.name,
+                mime_type = excluded.mime_type,
+                size_bytes = excluded.size_bytes,
+                sha256_hex = excluded.sha256_hex,
+                is_protected = excluded.is_protected,
+                protected_header_b64 = excluded.protected_header_b64,
+                protected_metadata_json = excluded.protected_metadata_json,
+                remote_locator_json = excluded.remote_locator_json,
+                favorite = excluded.favorite,
+                rating = excluded.rating,
+                play_count = excluded.play_count,
+                duration_secs = excluded.duration_secs,
+                artist = excluded.artist,
+                album = excluded.album,
+                captured_at_unix = excluded.captured_at_unix,
+                updated_at_unix = excluded.updated_at_unix,
+                trashed_at_unix = excluded.trashed_at_unix",
+            params![
+                item.id,
+                item.drive_id,
+                item.folder_id,
+                item.kind.as_str(),
+                item.name,
+                item.mime_type,
+                size_i64,
+                item.sha256_hex,
+                i64::from(item.is_protected),
+                item.protected_header_b64,
+                item.protected_metadata_json,
+                item.remote_locator_json,
+                i64::from(item.favorite),
+                item.rating.map(i64::from),
+                play_count_i64,
+                duration_i64,
+                item.artist,
+                item.album,
+                item.captured_at_unix,
+                item.created_at_unix,
+                item.updated_at_unix,
+                item.trashed_at_unix,
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn get_item(&self, item_id: &str) -> MobileResult<Option<LocalItemRecord>> {
+        let sql = format!("SELECT {ITEM_COLUMNS} FROM local_items WHERE id = ?1");
+        self.conn
+            .query_row(&sql, params![item_id], map_item)
+            .optional()
+            .map_err(Into::into)
+    }
+
+    pub fn list_items(
+        &self,
+        drive_id: &str,
+        folder_id: Option<&str>,
+        include_trashed: bool,
+    ) -> MobileResult<Vec<LocalItemRecord>> {
+        let trashed_clause = if include_trashed {
+            ""
+        } else {
+            " AND trashed_at_unix IS NULL"
+        };
+        let sql = match folder_id {
+            Some(_) => format!(
+                "SELECT {ITEM_COLUMNS} FROM local_items
+                 WHERE drive_id = ?1 AND folder_id = ?2{trashed_clause}
+                 ORDER BY updated_at_unix DESC, id ASC"
+            ),
+            None => format!(
+                "SELECT {ITEM_COLUMNS} FROM local_items
+                 WHERE drive_id = ?1 AND folder_id IS NULL{trashed_clause}
+                 ORDER BY updated_at_unix DESC, id ASC"
+            ),
+        };
+        let mut stmt = self.conn.prepare(&sql)?;
+        let out = match folder_id {
+            Some(fid) => stmt
+                .query_map(params![drive_id, fid], map_item)?
+                .collect::<Result<Vec<_>, _>>()?,
+            None => stmt
+                .query_map(params![drive_id], map_item)?
+                .collect::<Result<Vec<_>, _>>()?,
+        };
+        Ok(out)
+    }
+
+    /// Plaintext catalog search strictly excludes `ROXIF001` Protected items and trashed rows.
+    pub fn search_items(
+        &self,
+        query: &str,
+        drive_id_filter: Option<&str>,
+        kind_filter: Option<LocalItemKind>,
+    ) -> MobileResult<Vec<LocalItemRecord>> {
+        let pattern = format!("%{}%", query.trim().to_lowercase());
+        let kind_str = kind_filter.map(LocalItemKind::as_str);
+        let sql = format!(
+            "SELECT {ITEM_COLUMNS} FROM local_items
+             WHERE is_protected = 0
+               AND trashed_at_unix IS NULL
+               AND (?1 IS NULL OR drive_id = ?1)
+               AND (?2 IS NULL OR kind = ?2)
+               AND (
+                    LOWER(name) LIKE ?3
+                    OR LOWER(COALESCE(artist, '')) LIKE ?3
+                    OR LOWER(COALESCE(album, '')) LIKE ?3
+                    OR EXISTS (
+                        SELECT 1 FROM local_item_tags t
+                        WHERE t.item_id = local_items.id AND LOWER(t.tag) LIKE ?3
+                    )
+               )
+             ORDER BY updated_at_unix DESC, id ASC"
+        );
+        let mut stmt = self.conn.prepare(&sql)?;
+        let rows = stmt.query_map(params![drive_id_filter, kind_str, pattern], map_item)?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
+    }
+
+    /// Returns only `ROXIF001` Protected items for local client-side Vault decryption.
+    pub fn list_protected_items(&self, drive_id: &str) -> MobileResult<Vec<LocalItemRecord>> {
+        let sql = format!(
+            "SELECT {ITEM_COLUMNS} FROM local_items
+             WHERE drive_id = ?1 AND is_protected = 1 AND trashed_at_unix IS NULL
+             ORDER BY updated_at_unix DESC, id ASC"
+        );
+        let mut stmt = self.conn.prepare(&sql)?;
+        let rows = stmt.query_map(params![drive_id], map_item)?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
+    }
+
+    pub fn set_item_favorite(&self, item_id: &str, favorite: bool) -> MobileResult<()> {
+        let affected = self.conn.execute(
+            "UPDATE local_items SET favorite = ?1, updated_at_unix = ?2 WHERE id = ?3",
+            params![i64::from(favorite), now_unix(), item_id],
+        )?;
+        if affected == 0 {
+            return Err(MobileCoreError::NotFound(format!("item {item_id}")));
+        }
+        Ok(())
+    }
+
+    pub fn set_item_rating(&self, item_id: &str, rating: Option<u8>) -> MobileResult<()> {
+        if let Some(r) = rating
+            && !(1..=5).contains(&r)
+        {
+            return Err(MobileCoreError::InvalidInput(
+                "item rating must be between 1 and 5".to_owned(),
+            ));
+        }
+        let affected = self.conn.execute(
+            "UPDATE local_items SET rating = ?1, updated_at_unix = ?2 WHERE id = ?3",
+            params![rating.map(i64::from), now_unix(), item_id],
+        )?;
+        if affected == 0 {
+            return Err(MobileCoreError::NotFound(format!("item {item_id}")));
+        }
+        Ok(())
+    }
+
+    pub fn record_item_play(&self, item_id: &str) -> MobileResult<u64> {
+        let tx_now = now_unix();
+        let affected = self.conn.execute(
+            "UPDATE local_items SET play_count = play_count + 1, updated_at_unix = ?1 WHERE id = ?2",
+            params![tx_now, item_id],
+        )?;
+        if affected == 0 {
+            return Err(MobileCoreError::NotFound(format!("item {item_id}")));
+        }
+        let count: i64 = self.conn.query_row(
+            "SELECT play_count FROM local_items WHERE id = ?1",
+            params![item_id],
+            |row| row.get(0),
+        )?;
+        Ok(u64::try_from(count).unwrap_or(0))
+    }
+
+    pub fn set_item_tags(&mut self, item_id: &str, tags: &[String]) -> MobileResult<()> {
+        let tx = self.conn.transaction()?;
+        tx.execute("DELETE FROM local_item_tags WHERE item_id = ?1", params![item_id])?;
+        for tag in tags {
+            let trimmed = tag.trim();
+            if !trimmed.is_empty() {
+                tx.execute(
+                    "INSERT OR IGNORE INTO local_item_tags (item_id, tag) VALUES (?1, ?2)",
+                    params![item_id, trimmed],
+                )?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn list_item_tags(&self, item_id: &str) -> MobileResult<Vec<String>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT tag FROM local_item_tags WHERE item_id = ?1 ORDER BY tag ASC")?;
+        let rows = stmt.query_map(params![item_id], |row| row.get(0))?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
+    }
+
+    pub fn create_playlist(&self, id: &str, name: &str, description: &str) -> MobileResult<LocalPlaylistRecord> {
+        validate_id(id, "playlist.id")?;
+        let ts = now_unix();
+        self.conn.execute(
+            "INSERT INTO local_playlists (id, name, description, created_at_unix, updated_at_unix)
+             VALUES (?1, ?2, ?3, ?4, ?4)",
+            params![id, name, description, ts],
+        )?;
+        Ok(LocalPlaylistRecord {
+            id: id.to_owned(),
+            name: name.to_owned(),
+            description: description.to_owned(),
+            created_at_unix: ts,
+            updated_at_unix: ts,
+        })
+    }
+
+    pub fn set_playlist_items(&mut self, playlist_id: &str, item_ids: &[String]) -> MobileResult<()> {
+        let tx = self.conn.transaction()?;
+        tx.execute(
+            "DELETE FROM local_playlist_items WHERE playlist_id = ?1",
+            params![playlist_id],
+        )?;
+        for (pos, item_id) in item_ids.iter().enumerate() {
+            let pos_i64 = to_sql_i64(pos as u64, "playlist position")?;
+            tx.execute(
+                "INSERT OR IGNORE INTO local_playlist_items (playlist_id, item_id, position)
+                 VALUES (?1, ?2, ?3)",
+                params![playlist_id, item_id, pos_i64],
+            )?;
+        }
+        tx.execute(
+            "UPDATE local_playlists SET updated_at_unix = ?1 WHERE id = ?2",
+            params![now_unix(), playlist_id],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn list_playlists(&self) -> MobileResult<Vec<LocalPlaylistRecord>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, name, description, created_at_unix, updated_at_unix
+             FROM local_playlists ORDER BY updated_at_unix DESC, id ASC",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            Ok(LocalPlaylistRecord {
+                id: row.get(0)?,
+                name: row.get(1)?,
+                description: row.get(2)?,
+                created_at_unix: row.get(3)?,
+                updated_at_unix: row.get(4)?,
+            })
+        })?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
+    }
+
+    pub fn get_playlist_items(&self, playlist_id: &str) -> MobileResult<Vec<LocalItemRecord>> {
+        let sql = format!(
+            "SELECT {ITEM_COLUMNS} FROM local_items i
+             INNER JOIN local_playlist_items p ON p.item_id = i.id
+             WHERE p.playlist_id = ?1
+             ORDER BY p.position ASC"
+        );
+        let mut stmt = self.conn.prepare(&sql)?;
+        let rows = stmt.query_map(params![playlist_id], map_item)?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
+    }
+
+    pub fn save_playback_state(
+        &self,
+        current_item_id: Option<&str>,
+        position_ms: u64,
+        queue: &[String],
+    ) -> MobileResult<()> {
+        let pos = to_sql_i64(position_ms, "position_ms")?;
+        let queue_json = serde_json::to_string(queue)?;
+        self.conn.execute(
+            "INSERT INTO playback_state (id, current_item_id, position_ms, queue_json, updated_at_unix)
+             VALUES (1, ?1, ?2, ?3, ?4)
+             ON CONFLICT(id) DO UPDATE SET
+                current_item_id = excluded.current_item_id,
+                position_ms = excluded.position_ms,
+                queue_json = excluded.queue_json,
+                updated_at_unix = excluded.updated_at_unix",
+            params![current_item_id, pos, queue_json, now_unix()],
+        )?;
+        Ok(())
+    }
+
+    pub fn load_playback_state(&self) -> MobileResult<Option<PlaybackStateRecord>> {
+        let row: Option<(Option<String>, i64, String, i64)> = self
+            .conn
+            .query_row(
+                "SELECT current_item_id, position_ms, queue_json, updated_at_unix
+                 FROM playback_state WHERE id = 1",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            )
+            .optional()?;
+        match row {
+            Some((current_item_id, pos_ms, queue_json, updated_at_unix)) => {
+                let queue: Vec<String> = serde_json::from_str(&queue_json)?;
+                Ok(Some(PlaybackStateRecord {
+                    current_item_id,
+                    position_ms: u64::try_from(pos_ms).unwrap_or(0),
+                    queue,
+                    updated_at_unix,
+                }))
+            }
+            None => Ok(None),
+        }
+    }
+
+    pub fn save_server_link(&self, server_url: &str, user_id: &str, token_keystore_alias: &str) -> MobileResult<()> {
+        validate_id(user_id, "user_id")?;
+        validate_keystore_alias(token_keystore_alias)?;
+        self.conn.execute(
+            "INSERT INTO server_link_state (id, server_url, user_id, token_keystore_alias, connected_at_unix)
+             VALUES (1, ?1, ?2, ?3, ?4)
+             ON CONFLICT(id) DO UPDATE SET
+                server_url = excluded.server_url,
+                user_id = excluded.user_id,
+                token_keystore_alias = excluded.token_keystore_alias,
+                connected_at_unix = excluded.connected_at_unix",
+            params![server_url, user_id, token_keystore_alias, now_unix()],
+        )?;
+        Ok(())
+    }
+
+    pub fn load_server_link(&self) -> MobileResult<Option<ServerLinkRecord>> {
+        self.conn
+            .query_row(
+                "SELECT server_url, user_id, token_keystore_alias, connected_at_unix
+                 FROM server_link_state WHERE id = 1",
+                [],
+                |row| {
+                    Ok(ServerLinkRecord {
+                        server_url: row.get(0)?,
+                        user_id: row.get(1)?,
+                        token_keystore_alias: row.get(2)?,
+                        connected_at_unix: row.get(3)?,
+                    })
+                },
+            )
+            .optional()
+            .map_err(Into::into)
+    }
+
+    /// Mode B disconnect clears ONLY the optional server link without touching local drives or data.
+    pub fn disconnect_server_link(&self) -> MobileResult<bool> {
+        let affected = self.conn.execute("DELETE FROM server_link_state WHERE id = 1", [])?;
+        Ok(affected > 0)
+    }
+
+    pub(crate) fn upsert_cache_entry(&self, entry: &OfflineCacheEntry) -> MobileResult<()> {
+        let size_i64 = to_sql_i64(entry.size_bytes, "cache entry size_bytes")?;
+        self.conn.execute(
+            "INSERT INTO offline_cache_entries (
+                cache_key, owner_scope, kind, blob_name, size_bytes, sha256_hex, pinned, created_at_unix, last_accessed_at_unix
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+             ON CONFLICT(owner_scope, cache_key) DO UPDATE SET
+                kind = excluded.kind,
+                blob_name = excluded.blob_name,
+                size_bytes = excluded.size_bytes,
+                sha256_hex = excluded.sha256_hex,
+                pinned = excluded.pinned,
+                last_accessed_at_unix = excluded.last_accessed_at_unix",
+            params![
+                entry.cache_key,
+                entry.owner_scope,
+                entry.kind.as_str(),
+                entry.blob_name,
+                size_i64,
+                entry.sha256_hex,
+                i64::from(entry.pinned),
+                entry.created_at_unix,
+                entry.last_accessed_at_unix,
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub(crate) fn get_cache_entry(
+        &self,
+        owner_scope: &str,
+        cache_key: &str,
+    ) -> MobileResult<Option<OfflineCacheEntry>> {
+        self.conn
+            .query_row(
+                "SELECT cache_key, owner_scope, kind, blob_name, size_bytes, sha256_hex, pinned, created_at_unix, last_accessed_at_unix
+                 FROM offline_cache_entries WHERE owner_scope = ?1 AND cache_key = ?2",
+                params![owner_scope, cache_key],
+                map_cache_entry,
+            )
+            .optional()
+            .map_err(Into::into)
+    }
+
+    pub(crate) fn list_cache_entries(&self) -> MobileResult<Vec<OfflineCacheEntry>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT cache_key, owner_scope, kind, blob_name, size_bytes, sha256_hex, pinned, created_at_unix, last_accessed_at_unix
+             FROM offline_cache_entries ORDER BY last_accessed_at_unix ASC, owner_scope ASC, cache_key ASC",
+        )?;
+        let rows = stmt.query_map([], map_cache_entry)?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
+    }
+
+    pub(crate) fn list_unpinned_eviction_candidates(
+        &self,
+        exclude_owner: &str,
+        exclude_key: &str,
+    ) -> MobileResult<Vec<OfflineCacheEntry>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT cache_key, owner_scope, kind, blob_name, size_bytes, sha256_hex, pinned, created_at_unix, last_accessed_at_unix
+             FROM offline_cache_entries
+             WHERE pinned = 0 AND NOT (owner_scope = ?1 AND cache_key = ?2)
+             ORDER BY last_accessed_at_unix ASC, created_at_unix ASC",
+        )?;
+        let rows = stmt.query_map(params![exclude_owner, exclude_key], map_cache_entry)?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
+    }
+
+    pub(crate) fn touch_cache_entry(
+        &self,
+        owner_scope: &str,
+        cache_key: &str,
+        accessed_at_unix: i64,
+    ) -> MobileResult<()> {
+        self.conn.execute(
+            "UPDATE offline_cache_entries SET last_accessed_at_unix = ?1
+             WHERE owner_scope = ?2 AND cache_key = ?3",
+            params![accessed_at_unix, owner_scope, cache_key],
+        )?;
+        Ok(())
+    }
+
+    pub(crate) fn set_cache_entry_pinned(
+        &self,
+        owner_scope: &str,
+        cache_key: &str,
+        pinned: bool,
+    ) -> MobileResult<bool> {
+        let affected = self.conn.execute(
+            "UPDATE offline_cache_entries SET pinned = ?1
+             WHERE owner_scope = ?2 AND cache_key = ?3",
+            params![i64::from(pinned), owner_scope, cache_key],
+        )?;
+        Ok(affected > 0)
+    }
+
+    pub(crate) fn delete_cache_entry(
+        &self,
+        owner_scope: &str,
+        cache_key: &str,
+    ) -> MobileResult<Option<OfflineCacheEntry>> {
+        let existing = self.get_cache_entry(owner_scope, cache_key)?;
+        if existing.is_some() {
+            self.conn.execute(
+                "DELETE FROM offline_cache_entries WHERE owner_scope = ?1 AND cache_key = ?2",
+                params![owner_scope, cache_key],
+            )?;
+        }
+        Ok(existing)
+    }
+
+    pub(crate) fn total_cache_bytes(&self) -> MobileResult<(u64, u64, usize)> {
+        let row: (i64, i64, i64) = self.conn.query_row(
+            "SELECT
+                COALESCE(SUM(size_bytes), 0),
+                COALESCE(SUM(CASE WHEN pinned = 1 THEN size_bytes ELSE 0 END), 0),
+                COUNT(*)
+             FROM offline_cache_entries",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )?;
+        Ok((
+            u64::try_from(row.0).unwrap_or(0),
+            u64::try_from(row.1).unwrap_or(0),
+            usize::try_from(row.2).unwrap_or(0),
+        ))
+    }
+}

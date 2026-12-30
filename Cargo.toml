@@ -5,6 +5,7 @@ members = [
     "crates/roxifile-mesh-core",
     "crates/roxifile-mesh-agent",
     "crates/roxifile-mesh-android",
+    "crates/roxifile-mobile-core",
 ]
 resolver = "3"
 
