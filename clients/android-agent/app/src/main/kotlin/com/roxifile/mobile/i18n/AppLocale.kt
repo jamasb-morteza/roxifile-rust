@@ -260,6 +260,25 @@ interface AppStrings {
     val meshPasteDialogBody: String
     val meshConnectButton: String
 
+    // Direct LAN P2P & Platform Scope
+    val lanDirectTitle: String
+    val lanDirectBody: String
+    val lanPlatformScopeNote: String
+    val lanStartReceive: String
+    val lanStopReceive: String
+    val lanListeningAt: String
+    val lanCopyLink: String
+    val lanLinkCopied: String
+    val lanPeerLinkLabel: String
+    val lanPeerLinkHint: String
+    val lanScanQrButton: String
+    val lanSendFileButton: String
+    val lanReceivedTitle: String
+    val lanReceivedEmpty: String
+    val lanImportToDrive: String
+    val lanInvalidLink: String
+    val lanTransferSuccess: String
+
     // Settings
     val settingsTitle: String
     val settingsLanguageSection: String
@@ -277,6 +296,15 @@ interface AppStrings {
     val settingsServerLinkSection: String
     val settingsStandaloneStatus: String
     val settingsStandaloneHint: String
+    val settingsServerUrlLabel: String
+    val settingsApiTokenLabel: String
+    val settingsApiTokenHint: String
+    val settingsConnectServer: String
+    val settingsRefreshSnapshot: String
+    val settingsGrantedScopes: String
+    val settingsDeniedScopes: String
+    val settingsCloudSummary: String
+    val settingsConnectedSuccess: String
     val settingsDisconnectServer: String
     val settingsDisconnectSuccess: String
     val settingsIdentityLabel: String
@@ -517,6 +545,24 @@ object EnStrings : AppStrings {
     override val meshPasteDialogBody = "Copy the Pairing Link from Storage Network on the web (roxifile://pair?...) and paste it below."
     override val meshConnectButton = "Connect"
 
+    override val lanDirectTitle = "Direct Encrypted LAN P2P"
+    override val lanDirectBody = "Exchange files directly over Wi-Fi/LAN with zero central server payload relay."
+    override val lanPlatformScopeNote = "Android supports Doze-safe WorkManager + scoped foreground transfers. iOS runs LAN P2P in foreground/charging windows only."
+    override val lanStartReceive = "Receive over LAN"
+    override val lanStopReceive = "Stop receiving"
+    override val lanListeningAt = "Listening"
+    override val lanCopyLink = "Copy LAN link"
+    override val lanLinkCopied = "Direct LAN link copied"
+    override val lanPeerLinkLabel = "Peer LAN link"
+    override val lanPeerLinkHint = "roxifile://lan?addr=host:port&id=...&secret=..."
+    override val lanScanQrButton = "Scan LAN QR"
+    override val lanSendFileButton = "Send file over LAN"
+    override val lanReceivedTitle = "Received inbox"
+    override val lanReceivedEmpty = "No files received yet."
+    override val lanImportToDrive = "Import"
+    override val lanInvalidLink = "Invalid LAN link (expected roxifile://lan?addr=...&id=...&secret=...)"
+    override val lanTransferSuccess = "Direct LAN transfer verified"
+
     override val settingsTitle = "Settings"
     override val settingsLanguageSection = "Language & Direction"
     override val settingsThemeSection = "Appearance"
@@ -532,7 +578,16 @@ object EnStrings : AppStrings {
     override val settingsWakeInterval = "Recommended wake interval"
     override val settingsServerLinkSection = "Optional RoxiFile Server (Mode B)"
     override val settingsStandaloneStatus = "Running standalone (Mode A)"
-    override val settingsStandaloneHint = "No RoxiFile server account is linked. Local drives and Vault work fully offline."
+    override val settingsStandaloneHint = "Create a scoped, revocable token (rxk_…) under Settings → API Tokens on the web to connect optionally."
+    override val settingsServerUrlLabel = "RoxiFile server URL (https://…)"
+    override val settingsApiTokenLabel = "Personal API token (rxk_…)"
+    override val settingsApiTokenHint = "Token is sealed in Android Keystore and never uploaded to SQLite."
+    override val settingsConnectServer = "Verify & Connect"
+    override val settingsRefreshSnapshot = "Refresh"
+    override val settingsGrantedScopes = "Granted scopes"
+    override val settingsDeniedScopes = "Not granted"
+    override val settingsCloudSummary = "Cloud snapshot"
+    override val settingsConnectedSuccess = "Connected to RoxiFile server (Mode B)"
     override val settingsDisconnectServer = "Disconnect to Standalone"
     override val settingsDisconnectSuccess = "Server link cleared. All local drives and files remain intact."
     override val settingsIdentityLabel = "Telegram session identity"
@@ -772,6 +827,24 @@ object FaStrings : AppStrings {
     override val meshPasteDialogBody = "لینک جفت‌سازی را از بخش Storage Network در وب کپی کرده و اینجا وارد کنید."
     override val meshConnectButton = "اتصال"
 
+    override val lanDirectTitle = "انتقال مستقیم رمزنگاری‌شدهٔ LAN همتا‌به‌همتا"
+    override val lanDirectBody = "تبادل مستقیم فایل روی Wi-Fi/LAN بدون عبور داده از سرور مرکزی."
+    override val lanPlatformScopeNote = "اندروید از WorkManager و سرویس پیش‌زمینهٔ محدود پشتیبانی می‌کند. در iOS انتقال LAN فقط در پیش‌زمینه یا هنگام شارژ انجام می‌شود."
+    override val lanStartReceive = "دریافت روی LAN"
+    override val lanStopReceive = "توقف دریافت"
+    override val lanListeningAt = "در حال شنود"
+    override val lanCopyLink = "کپی لینک LAN"
+    override val lanLinkCopied = "لینک مستقیم LAN کپی شد"
+    override val lanPeerLinkLabel = "لینک LAN مقصد"
+    override val lanPeerLinkHint = "roxifile://lan?addr=host:port&id=...&secret=..."
+    override val lanScanQrButton = "اسکن QR شبکه"
+    override val lanSendFileButton = "ارسال فایل روی LAN"
+    override val lanReceivedTitle = "فایل‌های دریافت‌شده"
+    override val lanReceivedEmpty = "هنوز فایلی دریافت نشده است."
+    override val lanImportToDrive = "وارد کردن"
+    override val lanInvalidLink = "لینک LAN نامعتبر است (قالب صحیح: roxifile://lan?addr=...&id=...&secret=...)"
+    override val lanTransferSuccess = "انتقال مستقیم LAN تأیید شد"
+
     override val settingsTitle = "تنظیمات"
     override val settingsLanguageSection = "زبان و جهت نمایش"
     override val settingsThemeSection = "پوسته"
@@ -787,7 +860,16 @@ object FaStrings : AppStrings {
     override val settingsWakeInterval = "بازهٔ پیشنهادی بیداری"
     override val settingsServerLinkSection = "اتصال اختیاری به سرور RoxiFile (حالت B)"
     override val settingsStandaloneStatus = "در حال اجرا به‌صورت مستقل (حالت A)"
-    override val settingsStandaloneHint = "هیچ حساب سروری متصل نیست. درایوهای محلی و خزانه کاملاً آفلاین کار می‌کنند."
+    override val settingsStandaloneHint = "برای اتصال اختیاری، یک توکن محدود و قابل‌لغو (rxk_…) از بخش Settings → API Tokens وب بسازید."
+    override val settingsServerUrlLabel = "آدرس سرور RoxiFile (https://…)"
+    override val settingsApiTokenLabel = "توکن شخصی API (rxk_…)"
+    override val settingsApiTokenHint = "توکن در Android Keystore مهروموم می‌شود و در SQLite ذخیره نمی‌شود."
+    override val settingsConnectServer = "بررسی و اتصال"
+    override val settingsRefreshSnapshot = "به‌روزرسانی"
+    override val settingsGrantedScopes = "دسترسی‌های تأییدشده"
+    override val settingsDeniedScopes = "بدون دسترسی"
+    override val settingsCloudSummary = "نمای ابری"
+    override val settingsConnectedSuccess = "اتصال به سرور RoxiFile (حالت B) برقرار شد"
     override val settingsDisconnectServer = "قطع اتصال و بازگشت به حالت مستقل"
     override val settingsDisconnectSuccess = "اتصال سرور قطع شد. تمام درایوها و فایل‌های محلی دست‌نخورده باقی ماندند."
     override val settingsIdentityLabel = "هویت نشست تلگرام"

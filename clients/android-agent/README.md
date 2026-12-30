@@ -30,8 +30,17 @@ This Android project pairs a native **Kotlin + Jetpack Compose + Material 3 + Me
    `ConnectivityManager` and `BatteryManager` state; `MeshTransferForegroundService.kt` runs only
    when `active_transfers > 0`.
 6. **Confined SAF & Deep-link Pairing:** Uses `OpenDocument` / `OpenDocumentTree` with
-   `takePersistableUriPermission` (no `MANAGE_EXTERNAL_STORAGE`), and handles
-   `roxifile://pair?server=...&code=...` deep links directly inside the Mesh tab.
+   `takePersistableUriPermission` (no `MANAGE_EXTERNAL_STORAGE`), handles
+   `roxifile://pair?server=...&code=...` server-paired Mesh links and
+   `roxifile://lan?addr=<host>:<port>&id=<transferId>&secret=<base64url>` direct encrypted LAN P2P
+   transfers (staging SAF streams in 64 KiB chunks into `cacheDir/lan-send-stage` with SHA-256
+   verification and `finally` cleanup; honest Android Doze / iOS foreground-only scope note).
+7. **Optional Mode B Server Connect (`RoxiServerApiClient.kt`):** Standalone devices can optionally
+   connect to a RoxiFile instance with a scoped, revocable `rxk_*` Bearer token over REST API v1
+   (`/api/v1/{openapi.json,files,directories,connections,sharing/links,workspaces,sync/changes}`),
+   requiring `https://` for public hosts (`http://` allowed only on localhost/RFC1918/`.local`),
+   failing closed on `401`, displaying granted/denied scopes on `403`, and erasing the keystore
+   token alias on non-destructive disconnect without wiping local drives.
 
 ## Building APKs & Running Tests
 

@@ -34,6 +34,7 @@
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="roxifile" android:host="pair" />
+                <data android:scheme="roxifile" android:host="lan" />
             </intent-filter>
         </activity>
 

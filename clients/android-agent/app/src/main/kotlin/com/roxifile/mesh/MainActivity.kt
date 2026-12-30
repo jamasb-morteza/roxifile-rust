@@ -80,6 +80,12 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private val sendLanFileLauncher = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
+        if (uri != null) {
+            viewModel.sendDocumentOverDirectLan(uri)
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         viewModel.handleIncomingPairingUri(intent?.data?.toString())
@@ -168,8 +174,18 @@ class MainActivity : AppCompatActivity() {
                 onToggleDriveEnabled = { drive, enabled -> viewModel.controller.toggleDriveEnabled(drive, enabled) },
                 onDeleteDrive = { viewModel.controller.deleteDrive(it) },
                 onReconcileCache = { viewModel.controller.reconcileCache() },
+                onConnectServer = { url, token -> viewModel.connectModeBServer(url, token) },
+                onRefreshServerSnapshot = { viewModel.refreshModeBSnapshot() },
                 onDisconnectServerLink = { viewModel.controller.disconnectServerLink() },
                 onConsumeSnackbar = { viewModel.controller.consumeSnackbar() },
+                onLanStartReceive = { viewModel.startDirectLanReceive() },
+                onLanStopReceive = { viewModel.stopDirectLanReceive() },
+                onLanCopyShareLink = { viewModel.copyLanShareLink(it) },
+                onLanPeerLinkChange = { value ->
+                    viewModel.controller.updateDirectLanState { it.copy(peerLinkInput = value) }
+                },
+                onLanRequestSendFile = { sendLanFileLauncher.launch(arrayOf("*/*")) },
+                onLanImportReceived = { viewModel.importLanReceivedFile(it) },
                 onMeshScanQr = { launchQrScanner() },
                 onMeshApplyLink = { viewModel.applyMeshLinkText(it) },
                 onMeshToggleManual = {

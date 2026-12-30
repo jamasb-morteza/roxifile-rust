@@ -6,10 +6,10 @@ use base64::engine::general_purpose::STANDARD;
 use grammers_client::session::Session;
 use roxifile_mobile_core::ffi::{
     FfiDrive, FfiDriveKind, FfiFolder, FfiItem, FfiItemKind, FfiOfflineAssetKind, FfiPlatform, FfiPowerState,
-    FfiProtectedMetadata, FfiVaultContext, FfiVaultScope, FfiWorkload, MobileCoreHandle, mobile_device_model,
-    validate_proxy_route, vault_change_password, vault_create, vault_create_recovery_kit, vault_decrypt_file,
-    vault_decrypt_file_path, vault_decrypt_metadata, vault_encrypt_file, vault_encrypt_file_path,
-    vault_encrypt_metadata, vault_read_recovery_kit, vault_verify_unlock,
+    FfiProtectedMetadata, FfiVaultContext, FfiVaultScope, FfiWorkload, MobileCoreHandle, MobileLanReceiverHandle,
+    lan_detect_ip_hint, lan_send_file_direct, mobile_device_model, validate_proxy_route, vault_change_password,
+    vault_create, vault_create_recovery_kit, vault_decrypt_file, vault_decrypt_file_path, vault_decrypt_metadata,
+    vault_encrypt_file, vault_encrypt_file_path, vault_encrypt_metadata, vault_read_recovery_kit, vault_verify_unlock,
 };
 use roxifile_mobile_core::mtproto::{
     LocalHttpConnectBridge, MOBILE_DEVICE_MODEL, MOBILE_SESSION_FORMAT, MemoryKeystore, MobileProxyRoute,
@@ -602,4 +602,69 @@ fn uniffi_mobile_core_handle_and_vault_exports_work_end_to_end() {
         .is_err()
     );
     assert!(!bad_dec.exists());
+}
+
+#[test]
+fn direct_lan_p2p_encrypted_transfer_roundtrip_and_bad_ticket_rejection() {
+    assert!(!lan_detect_ip_hint().is_empty());
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let inbox_dir = dir.path().join("inbox");
+    let source_dir = dir.path().join("source");
+    fs::create_dir_all(&inbox_dir).expect("inbox");
+    fs::create_dir_all(&source_dir).expect("source");
+
+    let payload = vec![0x3du8; 192 * 1024 + 17];
+    let expected_sha = sha256_hex(&payload);
+    fs::write(source_dir.join("clip.bin"), &payload).expect("write source");
+
+    let receiver =
+        MobileLanReceiverHandle::start(inbox_dir.to_string_lossy().into_owned(), 0).expect("start lan receiver");
+    let info = receiver.info();
+    assert!(info.port > 0);
+    assert!(info.transfer_id > 0);
+    assert!(info.ticket_secret.len() >= 16);
+
+    let loopback_addr = format!("127.0.0.1:{}", info.port);
+    let outcome = lan_send_file_direct(
+        loopback_addr.clone(),
+        info.transfer_id,
+        info.ticket_secret.clone(),
+        source_dir.to_string_lossy().into_owned(),
+        "clip.bin".to_owned(),
+        "received-clip.bin".to_owned(),
+        Some(expected_sha.clone()),
+    )
+    .expect("lan send ok");
+    assert_eq!(outcome.bytes_transferred, payload.len() as u64);
+    assert_eq!(outcome.sha256_hex, expected_sha);
+    assert_eq!(
+        fs::read(inbox_dir.join("received-clip.bin")).expect("read inbox"),
+        payload
+    );
+
+    // Wrong ticket secret must fail closed.
+    let bad = lan_send_file_direct(
+        loopback_addr.clone(),
+        info.transfer_id,
+        "wrong_ticket_secret_value_123456".to_owned(),
+        source_dir.to_string_lossy().into_owned(),
+        "clip.bin".to_owned(),
+        "evil.bin".to_owned(),
+        Some(expected_sha),
+    );
+    assert!(bad.is_err());
+    assert!(!inbox_dir.join("evil.bin").exists());
+
+    receiver.stop();
+    let after_stop = lan_send_file_direct(
+        loopback_addr,
+        info.transfer_id,
+        info.ticket_secret,
+        source_dir.to_string_lossy().into_owned(),
+        "clip.bin".to_owned(),
+        "after-stop.bin".to_owned(),
+        None,
+    );
+    assert!(after_stop.is_err());
 }

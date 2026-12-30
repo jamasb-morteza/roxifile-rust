@@ -1,32 +1,44 @@
 package com.roxifile.mobile.ui
 
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.BatteryChargingFull
 import androidx.compose.material.icons.outlined.CleaningServices
+import androidx.compose.material.icons.outlined.CloudDone
 import androidx.compose.material.icons.outlined.CloudOff
 import androidx.compose.material.icons.outlined.LinkOff
+import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import com.roxifile.mobile.i18n.AppLanguage
 import com.roxifile.mobile.i18n.AppStrings
@@ -42,6 +54,8 @@ fun SettingsScreen(
     onSelectLanguage: (AppLanguage) -> Unit,
     onSelectTheme: (AppThemeMode) -> Unit,
     onReconcileCache: () -> Unit,
+    onConnectServer: (String, String) -> Unit,
+    onRefreshServerSnapshot: () -> Unit,
     onDisconnectServerLink: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -183,7 +197,11 @@ fun SettingsScreen(
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(strings.settingsServerLinkSection, style = MaterialTheme.typography.titleMedium)
                     val link = state.serverLink
+                    val cloud = state.serverCloud
+                    val snapshot = cloud.snapshot
                     if (link == null) {
+                        var serverUrlDraft by remember { mutableStateOf("") }
+                        var tokenDraft by remember { mutableStateOf("") }
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -205,28 +223,117 @@ fun SettingsScreen(
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
-                    } else {
-                        Text(
-                            text = link.serverUrl,
-                            style = MaterialTheme.typography.bodyMedium,
-                            fontWeight = FontWeight.Medium,
+                        OutlinedTextField(
+                            value = serverUrlDraft,
+                            onValueChange = { serverUrlDraft = it },
+                            label = { Text(strings.settingsServerUrlLabel) },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
                         )
+                        OutlinedTextField(
+                            value = tokenDraft,
+                            onValueChange = { tokenDraft = it },
+                            label = { Text(strings.settingsApiTokenLabel) },
+                            placeholder = { Text(strings.settingsApiTokenHint) },
+                            visualTransformation = PasswordVisualTransformation(),
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        cloud.errorMessage?.let { err ->
+                            Text(
+                                text = err,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.error,
+                            )
+                        }
+                        Button(
+                            onClick = {
+                                onConnectServer(serverUrlDraft, tokenDraft)
+                                tokenDraft = ""
+                            },
+                            enabled = !cloud.connecting && serverUrlDraft.isNotBlank() && tokenDraft.isNotBlank(),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(strings.settingsConnectServer)
+                        }
+                    } else {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.CloudDone,
+                                contentDescription = null,
+                                tint = semantic.okFg,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Text(
+                                text = link.serverUrl,
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.Medium,
+                            )
+                        }
                         Text(
-                            text = "User ID: ${link.userId} · ${strings.driveKeystorePrefix}: ${link.tokenKeystoreAlias}",
+                            text = "${strings.driveKeystorePrefix}: ${link.tokenKeystoreAlias}",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
-                        OutlinedButton(
-                            onClick = onDisconnectServerLink,
-                            modifier = Modifier.fillMaxWidth(),
-                            colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Outlined.LinkOff,
-                                contentDescription = null,
-                                modifier = Modifier.size(16.dp),
+                        if (snapshot != null) {
+                            Text(
+                                text = "${strings.settingsCloudSummary}: ${snapshot.filesCount} files · ${snapshot.directoriesCount} folders · ${snapshot.sharingLinksCount} shares · ${snapshot.workspacesCount} workspaces · rev ${snapshot.syncRevision}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
-                            Text("  ${strings.settingsDisconnectServer}")
+                            if (snapshot.grantedScopes.isNotEmpty()) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    snapshot.grantedScopes.forEach { scope ->
+                                        StatusPill(
+                                            label = scope,
+                                            backgroundColor = semantic.okBg,
+                                            contentColor = semantic.okFg,
+                                        )
+                                    }
+                                    snapshot.deniedScopes.forEach { scope ->
+                                        StatusPill(
+                                            label = "${strings.settingsDeniedScopes}: $scope",
+                                            backgroundColor = semantic.warnBg,
+                                            contentColor = semantic.warnFg,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        cloud.errorMessage?.let { err ->
+                            Text(
+                                text = err,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.error,
+                            )
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton(
+                                onClick = onRefreshServerSnapshot,
+                                enabled = !cloud.connecting,
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Icon(Icons.Outlined.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.size(4.dp))
+                                Text(strings.settingsRefreshSnapshot)
+                            }
+                            OutlinedButton(
+                                onClick = onDisconnectServerLink,
+                                modifier = Modifier.weight(1f),
+                                colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                            ) {
+                                Icon(Icons.Outlined.LinkOff, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.size(4.dp))
+                                Text(strings.settingsDisconnectServer, maxLines = 1)
+                            }
                         }
                     }
                 }

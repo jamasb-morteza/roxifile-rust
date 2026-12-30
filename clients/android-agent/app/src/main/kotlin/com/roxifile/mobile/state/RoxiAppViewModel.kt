@@ -21,6 +21,7 @@ import com.roxifile.mobile.core.DriveSummary
 import com.roxifile.mobile.core.FolderSummary
 import com.roxifile.mobile.core.ItemKind
 import com.roxifile.mobile.core.ItemSummary
+import com.roxifile.mobile.core.LanReceiverSession
 import com.roxifile.mobile.core.MobileCoreGateway
 import com.roxifile.mobile.core.PlaylistSummary
 import com.roxifile.mobile.core.ProxyCheckResult
@@ -36,6 +37,9 @@ import com.roxifile.mobile.i18n.stringsFor
 import com.roxifile.mobile.media.EqPreset
 import com.roxifile.mobile.media.MusicPlayerUiState
 import com.roxifile.mobile.media.RoxiMusicController
+import com.roxifile.mobile.mesh.LanTransferLinkParser
+import com.roxifile.mobile.server.RoxiServerApiClient
+import com.roxifile.mobile.server.ServerCloudSnapshot
 import com.roxifile.mobile.vault.LocalVaultStore
 import com.roxifile.mobile.vault.VaultUnlockedSession
 import kotlinx.coroutines.CoroutineDispatcher
@@ -47,6 +51,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
 import java.net.HttpURLConnection
 import java.net.Proxy
 import java.net.URL
@@ -525,11 +530,50 @@ class RoxiAppController(
         }
     }
 
+    fun connectServerLink(
+        serverUrl: String,
+        userId: String,
+        tokenAlias: String,
+        tokenBytes: ByteArray,
+        snapshot: ServerCloudSnapshot,
+    ) {
+        val strings = stringsFor(_uiState.value.language)
+        scope.launch {
+            withContext(ioDispatcher) {
+                try {
+                    saveSecret(tokenAlias, tokenBytes)
+                } finally {
+                    tokenBytes.fill(0)
+                }
+                gateway.saveServerLink(serverUrl, userId, tokenAlias)
+            }
+            _uiState.update {
+                it.copy(
+                    serverCloud = ServerCloudUiState(connecting = false, snapshot = snapshot, errorMessage = null),
+                    snackbarMessage = strings.settingsConnectedSuccess,
+                )
+            }
+            refreshCatalogState()
+        }
+    }
+
     fun disconnectServerLink() {
         val strings = stringsFor(_uiState.value.language)
         scope.launch {
-            withContext(ioDispatcher) { gateway.disconnectServerLink() }
-            _uiState.update { it.copy(serverLink = null, snackbarMessage = strings.settingsDisconnectSuccess) }
+            withContext(ioDispatcher) {
+                val existing = gateway.loadServerLink()
+                if (existing != null) {
+                    deleteSecret(existing.tokenKeystoreAlias)
+                }
+                gateway.disconnectServerLink()
+            }
+            _uiState.update {
+                it.copy(
+                    serverLink = null,
+                    serverCloud = ServerCloudUiState(),
+                    snackbarMessage = strings.settingsDisconnectSuccess,
+                )
+            }
             refreshCatalogState()
         }
     }
@@ -614,6 +658,14 @@ class RoxiAppController(
         _uiState.update { it.copy(vault = transform(it.vault)) }
     }
 
+    fun updateDirectLanState(transform: (DirectLanUiState) -> DirectLanUiState) {
+        _uiState.update { it.copy(directLan = transform(it.directLan)) }
+    }
+
+    fun updateServerCloudState(transform: (ServerCloudUiState) -> ServerCloudUiState) {
+        _uiState.update { it.copy(serverCloud = transform(it.serverCloud)) }
+    }
+
     private fun persistPrefs() {
         val cur = _uiState.value
         persistPreferences(cur.language, cur.themeMode, cur.onboardingCompleted)
@@ -663,6 +715,8 @@ class RoxiAppViewModel(application: Application) : AndroidViewModel(application)
     private val gateway = UniFfiMobileCoreGateway.openForApp(appContext)
     private val vaultStore = LocalVaultStore.forApp(appContext)
     private var unlockedVault: VaultUnlockedSession? = null
+    private var activeLanReceiver: LanReceiverSession? = null
+    private val lanInboxDir: File = File(appContext.noBackupFilesDir, "lan-inbox").apply { mkdirs() }
     private var pendingDecryptItem: ItemSummary? = null
     private var pendingRecoveryKitToSave: String? = null
 
@@ -730,10 +784,191 @@ class RoxiAppViewModel(application: Application) : AndroidViewModel(application)
     }
 
     override fun onCleared() {
+        stopDirectLanReceive()
         lockVaultInternal()
         thumbnailLoader.clear()
         musicController.release()
         super.onCleared()
+    }
+
+    // --- Direct Encrypted LAN P2P (ROXI-MOBILE.09) ---
+
+    fun startDirectLanReceive() {
+        viewModelScope.launch {
+            controller.updateDirectLanState { it.copy(busy = true, lastStatus = null) }
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    activeLanReceiver?.stop()
+                    val session = gateway.startLanReceiver(lanInboxDir, bindPort = 0)
+                    val info = session.info
+                    val shareLink = LanTransferLinkParser.build(info.ipHint, info.port, info.transferId, info.ticketSecret)
+                    Triple(session, info, shareLink)
+                }
+            }
+            result.fold(
+                onSuccess = { (session, info, link) ->
+                    activeLanReceiver = session
+                    controller.updateDirectLanState {
+                        it.copy(
+                            busy = false,
+                            receiving = true,
+                            ipHint = info.ipHint,
+                            port = info.port,
+                            shareLink = link,
+                            receivedFiles = listLanInboxFiles(),
+                        )
+                    }
+                    appendMeshLog("LAN P2P receiver listening on ${info.ipHint}:${info.port}")
+                },
+                onFailure = { err ->
+                    controller.updateDirectLanState {
+                        it.copy(busy = false, receiving = false, lastStatus = err.message ?: "Failed to start receiver")
+                    }
+                },
+            )
+        }
+    }
+
+    fun stopDirectLanReceive() {
+        activeLanReceiver?.stop()
+        activeLanReceiver = null
+        controller.updateDirectLanState {
+            it.copy(
+                receiving = false,
+                shareLink = null,
+                receivedFiles = listLanInboxFiles(),
+            )
+        }
+    }
+
+    fun copyLanShareLink(link: String) {
+        val strings = stringsFor(uiState.value.language)
+        val cm = appContext.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+        cm?.setPrimaryClip(ClipData.newPlainText("RoxiFile LAN Transfer Link", link))
+        controller.postSnackbar(strings.lanLinkCopied)
+    }
+
+    fun sendDocumentOverDirectLan(uri: Uri) {
+        val strings = stringsFor(uiState.value.language)
+        val parsed = LanTransferLinkParser.parse(uiState.value.directLan.peerLinkInput)
+        if (parsed == null) {
+            controller.updateDirectLanState { it.copy(lastStatus = strings.lanInvalidLink) }
+            return
+        }
+        viewModelScope.launch {
+            controller.updateDirectLanState { it.copy(busy = true, lastStatus = null) }
+            val power = DevicePowerReader.snapshot(appContext)
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    gateway.checkWorkload(WorkloadKind.MESH_LAN_TRANSFER, power.onWifi, power.batteryPercent, power.charging, 0)
+                        .getOrThrow()
+                    gateway.sendDocumentOverDirectLan(
+                        context = appContext,
+                        uri = uri,
+                        peerAddr = parsed.peerAddr,
+                        transferId = parsed.transferId,
+                        ticketSecret = parsed.ticketSecret,
+                    )
+                }
+            }
+            result.fold(
+                onSuccess = { out ->
+                    controller.updateDirectLanState {
+                        it.copy(
+                            busy = false,
+                            lastStatus = "${strings.lanTransferSuccess}: ${out.bytesTransferred} B (${out.sha256Hex.take(10)}…)",
+                        )
+                    }
+                    appendMeshLog("Direct LAN sent ${out.bytesTransferred} B to ${parsed.peerAddr}")
+                },
+                onFailure = { err ->
+                    controller.updateDirectLanState { it.copy(busy = false, lastStatus = err.message ?: "LAN send failed") }
+                },
+            )
+        }
+    }
+
+    fun importLanReceivedFile(fileName: String) {
+        val driveId = uiState.value.selectedDriveId ?: uiState.value.drives.firstOrNull()?.id ?: return
+        val strings = stringsFor(uiState.value.language)
+        viewModelScope.launch {
+            val imported = withContext(Dispatchers.IO) {
+                val safe = File(lanInboxDir, fileName)
+                if (!safe.canonicalPath.startsWith(lanInboxDir.canonicalPath + File.separator) || !safe.isFile) {
+                    return@withContext false
+                }
+                runCatching {
+                    gateway.importDocumentUri(appContext, Uri.fromFile(safe), driveId, uiState.value.currentFolderId)
+                    true
+                }.getOrDefault(false)
+            }
+            if (imported) {
+                controller.postSnackbar(strings.msgImported)
+                controller.refreshCatalogState()
+            } else {
+                controller.postSnackbar("Import failed")
+            }
+        }
+    }
+
+    private fun listLanInboxFiles(): List<String> =
+        lanInboxDir.listFiles()?.filter { it.isFile && !it.name.endsWith(".roxifile.part") }
+            ?.sortedByDescending { it.lastModified() }
+            ?.map { it.name }
+            .orEmpty()
+
+    // --- Optional Mode B RoxiFile Server Connect (ROXI-MOBILE.10) ---
+
+    fun connectModeBServer(rawServerUrl: String, rawToken: String) {
+        controller.updateServerCloudState { it.copy(connecting = true, errorMessage = null) }
+        viewModelScope.launch {
+            val res = withContext(Dispatchers.IO) {
+                RoxiServerApiClient.connectAndSnapshot(rawServerUrl, rawToken)
+            }
+            res.fold(
+                onSuccess = { snapshot ->
+                    val tokenBytes = rawToken.trim().toByteArray(Charsets.UTF_8)
+                    controller.connectServerLink(
+                        serverUrl = snapshot.serverUrl,
+                        userId = "api_token",
+                        tokenAlias = MODE_B_TOKEN_ALIAS,
+                        tokenBytes = tokenBytes,
+                        snapshot = snapshot,
+                    )
+                },
+                onFailure = { err ->
+                    controller.updateServerCloudState {
+                        it.copy(connecting = false, errorMessage = err.message ?: "Connection failed")
+                    }
+                },
+            )
+        }
+    }
+
+    fun refreshModeBSnapshot() {
+        val link = uiState.value.serverLink ?: return
+        controller.updateServerCloudState { it.copy(connecting = true, errorMessage = null) }
+        viewModelScope.launch {
+            val res = withContext(Dispatchers.IO) {
+                val tokenBytes = runCatching { keystore.loadSecret(link.tokenKeystoreAlias) }.getOrNull()
+                    ?: return@withContext Result.failure(IllegalStateException("Saved API token missing from Android Keystore."))
+                val token = String(tokenBytes, Charsets.UTF_8)
+                tokenBytes.fill(0)
+                RoxiServerApiClient.connectAndSnapshot(link.serverUrl, token)
+            }
+            res.fold(
+                onSuccess = { snapshot ->
+                    controller.updateServerCloudState {
+                        it.copy(connecting = false, snapshot = snapshot, errorMessage = null)
+                    }
+                },
+                onFailure = { err ->
+                    controller.updateServerCloudState {
+                        it.copy(connecting = false, errorMessage = err.message ?: "Refresh failed")
+                    }
+                },
+            )
+        }
     }
 
     // --- Files & SAF ---
@@ -1240,6 +1475,16 @@ class RoxiAppViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun handleIncomingPairingUri(raw: String?) {
+        val lanParsed = LanTransferLinkParser.parse(raw)
+        if (lanParsed != null) {
+            controller.completeOnboardingStandalone()
+            controller.selectTab(AppDestination.DRIVES)
+            controller.selectDrivesSubTab(DrivesSubTab.MESH)
+            controller.updateDirectLanState {
+                it.copy(peerLinkInput = raw.orEmpty().trim(), lastStatus = "LAN peer ready: ${lanParsed.peerAddr}")
+            }
+            return
+        }
         val parsed = PairingLinkParser.parse(raw) ?: return
         controller.completeOnboardingStandalone()
         controller.selectTab(AppDestination.DRIVES)
@@ -1251,6 +1496,14 @@ class RoxiAppViewModel(application: Application) : AndroidViewModel(application)
         val strings = stringsFor(uiState.value.language)
         if (raw.isNullOrBlank()) {
             appendMeshLog("QR scan cancelled.")
+            return
+        }
+        val lanParsed = LanTransferLinkParser.parse(raw)
+        if (lanParsed != null) {
+            controller.updateDirectLanState {
+                it.copy(peerLinkInput = raw.trim(), lastStatus = "LAN peer ready: ${lanParsed.peerAddr}")
+            }
+            appendMeshLog("Loaded LAN QR: ${LanTransferLinkParser.redactForLog(raw)}")
             return
         }
         val parsed = PairingLinkParser.parse(raw)
@@ -1513,5 +1766,6 @@ class RoxiAppViewModel(application: Application) : AndroidViewModel(application)
         private const val KEY_LANGUAGE = "language"
         private const val KEY_THEME = "theme_mode"
         private const val KEY_ONBOARDING_DONE = "onboarding_completed"
+        const val MODE_B_TOKEN_ALIAS = "roxi_mode_b_api_token"
     }
 }

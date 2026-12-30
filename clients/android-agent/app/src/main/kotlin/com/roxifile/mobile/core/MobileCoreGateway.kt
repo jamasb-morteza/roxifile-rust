@@ -160,6 +160,23 @@ data class MetadataEnvelopeSummary(
     val ciphertext: String,
 )
 
+data class LanReceiverInfoSummary(
+    val ipHint: String,
+    val port: Int,
+    val transferId: Long,
+    val ticketSecret: String,
+)
+
+data class LanTransferOutcomeSummary(
+    val bytesTransferred: Long,
+    val sha256Hex: String,
+)
+
+interface LanReceiverSession {
+    val info: LanReceiverInfoSummary
+    fun stop()
+}
+
 /**
  * Clean Kotlin boundary over `uniffi.roxifile_mobile_core`.
  * Isolates Compose UI and ViewModel logic from generated JNA/ULong types.
@@ -205,8 +222,21 @@ interface MobileCoreGateway {
     fun cacheUsage(): CacheSummary
     fun reconcileCache(): ReconcileSummary
 
+    fun saveServerLink(serverUrl: String, userId: String, tokenKeystoreAlias: String)
     fun loadServerLink(): ServerLinkSummary?
     fun disconnectServerLink(): Boolean
+
+    fun lanDetectIpHint(): String
+    fun startLanReceiver(inboxDir: java.io.File, bindPort: Int = 0): LanReceiverSession
+    fun lanSendFileDirect(
+        peerAddr: String,
+        transferId: Long,
+        ticketSecret: String,
+        sourceDir: java.io.File,
+        sourceRelPath: String,
+        destRelPath: String,
+        expectedSha256: String?,
+    ): LanTransferOutcomeSummary
 
     fun checkWorkload(
         workload: WorkloadKind,

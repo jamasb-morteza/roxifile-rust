@@ -10,6 +10,7 @@ import com.roxifile.mobile.gallery.CameraBackupPolicy
 import com.roxifile.mobile.i18n.AppLanguage
 import com.roxifile.mobile.i18n.AppThemeMode
 import com.roxifile.mobile.media.MusicPlayerUiState
+import com.roxifile.mobile.server.ServerCloudSnapshot
 
 enum class AppDestination {
     FILES,
@@ -77,6 +78,23 @@ data class FolderCrumb(
     val name: String,
 )
 
+data class DirectLanUiState(
+    val receiving: Boolean = false,
+    val shareLink: String? = null,
+    val ipHint: String = "",
+    val port: Int = 0,
+    val receivedFiles: List<String> = emptyList(),
+    val peerLinkInput: String = "",
+    val busy: Boolean = false,
+    val lastStatus: String? = null,
+)
+
+data class ServerCloudUiState(
+    val connecting: Boolean = false,
+    val snapshot: ServerCloudSnapshot? = null,
+    val errorMessage: String? = null,
+)
+
 data class RoxiAppUiState(
     val initialized: Boolean = false,
     val busy: Boolean = false,
@@ -106,6 +124,8 @@ data class RoxiAppUiState(
     val deviceModel: String = "RoxiFile Mobile",
     val recommendedWakeSecs: Long = 180L,
     val mesh: MeshUiState = MeshUiState(),
+    val directLan: DirectLanUiState = DirectLanUiState(),
+    val serverCloud: ServerCloudUiState = ServerCloudUiState(),
     val musicPlayer: MusicPlayerUiState = MusicPlayerUiState(),
     val cameraBackup: CameraBackupPolicy = CameraBackupPolicy(),
     val vault: VaultUiState = VaultUiState(),

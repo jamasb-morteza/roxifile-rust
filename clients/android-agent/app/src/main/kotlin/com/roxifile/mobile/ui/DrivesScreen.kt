@@ -17,6 +17,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.ContentPaste
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.FolderOpen
@@ -27,6 +28,7 @@ import androidx.compose.material.icons.outlined.Send
 import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material.icons.outlined.Sync
 import androidx.compose.material.icons.outlined.Tune
+import androidx.compose.material.icons.outlined.WifiTethering
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -87,6 +89,12 @@ fun DrivesScreen(
     onToggleDriveEnabled: (DriveSummary, Boolean) -> Unit,
     onDeleteDrive: (DriveSummary) -> Unit,
     onOpenVaultForDrive: (DriveSummary) -> Unit,
+    onLanStartReceive: () -> Unit,
+    onLanStopReceive: () -> Unit,
+    onLanCopyShareLink: (String) -> Unit,
+    onLanPeerLinkChange: (String) -> Unit,
+    onLanRequestSendFile: () -> Unit,
+    onLanImportReceived: (String) -> Unit,
     onMeshScanQr: () -> Unit,
     onMeshApplyLink: (String) -> Unit,
     onMeshToggleManual: () -> Unit,
@@ -178,6 +186,19 @@ fun DrivesScreen(
                 }
             }
         } else {
+            item {
+                DirectLanP2pCard(
+                    state = state,
+                    strings = strings,
+                    onStartReceive = onLanStartReceive,
+                    onStopReceive = onLanStopReceive,
+                    onCopyShareLink = onLanCopyShareLink,
+                    onPeerLinkChange = onLanPeerLinkChange,
+                    onScanQr = onMeshScanQr,
+                    onRequestSendFile = onLanRequestSendFile,
+                    onImportReceived = onLanImportReceived,
+                )
+            }
             item {
                 MeshAgentContent(
                     state = state,
@@ -523,6 +544,158 @@ private fun AddDriveDialog(
             ) { Text(strings.actionAdd) }
         },
     )
+}
+
+@Composable
+private fun DirectLanP2pCard(
+    state: RoxiAppUiState,
+    strings: AppStrings,
+    onStartReceive: () -> Unit,
+    onStopReceive: () -> Unit,
+    onCopyShareLink: (String) -> Unit,
+    onPeerLinkChange: (String) -> Unit,
+    onScanQr: () -> Unit,
+    onRequestSendFile: () -> Unit,
+    onImportReceived: (String) -> Unit,
+) {
+    val lan = state.directLan
+    val semantic = LocalRoxiSemanticColors.current
+    RoxiCard {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Icon(Icons.Outlined.WifiTethering, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                    Text(strings.lanDirectTitle, style = MaterialTheme.typography.titleMedium)
+                }
+                if (lan.receiving) {
+                    StatusPill(
+                        label = "${strings.lanListeningAt} :${lan.port}",
+                        backgroundColor = semantic.okBg,
+                        contentColor = semantic.okFg,
+                    )
+                }
+            }
+            Text(
+                text = strings.lanDirectBody,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Text(
+                text = strings.lanPlatformScopeNote,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            if (lan.busy) {
+                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+            }
+            if (!lan.receiving) {
+                Button(
+                    onClick = onStartReceive,
+                    enabled = !lan.busy,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Icon(Icons.Outlined.WifiTethering, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.size(6.dp))
+                    Text(strings.lanStartReceive)
+                }
+            } else {
+                val shareLink = lan.shareLink.orEmpty()
+                if (shareLink.isNotBlank()) {
+                    Text(
+                        text = "${lan.ipHint}:${lan.port}",
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.Medium,
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(
+                            onClick = { onCopyShareLink(shareLink) },
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Icon(Icons.Outlined.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.size(4.dp))
+                            Text(strings.lanCopyLink, maxLines = 1)
+                        }
+                        OutlinedButton(
+                            onClick = onStopReceive,
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Text(strings.lanStopReceive, maxLines = 1)
+                        }
+                    }
+                }
+            }
+            HorizontalDivider()
+            OutlinedTextField(
+                value = lan.peerLinkInput,
+                onValueChange = onPeerLinkChange,
+                label = { Text(strings.lanPeerLinkLabel) },
+                placeholder = { Text(strings.lanPeerLinkHint) },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(
+                    onClick = onScanQr,
+                    enabled = !lan.busy,
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Icon(Icons.Outlined.QrCodeScanner, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.size(4.dp))
+                    Text(strings.lanScanQrButton, maxLines = 1)
+                }
+                Button(
+                    onClick = onRequestSendFile,
+                    enabled = !lan.busy && lan.peerLinkInput.isNotBlank(),
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Icon(Icons.Outlined.Send, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.size(4.dp))
+                    Text(strings.lanSendFileButton, maxLines = 1)
+                }
+            }
+            lan.lastStatus?.let { msg ->
+                Text(
+                    text = msg,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+            }
+            Text(strings.lanReceivedTitle, style = MaterialTheme.typography.labelMedium)
+            if (lan.receivedFiles.isEmpty()) {
+                Text(
+                    text = strings.lanReceivedEmpty,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            } else {
+                lan.receivedFiles.forEach { fileName ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = fileName,
+                            style = MaterialTheme.typography.bodySmall,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        TextButton(onClick = { onImportReceived(fileName) }) {
+                            Text(strings.lanImportToDrive)
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 @Composable

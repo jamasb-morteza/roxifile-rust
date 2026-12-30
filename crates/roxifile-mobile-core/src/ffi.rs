@@ -1,5 +1,6 @@
 use std::fs::{self, File};
 use std::io::{BufReader, BufWriter};
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use base64::Engine as _;
@@ -13,6 +14,9 @@ use crate::catalog::{
     OfflineAssetKind, OfflineCacheEntry, PlaybackStateRecord, ServerLinkRecord,
 };
 use crate::error::MobileCoreError;
+use crate::lan_p2p::{
+    DirectLanReceiver, detect_lan_ip, generate_lan_ticket_secret, generate_lan_transfer_id, send_direct_lan_file,
+};
 use crate::mtproto::{MOBILE_DEVICE_MODEL, MobileProxyRoute};
 use crate::offline_cache::{CacheUsage, ReconcileReport};
 use crate::vault::{
@@ -1245,4 +1249,78 @@ impl MobileCoreHandle {
         let core = self.lock()?;
         Ok(core.cache.reconcile(&core.catalog)?.into())
     }
+}
+
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct FfiLanReceiverInfo {
+    pub ip_hint: String,
+    pub port: u16,
+    pub transfer_id: i64,
+    pub ticket_secret: String,
+}
+
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct FfiLanTransferOutcome {
+    pub bytes_transferred: u64,
+    pub sha256_hex: String,
+}
+
+#[derive(uniffi::Object)]
+pub struct MobileLanReceiverHandle {
+    inner: DirectLanReceiver,
+}
+
+#[uniffi::export]
+impl MobileLanReceiverHandle {
+    #[uniffi::constructor]
+    pub fn start(inbox_dir: String, bind_port: u16) -> Result<Arc<Self>, FfiError> {
+        let transfer_id = generate_lan_transfer_id()?;
+        let secret = generate_lan_ticket_secret()?;
+        let inner = DirectLanReceiver::start(inbox_dir, transfer_id, secret, bind_port)?;
+        Ok(Arc::new(Self { inner }))
+    }
+
+    pub fn info(&self) -> FfiLanReceiverInfo {
+        FfiLanReceiverInfo {
+            ip_hint: self.inner.ip_hint.clone(),
+            port: self.inner.local_addr.port(),
+            transfer_id: self.inner.transfer_id,
+            ticket_secret: self.inner.ticket_secret.clone(),
+        }
+    }
+
+    pub fn stop(&self) {
+        self.inner.stop();
+    }
+}
+
+#[uniffi::export]
+pub fn lan_detect_ip_hint() -> String {
+    detect_lan_ip()
+}
+
+#[uniffi::export]
+#[allow(clippy::too_many_arguments)]
+pub fn lan_send_file_direct(
+    peer_addr: String,
+    transfer_id: i64,
+    ticket_secret: String,
+    source_dir: String,
+    source_rel_path: String,
+    dest_rel_path: String,
+    expected_sha256: Option<String>,
+) -> Result<FfiLanTransferOutcome, FfiError> {
+    let (bytes_transferred, sha256_hex) = send_direct_lan_file(
+        &peer_addr,
+        transfer_id,
+        &ticket_secret,
+        Path::new(&source_dir),
+        &source_rel_path,
+        &dest_rel_path,
+        expected_sha256.as_deref(),
+    )?;
+    Ok(FfiLanTransferOutcome {
+        bytes_transferred,
+        sha256_hex,
+    })
 }

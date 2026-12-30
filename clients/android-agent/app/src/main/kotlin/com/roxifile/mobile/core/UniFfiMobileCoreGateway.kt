@@ -24,6 +24,9 @@ import uniffi.roxifile_mobile_core.FfiVaultEnvelope
 import uniffi.roxifile_mobile_core.FfiVaultScope
 import uniffi.roxifile_mobile_core.FfiWorkload
 import uniffi.roxifile_mobile_core.MobileCoreHandle
+import uniffi.roxifile_mobile_core.MobileLanReceiverHandle
+import uniffi.roxifile_mobile_core.lanDetectIpHint as ffiLanDetectIpHint
+import uniffi.roxifile_mobile_core.lanSendFileDirect as ffiLanSendFileDirect
 import uniffi.roxifile_mobile_core.mobileDeviceModel as ffiMobileDeviceModel
 import uniffi.roxifile_mobile_core.validateProxyRoute as ffiValidateProxyRoute
 import uniffi.roxifile_mobile_core.vaultChangePassword as ffiVaultChangePassword
@@ -190,6 +193,10 @@ class UniFfiMobileCoreGateway(
         )
     }
 
+    override fun saveServerLink(serverUrl: String, userId: String, tokenKeystoreAlias: String) {
+        handle.saveServerLink(serverUrl, userId, tokenKeystoreAlias)
+    }
+
     override fun loadServerLink(): ServerLinkSummary? = handle.loadServerLink()?.let {
         ServerLinkSummary(
             serverUrl = it.serverUrl,
@@ -200,6 +207,80 @@ class UniFfiMobileCoreGateway(
     }
 
     override fun disconnectServerLink(): Boolean = handle.disconnectServerLink()
+
+    override fun lanDetectIpHint(): String = ffiLanDetectIpHint()
+
+    override fun startLanReceiver(inboxDir: File, bindPort: Int): LanReceiverSession {
+        val rawHandle = MobileLanReceiverHandle.start(inboxDir.absolutePath, bindPort.toUShort())
+        val rawInfo = rawHandle.info()
+        val infoSummary = LanReceiverInfoSummary(
+            ipHint = rawInfo.ipHint,
+            port = rawInfo.port.toInt(),
+            transferId = rawInfo.transferId,
+            ticketSecret = rawInfo.ticketSecret,
+        )
+        return object : LanReceiverSession {
+            override val info: LanReceiverInfoSummary = infoSummary
+            override fun stop() {
+                rawHandle.stop()
+            }
+        }
+    }
+
+    override fun lanSendFileDirect(
+        peerAddr: String,
+        transferId: Long,
+        ticketSecret: String,
+        sourceDir: File,
+        sourceRelPath: String,
+        destRelPath: String,
+        expectedSha256: String?,
+    ): LanTransferOutcomeSummary {
+        val out = ffiLanSendFileDirect(
+            peerAddr = peerAddr,
+            transferId = transferId,
+            ticketSecret = ticketSecret,
+            sourceDir = sourceDir.absolutePath,
+            sourceRelPath = sourceRelPath,
+            destRelPath = destRelPath,
+            expectedSha256 = expectedSha256,
+        )
+        return LanTransferOutcomeSummary(
+            bytesTransferred = out.bytesTransferred.toLong(),
+            sha256Hex = out.sha256Hex,
+        )
+    }
+
+    /**
+     * Streams a user-chosen document URI into a private confined staging directory, computes
+     * SHA-256, sends it directly over encrypted LAN TCP, and removes the staged file.
+     */
+    fun sendDocumentOverDirectLan(
+        context: Context,
+        uri: Uri,
+        peerAddr: String,
+        transferId: Long,
+        ticketSecret: String,
+    ): LanTransferOutcomeSummary {
+        val (displayName, _) = queryDisplayMeta(context, uri)
+        val safeName = displayName.replace(Regex("""[/\\:]"""), "_").ifBlank { "shared-file.bin" }
+        val stageDir = File(context.cacheDir, "lan-send-stage").apply { mkdirs() }
+        val stagedFile = File(stageDir, "${UUID.randomUUID()}.bin")
+        return try {
+            val (shaHex, _) = copyUriToTempWithSha256(context, uri, stagedFile)
+            lanSendFileDirect(
+                peerAddr = peerAddr,
+                transferId = transferId,
+                ticketSecret = ticketSecret,
+                sourceDir = stageDir,
+                sourceRelPath = stagedFile.name,
+                destRelPath = safeName,
+                expectedSha256 = shaHex,
+            )
+        } finally {
+            stagedFile.delete()
+        }
+    }
 
     override fun checkWorkload(
         workload: WorkloadKind,
