@@ -575,7 +575,7 @@ Current domain action module count: `94` top-level / `97` total (excluding `mod.
 | `media/http/handlers/dossier.rs` (`showcase_index`, `show`, `upsert`, `draft`, `react`, `store_comment`, `destroy_comment`) | 7 authenticated endpoints mounted in `src/routes/web.rs` (`GET /media/showcase`, `GET/PUT /media/tracks/{id}/dossier`, `POST /media/tracks/{id}/dossier/draft`, `PUT /media/tracks/{id}/showcase-reaction`, `POST /media/tracks/{id}/comments`, `DELETE /media/tracks/{id}/comments/{comment_id}`) using `CreditItemPayload` (`#[laravel::input]`) |
 | `media/actions/library.rs::update_track_preferences`, `media/actions/playlists.rs` & `identity/actions/trust.rs::hard_delete_account` | Keeps owner `media_track_showcase_reactions` synced inside the `update_track_preferences` transaction, extends `TrackSummary` with `has_lyrics`/`has_dossier`/`is_public_showcase`/`comment_count`, and clears `media_track_showcase_reactions`, `media_track_comments`, and `media_track_dossiers` on permanent account deletion |
 
-## Mobile Mode B API v1 Parity, Sharing/Workspaces & Cross-Device Playback Sync — sharing, media (`ROXI-MOBILE.11–.13`, uncommitted above `dc061d1`)
+## Mobile Mode B API v1 Parity, Sharing/Workspaces & Cross-Device Playback Sync — sharing, media (`ROXI-MOBILE.11–.13`, deployed `c56d176`)
 
 Current domain action module count: `95` top-level / `98` total (excluding `mod.rs`; 3 nested under `networking/actions/proxy_probe/`).
 
