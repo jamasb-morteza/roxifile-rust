@@ -1,6 +1,10 @@
+uniffi::setup_scaffolding!();
+
 pub mod budget;
 pub mod catalog;
 pub mod error;
+pub mod ffi;
+pub mod mtproto;
 pub mod offline_cache;
 pub mod vault;
 

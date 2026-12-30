@@ -1,0 +1,468 @@
+use std::fs;
+use std::sync::Arc;
+
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
+use grammers_client::session::Session;
+use roxifile_mobile_core::ffi::{
+    FfiDrive, FfiDriveKind, FfiFolder, FfiItem, FfiItemKind, FfiOfflineAssetKind, FfiPlatform, FfiPowerState,
+    FfiProtectedMetadata, FfiVaultContext, FfiVaultScope, FfiWorkload, MobileCoreHandle, mobile_device_model,
+    validate_proxy_route, vault_change_password, vault_create, vault_create_recovery_kit, vault_decrypt_file,
+    vault_decrypt_metadata, vault_encrypt_file, vault_encrypt_metadata, vault_read_recovery_kit,
+};
+use roxifile_mobile_core::mtproto::{
+    LocalHttpConnectBridge, MOBILE_DEVICE_MODEL, MOBILE_SESSION_FORMAT, MemoryKeystore, MobileProxyRoute,
+    MobileSession, MobileSessionSnapshot, SealedFileKeystore, SessionKeystore, SessionSealKey, connection_params,
+};
+use sha2::{Digest, Sha256};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
+
+fn sha256_hex(data: &[u8]) -> String {
+    Sha256::digest(data).iter().map(|b| format!("{b:02x}")).collect()
+}
+
+#[test]
+fn sealed_file_keystore_enforces_mode_key_and_integrity() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let key = SessionSealKey::from_bytes([0x42u8; 32]);
+    assert!(format!("{key:?}").contains("REDACTED"));
+
+    let store = SealedFileKeystore::open(dir.path(), key).expect("open store");
+    store
+        .save_blob("tg_mobile_1", b"secret-session-bytes")
+        .expect("save blob");
+    assert_eq!(
+        store.load_blob("tg_mobile_1").expect("load blob"),
+        Some(b"secret-session-bytes".to_vec())
+    );
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let entry = fs::read_dir(dir.path())
+            .expect("read dir")
+            .next()
+            .expect("one file")
+            .expect("dir entry");
+        let mode = entry.metadata().expect("meta").permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+    }
+
+    // Wrong wrapping key fails closed.
+    let wrong_store =
+        SealedFileKeystore::open(dir.path(), SessionSealKey::from_bytes([0x99u8; 32])).expect("wrong store");
+    assert!(wrong_store.load_blob("tg_mobile_1").is_err());
+
+    // Tampered file bytes fail closed.
+    let entry_path = fs::read_dir(dir.path())
+        .expect("read dir")
+        .next()
+        .expect("one file")
+        .expect("dir entry")
+        .path();
+    let mut sealed = fs::read(&entry_path).expect("read sealed");
+    sealed[14] ^= 0x01;
+    fs::write(&entry_path, sealed).expect("write tampered");
+    assert!(store.load_blob("tg_mobile_1").is_err());
+
+    store.delete_blob("tg_mobile_1").expect("delete blob");
+    assert!(!entry_path.exists());
+    assert!(store.load_blob("tg_mobile_1").expect("after delete").is_none());
+}
+
+#[tokio::test]
+async fn mobile_session_persists_and_blocks_foreign_or_web_snapshots() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let keystore: Arc<dyn SessionKeystore> = Arc::new(
+        SealedFileKeystore::open(dir.path(), SessionSealKey::from_bytes([0x11u8; 32])).expect("open sealed keystore"),
+    );
+
+    let session = MobileSession::open("mobile_acct_1", keystore.clone()).expect("open session");
+    let initial_dc = session.home_dc_id().expect("home dc");
+    assert!(initial_dc > 0);
+    session.set_home_dc_id(4).await.expect("set dc");
+
+    // Reopening from the same sealed keystore preserves state.
+    let reopened = MobileSession::open("mobile_acct_1", keystore.clone()).expect("reopen");
+    assert_eq!(reopened.home_dc_id().expect("reopened dc"), 4);
+
+    // AUTH_KEY_DUPLICATED structural fence: reject "RoxiFile Web" snapshot.
+    let mem = Arc::new(MemoryKeystore::new());
+    let web_snapshot = MobileSessionSnapshot {
+        device_model: "RoxiFile Web".to_owned(),
+        ..Default::default()
+    };
+    mem.save_blob("stolen_web", &serde_json::to_vec(&web_snapshot).expect("serialize web"))
+        .expect("save web snapshot");
+    let err = MobileSession::open("stolen_web", mem.clone())
+        .err()
+        .expect("must reject web session");
+    assert!(err.to_string().contains("AUTH_KEY_DUPLICATED"));
+
+    // Reject foreign snapshot format.
+    let foreign = MobileSessionSnapshot {
+        format: "foreign-format-v9".to_owned(),
+        ..Default::default()
+    };
+    mem.save_blob("foreign_fmt", &serde_json::to_vec(&foreign).expect("serialize foreign"))
+        .expect("save foreign");
+    assert!(MobileSession::open("foreign_fmt", mem).is_err());
+
+    // Local wipe clears persisted snapshot.
+    reopened.wipe_local_keystore().expect("wipe");
+    assert!(keystore.load_blob("mobile_acct_1").expect("load wiped").is_none());
+}
+
+#[test]
+fn connection_params_and_proxy_route_parsing_and_redaction() {
+    let direct = connection_params(None);
+    assert_eq!(direct.device_model, MOBILE_DEVICE_MODEL);
+    assert_eq!(direct.app_version, env!("CARGO_PKG_VERSION"));
+    assert!(direct.proxy_url.is_none());
+
+    let proxied = connection_params(Some("socks5://127.0.0.1:1080".to_owned()));
+    assert_eq!(proxied.device_model, "RoxiFile Mobile");
+    assert_eq!(proxied.proxy_url.as_deref(), Some("socks5://127.0.0.1:1080"));
+
+    let socks = MobileProxyRoute::parse("socks5://alice:super-secret@proxy.example:1080").expect("parse socks5");
+    assert!(!format!("{socks:?}").contains("super-secret"));
+    assert_eq!(
+        socks.to_socks5_url().as_deref(),
+        Some("socks5://alice:super-secret@proxy.example:1080")
+    );
+
+    let socks5h = MobileProxyRoute::parse("socks5h://127.0.0.1:9050").expect("parse socks5h");
+    assert_eq!(socks5h.to_socks5_url().as_deref(), Some("socks5://127.0.0.1:9050"));
+
+    let http = MobileProxyRoute::parse("http://bob:top-secret@127.0.0.1:8080").expect("parse http");
+    assert!(!format!("{http:?}").contains("top-secret"));
+    assert!(http.to_socks5_url().is_none());
+
+    assert!(MobileProxyRoute::parse("direct").is_err());
+    assert!(MobileProxyRoute::parse("ftp://127.0.0.1:21").is_err());
+    assert!(MobileProxyRoute::parse("socks5://127.0.0.1").is_err());
+    assert!(MobileProxyRoute::parse("socks5://127.0.0.1:1080\r\nX").is_err());
+}
+
+#[tokio::test]
+async fn local_http_connect_bridge_tunnels_authenticated_bidirectional_bytes() {
+    // 1. Mock target echo server.
+    let target_listener = TcpListener::bind("127.0.0.1:0").await.expect("bind target");
+    let target_addr = target_listener.local_addr().expect("target addr");
+    let target_task = tokio::spawn(async move {
+        let (mut sock, _) = target_listener.accept().await.expect("accept target");
+        let mut buf = [0u8; 64];
+        let n = sock.read(&mut buf).await.expect("read target");
+        sock.write_all(&buf[..n]).await.expect("echo target");
+    });
+
+    // 2. Mock HTTP CONNECT proxy requiring Basic auth bob:s3cr3t.
+    let expected_auth = format!("Proxy-Authorization: Basic {}", STANDARD.encode(b"bob:s3cr3t"));
+    let proxy_listener = TcpListener::bind("127.0.0.1:0").await.expect("bind proxy");
+    let proxy_addr = proxy_listener.local_addr().expect("proxy addr");
+    let proxy_task = tokio::spawn(async move {
+        let (mut client, _) = proxy_listener.accept().await.expect("accept proxy");
+        let mut req_buf = Vec::new();
+        let mut byte = [0u8; 1];
+        while !req_buf.ends_with(b"\r\n\r\n") {
+            client.read_exact(&mut byte).await.expect("read header");
+            req_buf.push(byte[0]);
+        }
+        let header = String::from_utf8_lossy(&req_buf);
+        assert!(header.starts_with(&format!("CONNECT {target_addr} HTTP/1.1\r\n")));
+        assert!(header.contains(&expected_auth));
+        let mut target = TcpStream::connect(target_addr).await.expect("dial target");
+        client
+            .write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")
+            .await
+            .expect("send 200");
+        let _ = tokio::io::copy_bidirectional(&mut client, &mut target).await;
+    });
+
+    // 3. Start LocalHttpConnectBridge & dial through its loopback SOCKS5 endpoint.
+    let route = MobileProxyRoute::parse(&format!("http://bob:s3cr3t@{proxy_addr}")).expect("parse http proxy");
+    let bridge = LocalHttpConnectBridge::start(&route).await.expect("start bridge");
+    let mut socks = TcpStream::connect(bridge.local_addr()).await.expect("dial bridge");
+    socks.write_all(&[0x05, 0x01, 0x00]).await.expect("greet");
+    let mut greet_resp = [0u8; 2];
+    socks.read_exact(&mut greet_resp).await.expect("greet resp");
+    assert_eq!(greet_resp, [0x05, 0x00]);
+
+    let ip = match target_addr.ip() {
+        std::net::IpAddr::V4(v4) => v4.octets(),
+        _ => panic!("expected ipv4 loopback"),
+    };
+    let port = target_addr.port().to_be_bytes();
+    socks
+        .write_all(&[0x05, 0x01, 0x00, 0x01, ip[0], ip[1], ip[2], ip[3], port[0], port[1]])
+        .await
+        .expect("connect req");
+    let mut conn_resp = [0u8; 10];
+    socks.read_exact(&mut conn_resp).await.expect("connect resp");
+    assert_eq!(&conn_resp[..2], &[0x05, 0x00]);
+
+    let payload = b"hello-over-socks5-http-connect";
+    socks.write_all(payload).await.expect("write payload");
+    let mut echoed = vec![0u8; payload.len()];
+    socks.read_exact(&mut echoed).await.expect("read echo");
+    assert_eq!(&echoed, payload);
+
+    drop(bridge);
+    let _ = tokio::join!(target_task, proxy_task);
+}
+
+#[test]
+fn uniffi_mobile_core_handle_and_vault_exports_work_end_to_end() {
+    assert_eq!(mobile_device_model(), MOBILE_DEVICE_MODEL);
+    assert_eq!(MOBILE_SESSION_FORMAT, "roxifile-mobile-session-v1");
+
+    let validated = validate_proxy_route("http://u:p@127.0.0.1:8080".to_owned()).expect("proxy");
+    assert_eq!(validated.kind, "http_connect");
+    assert!(validated.has_auth);
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let handle = MobileCoreHandle::open(dir.path().to_string_lossy().into_owned(), 1024 * 1024, FfiPlatform::Ios)
+        .expect("open handle");
+
+    handle
+        .upsert_drive(FfiDrive {
+            id: "d1".to_owned(),
+            kind: FfiDriveKind::PersonalAccount,
+            label: "Phone TG".to_owned(),
+            session_label: MOBILE_DEVICE_MODEL.to_owned(),
+            keystore_alias: "tg_phone_1".to_owned(),
+            telegram_peer_id: Some("999".to_owned()),
+            proxy_url: None,
+            enabled: true,
+            created_at_unix: 100,
+            updated_at_unix: 100,
+        })
+        .expect("upsert drive");
+    handle
+        .upsert_folder(FfiFolder {
+            id: "f1".to_owned(),
+            drive_id: "d1".to_owned(),
+            parent_id: None,
+            name: "Audio".to_owned(),
+            created_at_unix: 100,
+            updated_at_unix: 100,
+        })
+        .expect("upsert folder");
+    handle
+        .upsert_item(FfiItem {
+            id: "i1".to_owned(),
+            drive_id: "d1".to_owned(),
+            folder_id: Some("f1".to_owned()),
+            kind: FfiItemKind::Audio,
+            name: "Sunrise.mp3".to_owned(),
+            mime_type: "audio/mpeg".to_owned(),
+            size_bytes: 1234,
+            sha256_hex: sha256_hex(b"Sunrise"),
+            is_protected: false,
+            protected_header_b64: None,
+            protected_metadata_json: None,
+            remote_locator_json: None,
+            favorite: false,
+            rating: None,
+            play_count: 0,
+            duration_secs: Some(180),
+            artist: Some("Roxi".to_owned()),
+            album: Some("Morning".to_owned()),
+            captured_at_unix: None,
+            created_at_unix: 100,
+            updated_at_unix: 100,
+            trashed_at_unix: None,
+        })
+        .expect("upsert item");
+    handle
+        .upsert_item(FfiItem {
+            id: "i2".to_owned(),
+            drive_id: "d1".to_owned(),
+            folder_id: None,
+            kind: FfiItemKind::File,
+            name: "Sunrise-secret.roxif".to_owned(),
+            mime_type: "application/x-roxifile-encrypted".to_owned(),
+            size_bytes: 100,
+            sha256_hex: sha256_hex(b"secret"),
+            is_protected: true,
+            protected_header_b64: Some("hdr".to_owned()),
+            protected_metadata_json: Some("{}".to_owned()),
+            remote_locator_json: None,
+            favorite: false,
+            rating: None,
+            play_count: 0,
+            duration_secs: None,
+            artist: None,
+            album: None,
+            captured_at_unix: None,
+            created_at_unix: 100,
+            updated_at_unix: 100,
+            trashed_at_unix: None,
+        })
+        .expect("upsert protected");
+
+    assert_eq!(
+        handle
+            .search_items("sunrise".to_owned(), None, None)
+            .expect("search")
+            .len(),
+        1
+    );
+    assert_eq!(
+        handle.list_protected_items("d1".to_owned()).expect("protected").len(),
+        1
+    );
+
+    handle
+        .set_item_tags("i1".to_owned(), vec!["morning".to_owned()])
+        .expect("tags");
+    assert_eq!(
+        handle.list_item_tags("i1".to_owned()).expect("list tags"),
+        vec!["morning"]
+    );
+    assert_eq!(handle.record_item_play("i1".to_owned()).expect("play"), 1);
+
+    let pl = handle
+        .create_playlist("p1".to_owned(), "Morning".to_owned(), "".to_owned())
+        .expect("playlist");
+    handle
+        .set_playlist_items(pl.id.clone(), vec!["i1".to_owned()])
+        .expect("pl items");
+    assert_eq!(handle.get_playlist_items(pl.id).expect("get pl items").len(), 1);
+    handle
+        .save_playback_state(Some("i1".to_owned()), 15_000, vec!["i1".to_owned()])
+        .expect("save pb");
+    assert_eq!(
+        handle.load_playback_state().expect("load pb").expect("pb").position_ms,
+        15_000
+    );
+
+    handle
+        .save_server_link("https://example.org".to_owned(), "7".to_owned(), "tok_1".to_owned())
+        .expect("link");
+    assert!(handle.disconnect_server_link().expect("disconnect"));
+    assert_eq!(handle.list_drives().expect("drives remain").len(), 1);
+
+    let power = FfiPowerState {
+        on_wifi: true,
+        battery_percent: 100,
+        charging: true,
+        active_transfers: 0,
+    };
+    assert!(handle.check_workload(FfiWorkload::MeshBackgroundHost, power).is_err());
+    assert_eq!(
+        handle
+            .recommended_wake_interval_secs(FfiPowerState {
+                on_wifi: true,
+                battery_percent: 55,
+                charging: false,
+                active_transfers: 0,
+            })
+            .expect("wake"),
+        180
+    );
+
+    // Offline cache store & verify via local source file path.
+    let src = dir.path().join("sample.bin");
+    let data = vec![0x7au8; 64 * 1024];
+    fs::write(&src, &data).expect("write src");
+    handle
+        .store_offline_file(
+            "local".to_owned(),
+            "track:1".to_owned(),
+            FfiOfflineAssetKind::MusicTrack,
+            sha256_hex(&data),
+            data.len() as u64,
+            true,
+            src.to_string_lossy().into_owned(),
+        )
+        .expect("store offline");
+    let verified_path = handle
+        .verify_offline_file("local".to_owned(), "track:1".to_owned())
+        .expect("verify offline");
+    assert_eq!(fs::read(verified_path).expect("read cached"), data);
+    assert_eq!(handle.cache_usage().expect("usage").pinned_bytes, data.len() as u64);
+    assert_eq!(handle.reconcile_cache().expect("reconcile").removed_stale_rows, 0);
+
+    // Top-level UniFFI Vault round-trip.
+    let ctx = FfiVaultContext {
+        user_id: 5,
+        connection_id: 9,
+        scope: FfiVaultScope::ManagedDrive,
+    };
+    let created = vault_create("strong-ffi-password".to_owned(), ctx).expect("create vault");
+    let encrypted = vault_encrypt_file(
+        created.envelope.clone(),
+        "strong-ffi-password".to_owned(),
+        ctx,
+        false,
+        b"mobile-vault-bytes".to_vec(),
+    )
+    .expect("encrypt file");
+    let decrypted = vault_decrypt_file(
+        created.envelope.clone(),
+        created.recovery_secret.clone(),
+        ctx,
+        true,
+        encrypted.ciphertext,
+    )
+    .expect("decrypt file");
+    assert_eq!(decrypted, b"mobile-vault-bytes");
+
+    let meta = FfiProtectedMetadata {
+        name: "note.txt".to_owned(),
+        mime: "text/plain".to_owned(),
+        tags: vec!["private".to_owned()],
+        description: "FFI note".to_owned(),
+    };
+    let meta_env = vault_encrypt_metadata(
+        created.envelope.clone(),
+        "strong-ffi-password".to_owned(),
+        ctx,
+        false,
+        "id_1".to_owned(),
+        meta.clone(),
+    )
+    .expect("encrypt meta");
+    let decoded_meta = vault_decrypt_metadata(
+        created.envelope.clone(),
+        "strong-ffi-password".to_owned(),
+        ctx,
+        false,
+        "id_1".to_owned(),
+        meta_env,
+    )
+    .expect("decrypt meta");
+    assert_eq!(decoded_meta.name, meta.name);
+    assert_eq!(decoded_meta.tags, meta.tags);
+
+    let rotated = vault_change_password(
+        created.envelope,
+        "strong-ffi-password".to_owned(),
+        "rotated-ffi-password".to_owned(),
+        ctx,
+        false,
+    )
+    .expect("rotate");
+    let kit = vault_create_recovery_kit(rotated, "rotated-ffi-password".to_owned(), ctx, false).expect("kit");
+    let kit_json = serde_json::to_string(&serde_json::json!({
+        "format": kit.format,
+        "userId": kit.user_id,
+        "connectionId": kit.connection_id,
+        "scope": "managed_drive",
+        "recoverySecret": kit.recovery_secret,
+        "envelope": {
+            "version": kit.envelope.version,
+            "salt": kit.envelope.salt,
+            "iterations": kit.envelope.iterations,
+            "password": { "iv": kit.envelope.password.iv, "ciphertext": kit.envelope.password.ciphertext },
+            "recovery": { "iv": kit.envelope.recovery.iv, "ciphertext": kit.envelope.recovery.ciphertext },
+        }
+    }))
+    .expect("kit json");
+    assert_eq!(
+        vault_read_recovery_kit(kit_json, ctx).expect("read kit"),
+        kit.recovery_secret
+    );
+}

@@ -1,0 +1,1120 @@
+use std::fs::File;
+use std::sync::{Arc, Mutex};
+
+use roxifile_mesh_core::power::DevicePowerState;
+
+use crate::MobileCore;
+use crate::budget::{MobilePlatform, MobileWorkload};
+use crate::catalog::{
+    LocalDriveKind, LocalDriveRecord, LocalFolderRecord, LocalItemKind, LocalItemRecord, LocalPlaylistRecord,
+    OfflineAssetKind, OfflineCacheEntry, PlaybackStateRecord, ServerLinkRecord,
+};
+use crate::error::MobileCoreError;
+use crate::mtproto::{MOBILE_DEVICE_MODEL, MobileProxyRoute};
+use crate::offline_cache::{CacheUsage, ReconcileReport};
+use crate::vault::{
+    KeyWrap, MetadataEnvelope, ProtectedMetadata, RecoveryKit, VaultContext, VaultEnvelope, VaultScope,
+    change_vault_password, create_recovery_kit, create_vault, decrypt_contents, decrypt_metadata, encrypt_contents,
+    encrypt_metadata, read_recovery_kit, unlock_vault, unlock_vault_with_recovery,
+};
+
+#[derive(Debug, thiserror::Error, uniffi::Error)]
+pub enum FfiError {
+    #[error("{message}")]
+    Crypto { message: String },
+    #[error("{message}")]
+    InvalidInput { message: String },
+    #[error("cache budget exceeded: need {required_bytes}, available {available_bytes}")]
+    BudgetExceeded { required_bytes: u64, available_bytes: u64 },
+    #[error("{message}")]
+    PowerPolicyBlocked { message: String },
+    #[error("integrity mismatch: expected {expected}, got {actual}")]
+    IntegrityMismatch { expected: String, actual: String },
+    #[error("{message}")]
+    NotFound { message: String },
+    #[error("{message}")]
+    Storage { message: String },
+}
+
+impl From<MobileCoreError> for FfiError {
+    fn from(err: MobileCoreError) -> Self {
+        match err {
+            MobileCoreError::Crypto(message) => Self::Crypto { message },
+            MobileCoreError::InvalidInput(message) => Self::InvalidInput { message },
+            MobileCoreError::BudgetExceeded {
+                required_bytes,
+                available_bytes,
+            } => Self::BudgetExceeded {
+                required_bytes,
+                available_bytes,
+            },
+            MobileCoreError::PowerPolicyBlocked(message) => Self::PowerPolicyBlocked { message },
+            MobileCoreError::IntegrityMismatch { expected, actual } => Self::IntegrityMismatch { expected, actual },
+            MobileCoreError::NotFound(message) => Self::NotFound { message },
+            other => Self::Storage {
+                message: other.to_string(),
+            },
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, uniffi::Enum)]
+pub enum FfiPlatform {
+    Android,
+    Ios,
+}
+
+impl From<FfiPlatform> for MobilePlatform {
+    fn from(value: FfiPlatform) -> Self {
+        match value {
+            FfiPlatform::Android => Self::Android,
+            FfiPlatform::Ios => Self::Ios,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, uniffi::Enum)]
+pub enum FfiWorkload {
+    InteractivePlayback,
+    UserDownload,
+    CameraBackup,
+    OfflinePlaylistSync,
+    MeshLanTransfer,
+    MeshBackgroundHost,
+}
+
+impl From<FfiWorkload> for MobileWorkload {
+    fn from(value: FfiWorkload) -> Self {
+        match value {
+            FfiWorkload::InteractivePlayback => Self::InteractivePlayback,
+            FfiWorkload::UserDownload => Self::UserDownload,
+            FfiWorkload::CameraBackup => Self::CameraBackup,
+            FfiWorkload::OfflinePlaylistSync => Self::OfflinePlaylistSync,
+            FfiWorkload::MeshLanTransfer => Self::MeshLanTransfer,
+            FfiWorkload::MeshBackgroundHost => Self::MeshBackgroundHost,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, uniffi::Record)]
+pub struct FfiPowerState {
+    pub on_wifi: bool,
+    pub battery_percent: u8,
+    pub charging: bool,
+    pub active_transfers: u32,
+}
+
+impl From<FfiPowerState> for DevicePowerState {
+    fn from(value: FfiPowerState) -> Self {
+        Self {
+            on_wifi: value.on_wifi,
+            battery_percent: value.battery_percent,
+            charging: value.charging,
+            active_transfers: value.active_transfers as usize,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, uniffi::Enum)]
+pub enum FfiDriveKind {
+    PersonalAccount,
+    BotToken,
+    PrivateChannel,
+    MeshPeer,
+    LocalFolder,
+}
+
+impl From<FfiDriveKind> for LocalDriveKind {
+    fn from(value: FfiDriveKind) -> Self {
+        match value {
+            FfiDriveKind::PersonalAccount => Self::PersonalAccount,
+            FfiDriveKind::BotToken => Self::BotToken,
+            FfiDriveKind::PrivateChannel => Self::PrivateChannel,
+            FfiDriveKind::MeshPeer => Self::MeshPeer,
+            FfiDriveKind::LocalFolder => Self::LocalFolder,
+        }
+    }
+}
+
+impl From<LocalDriveKind> for FfiDriveKind {
+    fn from(value: LocalDriveKind) -> Self {
+        match value {
+            LocalDriveKind::PersonalAccount => Self::PersonalAccount,
+            LocalDriveKind::BotToken => Self::BotToken,
+            LocalDriveKind::PrivateChannel => Self::PrivateChannel,
+            LocalDriveKind::MeshPeer => Self::MeshPeer,
+            LocalDriveKind::LocalFolder => Self::LocalFolder,
+        }
+    }
+}
+
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct FfiDrive {
+    pub id: String,
+    pub kind: FfiDriveKind,
+    pub label: String,
+    pub session_label: String,
+    pub keystore_alias: String,
+    pub telegram_peer_id: Option<String>,
+    pub proxy_url: Option<String>,
+    pub enabled: bool,
+    pub created_at_unix: i64,
+    pub updated_at_unix: i64,
+}
+
+impl From<FfiDrive> for LocalDriveRecord {
+    fn from(d: FfiDrive) -> Self {
+        Self {
+            id: d.id,
+            kind: d.kind.into(),
+            label: d.label,
+            session_label: d.session_label,
+            keystore_alias: d.keystore_alias,
+            telegram_peer_id: d.telegram_peer_id,
+            proxy_url: d.proxy_url,
+            enabled: d.enabled,
+            created_at_unix: d.created_at_unix,
+            updated_at_unix: d.updated_at_unix,
+        }
+    }
+}
+
+impl From<LocalDriveRecord> for FfiDrive {
+    fn from(d: LocalDriveRecord) -> Self {
+        Self {
+            id: d.id,
+            kind: d.kind.into(),
+            label: d.label,
+            session_label: d.session_label,
+            keystore_alias: d.keystore_alias,
+            telegram_peer_id: d.telegram_peer_id,
+            proxy_url: d.proxy_url,
+            enabled: d.enabled,
+            created_at_unix: d.created_at_unix,
+            updated_at_unix: d.updated_at_unix,
+        }
+    }
+}
+
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct FfiFolder {
+    pub id: String,
+    pub drive_id: String,
+    pub parent_id: Option<String>,
+    pub name: String,
+    pub created_at_unix: i64,
+    pub updated_at_unix: i64,
+}
+
+impl From<FfiFolder> for LocalFolderRecord {
+    fn from(f: FfiFolder) -> Self {
+        Self {
+            id: f.id,
+            drive_id: f.drive_id,
+            parent_id: f.parent_id,
+            name: f.name,
+            created_at_unix: f.created_at_unix,
+            updated_at_unix: f.updated_at_unix,
+        }
+    }
+}
+
+impl From<LocalFolderRecord> for FfiFolder {
+    fn from(f: LocalFolderRecord) -> Self {
+        Self {
+            id: f.id,
+            drive_id: f.drive_id,
+            parent_id: f.parent_id,
+            name: f.name,
+            created_at_unix: f.created_at_unix,
+            updated_at_unix: f.updated_at_unix,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, uniffi::Enum)]
+pub enum FfiItemKind {
+    File,
+    Audio,
+    Image,
+    Video,
+}
+
+impl From<FfiItemKind> for LocalItemKind {
+    fn from(value: FfiItemKind) -> Self {
+        match value {
+            FfiItemKind::File => Self::File,
+            FfiItemKind::Audio => Self::Audio,
+            FfiItemKind::Image => Self::Image,
+            FfiItemKind::Video => Self::Video,
+        }
+    }
+}
+
+impl From<LocalItemKind> for FfiItemKind {
+    fn from(value: LocalItemKind) -> Self {
+        match value {
+            LocalItemKind::File => Self::File,
+            LocalItemKind::Audio => Self::Audio,
+            LocalItemKind::Image => Self::Image,
+            LocalItemKind::Video => Self::Video,
+        }
+    }
+}
+
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct FfiItem {
+    pub id: String,
+    pub drive_id: String,
+    pub folder_id: Option<String>,
+    pub kind: FfiItemKind,
+    pub name: String,
+    pub mime_type: String,
+    pub size_bytes: u64,
+    pub sha256_hex: String,
+    pub is_protected: bool,
+    pub protected_header_b64: Option<String>,
+    pub protected_metadata_json: Option<String>,
+    pub remote_locator_json: Option<String>,
+    pub favorite: bool,
+    pub rating: Option<u8>,
+    pub play_count: u64,
+    pub duration_secs: Option<u64>,
+    pub artist: Option<String>,
+    pub album: Option<String>,
+    pub captured_at_unix: Option<i64>,
+    pub created_at_unix: i64,
+    pub updated_at_unix: i64,
+    pub trashed_at_unix: Option<i64>,
+}
+
+impl From<FfiItem> for LocalItemRecord {
+    fn from(i: FfiItem) -> Self {
+        Self {
+            id: i.id,
+            drive_id: i.drive_id,
+            folder_id: i.folder_id,
+            kind: i.kind.into(),
+            name: i.name,
+            mime_type: i.mime_type,
+            size_bytes: i.size_bytes,
+            sha256_hex: i.sha256_hex,
+            is_protected: i.is_protected,
+            protected_header_b64: i.protected_header_b64,
+            protected_metadata_json: i.protected_metadata_json,
+            remote_locator_json: i.remote_locator_json,
+            favorite: i.favorite,
+            rating: i.rating,
+            play_count: i.play_count,
+            duration_secs: i.duration_secs,
+            artist: i.artist,
+            album: i.album,
+            captured_at_unix: i.captured_at_unix,
+            created_at_unix: i.created_at_unix,
+            updated_at_unix: i.updated_at_unix,
+            trashed_at_unix: i.trashed_at_unix,
+        }
+    }
+}
+
+impl From<LocalItemRecord> for FfiItem {
+    fn from(i: LocalItemRecord) -> Self {
+        Self {
+            id: i.id,
+            drive_id: i.drive_id,
+            folder_id: i.folder_id,
+            kind: i.kind.into(),
+            name: i.name,
+            mime_type: i.mime_type,
+            size_bytes: i.size_bytes,
+            sha256_hex: i.sha256_hex,
+            is_protected: i.is_protected,
+            protected_header_b64: i.protected_header_b64,
+            protected_metadata_json: i.protected_metadata_json,
+            remote_locator_json: i.remote_locator_json,
+            favorite: i.favorite,
+            rating: i.rating,
+            play_count: i.play_count,
+            duration_secs: i.duration_secs,
+            artist: i.artist,
+            album: i.album,
+            captured_at_unix: i.captured_at_unix,
+            created_at_unix: i.created_at_unix,
+            updated_at_unix: i.updated_at_unix,
+            trashed_at_unix: i.trashed_at_unix,
+        }
+    }
+}
+
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct FfiPlaylist {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub created_at_unix: i64,
+    pub updated_at_unix: i64,
+}
+
+impl From<LocalPlaylistRecord> for FfiPlaylist {
+    fn from(p: LocalPlaylistRecord) -> Self {
+        Self {
+            id: p.id,
+            name: p.name,
+            description: p.description,
+            created_at_unix: p.created_at_unix,
+            updated_at_unix: p.updated_at_unix,
+        }
+    }
+}
+
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct FfiPlaybackState {
+    pub current_item_id: Option<String>,
+    pub position_ms: u64,
+    pub queue: Vec<String>,
+    pub updated_at_unix: i64,
+}
+
+impl From<PlaybackStateRecord> for FfiPlaybackState {
+    fn from(p: PlaybackStateRecord) -> Self {
+        Self {
+            current_item_id: p.current_item_id,
+            position_ms: p.position_ms,
+            queue: p.queue,
+            updated_at_unix: p.updated_at_unix,
+        }
+    }
+}
+
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct FfiServerLink {
+    pub server_url: String,
+    pub user_id: String,
+    pub token_keystore_alias: String,
+    pub connected_at_unix: i64,
+}
+
+impl From<ServerLinkRecord> for FfiServerLink {
+    fn from(s: ServerLinkRecord) -> Self {
+        Self {
+            server_url: s.server_url,
+            user_id: s.user_id,
+            token_keystore_alias: s.token_keystore_alias,
+            connected_at_unix: s.connected_at_unix,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, uniffi::Enum)]
+pub enum FfiOfflineAssetKind {
+    File,
+    MusicTrack,
+    GalleryMedia,
+}
+
+impl From<FfiOfflineAssetKind> for OfflineAssetKind {
+    fn from(k: FfiOfflineAssetKind) -> Self {
+        match k {
+            FfiOfflineAssetKind::File => Self::File,
+            FfiOfflineAssetKind::MusicTrack => Self::MusicTrack,
+            FfiOfflineAssetKind::GalleryMedia => Self::GalleryMedia,
+        }
+    }
+}
+
+impl From<OfflineAssetKind> for FfiOfflineAssetKind {
+    fn from(k: OfflineAssetKind) -> Self {
+        match k {
+            OfflineAssetKind::File => Self::File,
+            OfflineAssetKind::MusicTrack => Self::MusicTrack,
+            OfflineAssetKind::GalleryMedia => Self::GalleryMedia,
+        }
+    }
+}
+
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct FfiCacheEntry {
+    pub cache_key: String,
+    pub owner_scope: String,
+    pub kind: FfiOfflineAssetKind,
+    pub blob_name: String,
+    pub size_bytes: u64,
+    pub sha256_hex: String,
+    pub pinned: bool,
+    pub created_at_unix: i64,
+    pub last_accessed_at_unix: i64,
+}
+
+impl From<OfflineCacheEntry> for FfiCacheEntry {
+    fn from(e: OfflineCacheEntry) -> Self {
+        Self {
+            cache_key: e.cache_key,
+            owner_scope: e.owner_scope,
+            kind: e.kind.into(),
+            blob_name: e.blob_name,
+            size_bytes: e.size_bytes,
+            sha256_hex: e.sha256_hex,
+            pinned: e.pinned,
+            created_at_unix: e.created_at_unix,
+            last_accessed_at_unix: e.last_accessed_at_unix,
+        }
+    }
+}
+
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct FfiCacheUsage {
+    pub used_bytes: u64,
+    pub pinned_bytes: u64,
+    pub budget_bytes: u64,
+    pub entry_count: u64,
+}
+
+impl From<CacheUsage> for FfiCacheUsage {
+    fn from(u: CacheUsage) -> Self {
+        Self {
+            used_bytes: u.used_bytes,
+            pinned_bytes: u.pinned_bytes,
+            budget_bytes: u.budget_bytes,
+            entry_count: u.entry_count as u64,
+        }
+    }
+}
+
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct FfiReconcileReport {
+    pub removed_temp_files: u64,
+    pub removed_orphan_blobs: u64,
+    pub removed_stale_rows: u64,
+}
+
+impl From<ReconcileReport> for FfiReconcileReport {
+    fn from(r: ReconcileReport) -> Self {
+        Self {
+            removed_temp_files: r.removed_temp_files as u64,
+            removed_orphan_blobs: r.removed_orphan_blobs as u64,
+            removed_stale_rows: r.removed_stale_rows as u64,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, uniffi::Enum)]
+pub enum FfiVaultScope {
+    Connection,
+    ManagedDrive,
+}
+
+impl From<FfiVaultScope> for VaultScope {
+    fn from(s: FfiVaultScope) -> Self {
+        match s {
+            FfiVaultScope::Connection => Self::Connection,
+            FfiVaultScope::ManagedDrive => Self::ManagedDrive,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, uniffi::Record)]
+pub struct FfiVaultContext {
+    pub user_id: u64,
+    pub connection_id: u64,
+    pub scope: FfiVaultScope,
+}
+
+impl From<FfiVaultContext> for VaultContext {
+    fn from(c: FfiVaultContext) -> Self {
+        match c.scope {
+            FfiVaultScope::Connection => Self::connection(c.user_id, c.connection_id),
+            FfiVaultScope::ManagedDrive => Self::managed_drive(c.user_id, c.connection_id),
+        }
+    }
+}
+
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct FfiKeyWrap {
+    pub iv: String,
+    pub ciphertext: String,
+}
+
+impl From<FfiKeyWrap> for KeyWrap {
+    fn from(w: FfiKeyWrap) -> Self {
+        Self {
+            iv: w.iv,
+            ciphertext: w.ciphertext,
+        }
+    }
+}
+
+impl From<KeyWrap> for FfiKeyWrap {
+    fn from(w: KeyWrap) -> Self {
+        Self {
+            iv: w.iv,
+            ciphertext: w.ciphertext,
+        }
+    }
+}
+
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct FfiVaultEnvelope {
+    pub version: u32,
+    pub salt: String,
+    pub iterations: u32,
+    pub password: FfiKeyWrap,
+    pub recovery: FfiKeyWrap,
+}
+
+impl From<FfiVaultEnvelope> for VaultEnvelope {
+    fn from(e: FfiVaultEnvelope) -> Self {
+        Self {
+            version: e.version,
+            salt: e.salt,
+            iterations: e.iterations,
+            password: e.password.into(),
+            recovery: e.recovery.into(),
+        }
+    }
+}
+
+impl From<VaultEnvelope> for FfiVaultEnvelope {
+    fn from(e: VaultEnvelope) -> Self {
+        Self {
+            version: e.version,
+            salt: e.salt,
+            iterations: e.iterations,
+            password: e.password.into(),
+            recovery: e.recovery.into(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct FfiCreatedVault {
+    pub envelope: FfiVaultEnvelope,
+    pub recovery_secret: String,
+}
+
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct FfiRecoveryKit {
+    pub format: String,
+    pub user_id: u64,
+    pub connection_id: u64,
+    pub scope: FfiVaultScope,
+    pub recovery_secret: String,
+    pub envelope: FfiVaultEnvelope,
+}
+
+impl From<RecoveryKit> for FfiRecoveryKit {
+    fn from(k: RecoveryKit) -> Self {
+        Self {
+            format: k.format,
+            user_id: k.user_id,
+            connection_id: k.connection_id,
+            scope: match k.scope {
+                Some(VaultScope::ManagedDrive) => FfiVaultScope::ManagedDrive,
+                _ => FfiVaultScope::Connection,
+            },
+            recovery_secret: k.recovery_secret,
+            envelope: k.envelope.into(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct FfiEncryptedFile {
+    pub header: Vec<u8>,
+    pub ciphertext: Vec<u8>,
+    pub expected_sha256: String,
+}
+
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct FfiProtectedMetadata {
+    pub name: String,
+    pub mime: String,
+    pub tags: Vec<String>,
+    pub description: String,
+}
+
+impl From<FfiProtectedMetadata> for ProtectedMetadata {
+    fn from(m: FfiProtectedMetadata) -> Self {
+        Self {
+            name: m.name,
+            mime: m.mime,
+            tags: m.tags,
+            description: m.description,
+        }
+    }
+}
+
+impl From<ProtectedMetadata> for FfiProtectedMetadata {
+    fn from(m: ProtectedMetadata) -> Self {
+        Self {
+            name: m.name,
+            mime: m.mime,
+            tags: m.tags,
+            description: m.description,
+        }
+    }
+}
+
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct FfiMetadataEnvelope {
+    pub version: u32,
+    pub salt: String,
+    pub iv: String,
+    pub ciphertext: String,
+}
+
+impl From<FfiMetadataEnvelope> for MetadataEnvelope {
+    fn from(e: FfiMetadataEnvelope) -> Self {
+        Self {
+            version: e.version,
+            salt: e.salt,
+            iv: e.iv,
+            ciphertext: e.ciphertext,
+        }
+    }
+}
+
+impl From<MetadataEnvelope> for FfiMetadataEnvelope {
+    fn from(e: MetadataEnvelope) -> Self {
+        Self {
+            version: e.version,
+            salt: e.salt,
+            iv: e.iv,
+            ciphertext: e.ciphertext,
+        }
+    }
+}
+
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct FfiValidatedProxy {
+    pub kind: String,
+    pub host: String,
+    pub port: u16,
+    pub has_auth: bool,
+}
+
+#[uniffi::export]
+pub fn mobile_device_model() -> String {
+    MOBILE_DEVICE_MODEL.to_owned()
+}
+
+#[uniffi::export]
+pub fn validate_proxy_route(raw_url: String) -> Result<FfiValidatedProxy, FfiError> {
+    let parsed = MobileProxyRoute::parse(&raw_url)?;
+    match parsed {
+        MobileProxyRoute::Socks5 {
+            host,
+            port,
+            username,
+            password,
+        } => Ok(FfiValidatedProxy {
+            kind: "socks5".to_owned(),
+            host,
+            port,
+            has_auth: username.is_some() || password.is_some(),
+        }),
+        MobileProxyRoute::HttpConnect {
+            host,
+            port,
+            username,
+            password,
+        } => Ok(FfiValidatedProxy {
+            kind: "http_connect".to_owned(),
+            host,
+            port,
+            has_auth: username.is_some() || password.is_some(),
+        }),
+        MobileProxyRoute::DirectOrSystemVpn => Err(FfiError::InvalidInput {
+            message: "Direct route rejected for proxy validation.".to_owned(),
+        }),
+    }
+}
+
+#[uniffi::export]
+pub fn vault_create(password: String, context: FfiVaultContext) -> Result<FfiCreatedVault, FfiError> {
+    let created = create_vault(&password, &context.into())?;
+    Ok(FfiCreatedVault {
+        envelope: created.envelope.into(),
+        recovery_secret: created.recovery_secret,
+    })
+}
+
+#[uniffi::export]
+pub fn vault_change_password(
+    envelope: FfiVaultEnvelope,
+    credential: String,
+    new_password: String,
+    context: FfiVaultContext,
+    is_recovery: bool,
+) -> Result<FfiVaultEnvelope, FfiError> {
+    let updated = change_vault_password(
+        &envelope.into(),
+        &credential,
+        &new_password,
+        &context.into(),
+        is_recovery,
+    )?;
+    Ok(updated.into())
+}
+
+#[uniffi::export]
+pub fn vault_create_recovery_kit(
+    envelope: FfiVaultEnvelope,
+    credential: String,
+    context: FfiVaultContext,
+    is_recovery: bool,
+) -> Result<FfiRecoveryKit, FfiError> {
+    let kit = create_recovery_kit(&envelope.into(), &credential, &context.into(), is_recovery)?;
+    Ok(kit.into())
+}
+
+#[uniffi::export]
+pub fn vault_read_recovery_kit(contents_json: String, context: FfiVaultContext) -> Result<String, FfiError> {
+    Ok(read_recovery_kit(&contents_json, &context.into())?)
+}
+
+fn open_vault_key(
+    envelope: FfiVaultEnvelope,
+    credential: String,
+    context: &VaultContext,
+    is_recovery: bool,
+) -> Result<crate::vault::VaultKey, FfiError> {
+    let env: VaultEnvelope = envelope.into();
+    let key = if is_recovery {
+        unlock_vault_with_recovery(&env, &credential, context)?
+    } else {
+        unlock_vault(&env, &credential, context)?
+    };
+    Ok(key)
+}
+
+#[uniffi::export]
+pub fn vault_encrypt_file(
+    envelope: FfiVaultEnvelope,
+    credential: String,
+    context: FfiVaultContext,
+    is_recovery: bool,
+    plaintext: Vec<u8>,
+) -> Result<FfiEncryptedFile, FfiError> {
+    let ctx: VaultContext = context.into();
+    let key = open_vault_key(envelope, credential, &ctx, is_recovery)?;
+    let encrypted = encrypt_contents(&plaintext, &key, &ctx)?;
+    Ok(FfiEncryptedFile {
+        header: encrypted.header.to_vec(),
+        ciphertext: encrypted.ciphertext,
+        expected_sha256: encrypted.expected_sha256,
+    })
+}
+
+#[uniffi::export]
+pub fn vault_decrypt_file(
+    envelope: FfiVaultEnvelope,
+    credential: String,
+    context: FfiVaultContext,
+    is_recovery: bool,
+    ciphertext: Vec<u8>,
+) -> Result<Vec<u8>, FfiError> {
+    let ctx: VaultContext = context.into();
+    let key = open_vault_key(envelope, credential, &ctx, is_recovery)?;
+    Ok(decrypt_contents(&ciphertext, &key, &ctx)?)
+}
+
+#[uniffi::export]
+pub fn vault_encrypt_metadata(
+    envelope: FfiVaultEnvelope,
+    credential: String,
+    context: FfiVaultContext,
+    is_recovery: bool,
+    identity: String,
+    metadata: FfiProtectedMetadata,
+) -> Result<FfiMetadataEnvelope, FfiError> {
+    let ctx: VaultContext = context.into();
+    let key = open_vault_key(envelope, credential, &ctx, is_recovery)?;
+    Ok(encrypt_metadata(&metadata.into(), &key, &ctx, &identity)?.into())
+}
+
+#[uniffi::export]
+pub fn vault_decrypt_metadata(
+    envelope: FfiVaultEnvelope,
+    credential: String,
+    context: FfiVaultContext,
+    is_recovery: bool,
+    identity: String,
+    metadata_envelope: FfiMetadataEnvelope,
+) -> Result<FfiProtectedMetadata, FfiError> {
+    let ctx: VaultContext = context.into();
+    let key = open_vault_key(envelope, credential, &ctx, is_recovery)?;
+    Ok(decrypt_metadata(&metadata_envelope.into(), &key, &ctx, &identity)?.into())
+}
+
+#[derive(uniffi::Object)]
+pub struct MobileCoreHandle {
+    inner: Mutex<MobileCore>,
+}
+
+impl MobileCoreHandle {
+    fn lock(&self) -> Result<std::sync::MutexGuard<'_, MobileCore>, FfiError> {
+        self.inner.lock().map_err(|_| FfiError::Storage {
+            message: "mobile core lock poisoned".to_owned(),
+        })
+    }
+}
+
+#[uniffi::export]
+impl MobileCoreHandle {
+    #[uniffi::constructor]
+    pub fn open(data_dir: String, cache_budget_bytes: u64, platform: FfiPlatform) -> Result<Arc<Self>, FfiError> {
+        let core = MobileCore::open(data_dir, cache_budget_bytes, platform.into())?;
+        Ok(Arc::new(Self {
+            inner: Mutex::new(core),
+        }))
+    }
+
+    pub fn upsert_drive(&self, drive: FfiDrive) -> Result<(), FfiError> {
+        let core = self.lock()?;
+        core.catalog.upsert_drive(&drive.into())?;
+        Ok(())
+    }
+
+    pub fn list_drives(&self) -> Result<Vec<FfiDrive>, FfiError> {
+        let core = self.lock()?;
+        Ok(core.catalog.list_drives()?.into_iter().map(Into::into).collect())
+    }
+
+    pub fn delete_drive(&self, drive_id: String) -> Result<bool, FfiError> {
+        let core = self.lock()?;
+        Ok(core.catalog.delete_drive(&drive_id)?)
+    }
+
+    pub fn upsert_folder(&self, folder: FfiFolder) -> Result<(), FfiError> {
+        let core = self.lock()?;
+        core.catalog.upsert_folder(&folder.into())?;
+        Ok(())
+    }
+
+    pub fn list_folders(&self, drive_id: String, parent_id: Option<String>) -> Result<Vec<FfiFolder>, FfiError> {
+        let core = self.lock()?;
+        Ok(core
+            .catalog
+            .list_folders(&drive_id, parent_id.as_deref())?
+            .into_iter()
+            .map(Into::into)
+            .collect())
+    }
+
+    pub fn upsert_item(&self, item: FfiItem) -> Result<(), FfiError> {
+        let core = self.lock()?;
+        core.catalog.upsert_item(&item.into())?;
+        Ok(())
+    }
+
+    pub fn get_item(&self, item_id: String) -> Result<Option<FfiItem>, FfiError> {
+        let core = self.lock()?;
+        Ok(core.catalog.get_item(&item_id)?.map(Into::into))
+    }
+
+    pub fn list_items(
+        &self,
+        drive_id: String,
+        folder_id: Option<String>,
+        include_trashed: bool,
+    ) -> Result<Vec<FfiItem>, FfiError> {
+        let core = self.lock()?;
+        Ok(core
+            .catalog
+            .list_items(&drive_id, folder_id.as_deref(), include_trashed)?
+            .into_iter()
+            .map(Into::into)
+            .collect())
+    }
+
+    pub fn search_items(
+        &self,
+        query: String,
+        drive_id_filter: Option<String>,
+        kind_filter: Option<FfiItemKind>,
+    ) -> Result<Vec<FfiItem>, FfiError> {
+        let core = self.lock()?;
+        Ok(core
+            .catalog
+            .search_items(&query, drive_id_filter.as_deref(), kind_filter.map(Into::into))?
+            .into_iter()
+            .map(Into::into)
+            .collect())
+    }
+
+    pub fn list_protected_items(&self, drive_id: String) -> Result<Vec<FfiItem>, FfiError> {
+        let core = self.lock()?;
+        Ok(core
+            .catalog
+            .list_protected_items(&drive_id)?
+            .into_iter()
+            .map(Into::into)
+            .collect())
+    }
+
+    pub fn set_item_favorite(&self, item_id: String, favorite: bool) -> Result<(), FfiError> {
+        let core = self.lock()?;
+        core.catalog.set_item_favorite(&item_id, favorite)?;
+        Ok(())
+    }
+
+    pub fn set_item_rating(&self, item_id: String, rating: Option<u8>) -> Result<(), FfiError> {
+        let core = self.lock()?;
+        core.catalog.set_item_rating(&item_id, rating)?;
+        Ok(())
+    }
+
+    pub fn record_item_play(&self, item_id: String) -> Result<u64, FfiError> {
+        let core = self.lock()?;
+        Ok(core.catalog.record_item_play(&item_id)?)
+    }
+
+    pub fn set_item_tags(&self, item_id: String, tags: Vec<String>) -> Result<(), FfiError> {
+        let mut core = self.lock()?;
+        core.catalog.set_item_tags(&item_id, &tags)?;
+        Ok(())
+    }
+
+    pub fn list_item_tags(&self, item_id: String) -> Result<Vec<String>, FfiError> {
+        let core = self.lock()?;
+        Ok(core.catalog.list_item_tags(&item_id)?)
+    }
+
+    pub fn create_playlist(&self, id: String, name: String, description: String) -> Result<FfiPlaylist, FfiError> {
+        let core = self.lock()?;
+        Ok(core.catalog.create_playlist(&id, &name, &description)?.into())
+    }
+
+    pub fn set_playlist_items(&self, playlist_id: String, item_ids: Vec<String>) -> Result<(), FfiError> {
+        let mut core = self.lock()?;
+        core.catalog.set_playlist_items(&playlist_id, &item_ids)?;
+        Ok(())
+    }
+
+    pub fn list_playlists(&self) -> Result<Vec<FfiPlaylist>, FfiError> {
+        let core = self.lock()?;
+        Ok(core.catalog.list_playlists()?.into_iter().map(Into::into).collect())
+    }
+
+    pub fn get_playlist_items(&self, playlist_id: String) -> Result<Vec<FfiItem>, FfiError> {
+        let core = self.lock()?;
+        Ok(core
+            .catalog
+            .get_playlist_items(&playlist_id)?
+            .into_iter()
+            .map(Into::into)
+            .collect())
+    }
+
+    pub fn save_playback_state(
+        &self,
+        current_item_id: Option<String>,
+        position_ms: u64,
+        queue: Vec<String>,
+    ) -> Result<(), FfiError> {
+        let core = self.lock()?;
+        core.catalog
+            .save_playback_state(current_item_id.as_deref(), position_ms, &queue)?;
+        Ok(())
+    }
+
+    pub fn load_playback_state(&self) -> Result<Option<FfiPlaybackState>, FfiError> {
+        let core = self.lock()?;
+        Ok(core.catalog.load_playback_state()?.map(Into::into))
+    }
+
+    pub fn save_server_link(
+        &self,
+        server_url: String,
+        user_id: String,
+        token_keystore_alias: String,
+    ) -> Result<(), FfiError> {
+        let core = self.lock()?;
+        core.catalog
+            .save_server_link(&server_url, &user_id, &token_keystore_alias)?;
+        Ok(())
+    }
+
+    pub fn load_server_link(&self) -> Result<Option<FfiServerLink>, FfiError> {
+        let core = self.lock()?;
+        Ok(core.catalog.load_server_link()?.map(Into::into))
+    }
+
+    pub fn disconnect_server_link(&self) -> Result<bool, FfiError> {
+        let core = self.lock()?;
+        Ok(core.catalog.disconnect_server_link()?)
+    }
+
+    pub fn check_workload(&self, workload: FfiWorkload, state: FfiPowerState) -> Result<(), FfiError> {
+        let core = self.lock()?;
+        core.budget
+            .check_workload(core.platform, workload.into(), state.into())?;
+        Ok(())
+    }
+
+    pub fn recommended_wake_interval_secs(&self, state: FfiPowerState) -> Result<u64, FfiError> {
+        let core = self.lock()?;
+        Ok(core.budget.recommended_wake_interval_secs(state.into()))
+    }
+
+    pub fn should_hold_foreground_service(&self, state: FfiPowerState) -> Result<bool, FfiError> {
+        let core = self.lock()?;
+        Ok(core.budget.should_hold_foreground_service(state.into()))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn store_offline_file(
+        &self,
+        owner_scope: String,
+        cache_key: String,
+        kind: FfiOfflineAssetKind,
+        expected_sha256_hex: String,
+        expected_size_bytes: u64,
+        pinned: bool,
+        source_path: String,
+    ) -> Result<FfiCacheEntry, FfiError> {
+        let core = self.lock()?;
+        let mut file = File::open(&source_path).map_err(|err| FfiError::Storage {
+            message: format!("failed to open offline source file: {err}"),
+        })?;
+        let entry = core.cache.store_from_reader(
+            &core.catalog,
+            &owner_scope,
+            &cache_key,
+            kind.into(),
+            &expected_sha256_hex,
+            expected_size_bytes,
+            pinned,
+            &mut file,
+        )?;
+        Ok(entry.into())
+    }
+
+    pub fn verify_offline_file(&self, owner_scope: String, cache_key: String) -> Result<String, FfiError> {
+        let core = self.lock()?;
+        let path = core
+            .cache
+            .verify_and_get_path(&core.catalog, &owner_scope, &cache_key)?;
+        Ok(path.to_string_lossy().into_owned())
+    }
+
+    pub fn set_offline_pinned(&self, owner_scope: String, cache_key: String, pinned: bool) -> Result<bool, FfiError> {
+        let core = self.lock()?;
+        Ok(core.cache.set_pinned(&core.catalog, &owner_scope, &cache_key, pinned)?)
+    }
+
+    pub fn remove_offline_file(&self, owner_scope: String, cache_key: String) -> Result<bool, FfiError> {
+        let core = self.lock()?;
+        Ok(core.cache.remove(&core.catalog, &owner_scope, &cache_key)?)
+    }
+
+    pub fn cache_usage(&self) -> Result<FfiCacheUsage, FfiError> {
+        let core = self.lock()?;
+        Ok(core.cache.usage(&core.catalog)?.into())
+    }
+
+    pub fn reconcile_cache(&self) -> Result<FfiReconcileReport, FfiError> {
+        let core = self.lock()?;
+        Ok(core.cache.reconcile(&core.catalog)?.into())
+    }
+}

@@ -62,9 +62,9 @@ When a file lives only in a user's *local* Telegram drive and the RoxiFile serve
 ### Shared Rust Core & UI Stack Decision Gate
 
 - **Shared Rust Core (`roxifile-mobile-core`):** Consolidate `roxifile-mesh-core`, on-device `grammers-client`, `ROXIF001` cryptography, local SQLite catalog/verification, and API v1 sync into a single workspace crate. Expose typed bindings via **UniFFI** (or `flutter_rust_bridge`) rather than scaling manual JSON `extern "C"` C-ABI shims.
-- **UI Stack Decision Gate (resolve before M2 kickoff):**
-  - *Option A — Flutter (Android + iOS simultaneously):* Single codebase over the Rust core, strong RTL/Persian layout support, mature background audio plugins (`just_audio` / `audio_service`), and consistent cross-platform UX.
-  - *Option B — Android-first Native (Kotlin + Jetpack Compose + Media3):* Extends the existing [clients/android-agent](../clients/android-agent/README.md) codebase for maximum control over Doze, SAF, foreground services, and small APK footprint, followed by SwiftUI on iOS over the same Rust/UniFFI core.
+- **UI Stack Decision Gate (RESOLVED 2026-12-30 — owner decision):**
+  - **Selected: Option B — Android-first Native (Kotlin + Jetpack Compose + Media3):** Extends the existing [clients/android-agent](../clients/android-agent/README.md) codebase (Android SDK/NDK 29/JDK/Gradle/cargo-ndk already installed) for maximum control over Doze, SAF, foreground services, and small APK footprint, consuming the typed UniFFI bindings from `crates/roxifile-mobile-core`, followed by SwiftUI on iOS over the same UniFFI core (`roxifile_mobile_core.swift` + C header/modulemap verified).
+  - *Not selected:* Option A — Flutter (not installed in the current build environment).
   - *Rejected:* WebView/PWA wrappers (e.g., Capacitor/Tauri Mobile) are excluded for the flagship mobile app due to background audio reliability, large gallery performance, SAF confinement, and Doze constraints.
 - **Honest iOS Background Scope:** iOS does not permit always-on arbitrary background Mesh server daemons. On iOS, scope guarantees to full Local-First client usage, native background audio playback, and foreground/charging-window backups — never promise 24/7 background Mesh hosting on iOS (aligned with `ROXI-21B.16`).
 
