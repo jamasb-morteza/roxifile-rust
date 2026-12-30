@@ -11,7 +11,8 @@ use crate::MobileCore;
 use crate::budget::{MobilePlatform, MobileWorkload};
 use crate::catalog::{
     LocalDriveKind, LocalDriveRecord, LocalFolderRecord, LocalItemKind, LocalItemRecord, LocalPlaylistRecord,
-    OfflineAssetKind, OfflineCacheEntry, PlaybackStateRecord, ServerLinkRecord,
+    OfflineAssetKind, OfflineCacheEntry, PlaybackStateRecord, PlaybackSyncAction, PlaybackSyncDecision,
+    RemoteSyncChange, ServerLinkRecord, SyncApplySummary, SyncCursorRecord,
 };
 use crate::error::MobileCoreError;
 use crate::lan_p2p::{
@@ -19,6 +20,11 @@ use crate::lan_p2p::{
 };
 use crate::mtproto::{MOBILE_DEVICE_MODEL, MobileProxyRoute};
 use crate::offline_cache::{CacheUsage, ReconcileReport};
+use crate::sharing::{
+    ChannelReferenceTarget, ShareDeliveryContext, ShareDeliveryPath, ShareDeliveryPlan, SharePathOption,
+    build_channel_reference_uri as core_build_channel_reference_uri,
+    parse_channel_reference_uri as core_parse_channel_reference_uri, plan_four_path_share as core_plan_four_path_share,
+};
 use crate::vault::{
     KeyWrap, MetadataEnvelope, ProtectedMetadata, RecoveryKit, VaultContext, VaultEnvelope, VaultScope,
     change_vault_password, create_recovery_kit, create_vault, decrypt_contents, decrypt_metadata, decrypt_stream,
@@ -1177,6 +1183,62 @@ impl MobileCoreHandle {
         Ok(core.catalog.disconnect_server_link()?)
     }
 
+    pub fn load_sync_cursor(&self) -> Result<FfiSyncCursor, FfiError> {
+        let core = self.lock()?;
+        Ok(core.catalog.load_sync_cursor()?.into())
+    }
+
+    pub fn apply_remote_sync_delta(
+        &self,
+        next_cursor_unix: i64,
+        changes: Vec<FfiRemoteSyncChange>,
+        device_label: String,
+    ) -> Result<FfiSyncApplySummary, FfiError> {
+        let core = self.lock()?;
+        let native_changes: Vec<RemoteSyncChange> = changes.into_iter().map(Into::into).collect();
+        Ok(core
+            .catalog
+            .apply_remote_sync_delta(next_cursor_unix, &native_changes, &device_label)?
+            .into())
+    }
+
+    pub fn list_remote_catalog_mirror(&self, include_trashed: bool) -> Result<Vec<FfiRemoteSyncChange>, FfiError> {
+        let core = self.lock()?;
+        Ok(core
+            .catalog
+            .list_remote_catalog_mirror(include_trashed)?
+            .into_iter()
+            .map(Into::into)
+            .collect())
+    }
+
+    pub fn reconcile_playback_resume(
+        &self,
+        remote_track_identity: Option<String>,
+        remote_position_ms: u64,
+        remote_queue: Vec<String>,
+        remote_revision: i64,
+        remote_updated_at_unix: i64,
+    ) -> Result<FfiPlaybackSyncDecision, FfiError> {
+        let core = self.lock()?;
+        Ok(core
+            .catalog
+            .reconcile_playback_resume(
+                remote_track_identity.as_deref(),
+                remote_position_ms,
+                &remote_queue,
+                remote_revision,
+                remote_updated_at_unix,
+            )?
+            .into())
+    }
+
+    pub fn mark_playback_revision(&self, revision: i64, device_label: String) -> Result<(), FfiError> {
+        let core = self.lock()?;
+        core.catalog.mark_playback_revision(revision, &device_label)?;
+        Ok(())
+    }
+
     pub fn check_workload(&self, workload: FfiWorkload, state: FfiPowerState) -> Result<(), FfiError> {
         let core = self.lock()?;
         core.budget
@@ -1323,4 +1385,251 @@ pub fn lan_send_file_direct(
         bytes_transferred,
         sha256_hex,
     })
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum FfiShareDeliveryPath {
+    ChannelReference,
+    DirectMeshP2p,
+    CloudShareBridge,
+    ConnectedWebSession,
+}
+
+impl From<ShareDeliveryPath> for FfiShareDeliveryPath {
+    fn from(value: ShareDeliveryPath) -> Self {
+        match value {
+            ShareDeliveryPath::ChannelReference => Self::ChannelReference,
+            ShareDeliveryPath::DirectMeshP2p => Self::DirectMeshP2p,
+            ShareDeliveryPath::CloudShareBridge => Self::CloudShareBridge,
+            ShareDeliveryPath::ConnectedWebSession => Self::ConnectedWebSession,
+        }
+    }
+}
+
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct FfiShareDeliveryContext {
+    pub item_kind: FfiItemKind,
+    pub size_bytes: u64,
+    pub is_protected: bool,
+    pub has_public_channel_locator: bool,
+    pub has_local_cached_blob: bool,
+    pub server_connected: bool,
+    pub has_sharing_write_scope: bool,
+    pub has_cloud_bridge_available: bool,
+    pub has_web_session: bool,
+    pub recipient_offline_24x7: bool,
+    pub recipient_has_roxifile_app: bool,
+    pub platform: FfiPlatform,
+}
+
+impl From<FfiShareDeliveryContext> for ShareDeliveryContext {
+    fn from(c: FfiShareDeliveryContext) -> Self {
+        Self {
+            item_kind: c.item_kind.into(),
+            size_bytes: c.size_bytes,
+            is_protected: c.is_protected,
+            has_public_channel_locator: c.has_public_channel_locator,
+            has_local_cached_blob: c.has_local_cached_blob,
+            server_connected: c.server_connected,
+            has_sharing_write_scope: c.has_sharing_write_scope,
+            has_cloud_bridge_available: c.has_cloud_bridge_available,
+            has_web_session: c.has_web_session,
+            recipient_offline_24x7: c.recipient_offline_24x7,
+            recipient_has_roxifile_app: c.recipient_has_roxifile_app,
+            platform: c.platform.into(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct FfiSharePathOption {
+    pub path: FfiShareDeliveryPath,
+    pub available: bool,
+    pub recommended: bool,
+    pub server_bandwidth_tier: String,
+    pub reason_code: String,
+    pub requires_explicit_opt_in: bool,
+}
+
+impl From<SharePathOption> for FfiSharePathOption {
+    fn from(o: SharePathOption) -> Self {
+        Self {
+            path: o.path.into(),
+            available: o.available,
+            recommended: o.recommended,
+            server_bandwidth_tier: o.server_bandwidth_tier,
+            reason_code: o.reason_code,
+            requires_explicit_opt_in: o.requires_explicit_opt_in,
+        }
+    }
+}
+
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct FfiShareDeliveryPlan {
+    pub recommended: FfiShareDeliveryPath,
+    pub options: Vec<FfiSharePathOption>,
+    pub e2ee_preserved: bool,
+    pub honest_scope_note: String,
+}
+
+impl From<ShareDeliveryPlan> for FfiShareDeliveryPlan {
+    fn from(p: ShareDeliveryPlan) -> Self {
+        Self {
+            recommended: p.recommended.into(),
+            options: p.options.into_iter().map(Into::into).collect(),
+            e2ee_preserved: p.e2ee_preserved,
+            honest_scope_note: p.honest_scope_note,
+        }
+    }
+}
+
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct FfiChannelReferenceTarget {
+    pub peer: String,
+    pub message_id: i64,
+    pub title: Option<String>,
+}
+
+impl From<ChannelReferenceTarget> for FfiChannelReferenceTarget {
+    fn from(t: ChannelReferenceTarget) -> Self {
+        Self {
+            peer: t.peer,
+            message_id: t.message_id,
+            title: t.title,
+        }
+    }
+}
+
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct FfiSyncCursor {
+    pub catalog_cursor_unix: i64,
+    pub playback_revision: i64,
+    pub last_synced_at_unix: i64,
+    pub last_device_label: String,
+}
+
+impl From<SyncCursorRecord> for FfiSyncCursor {
+    fn from(c: SyncCursorRecord) -> Self {
+        Self {
+            catalog_cursor_unix: c.catalog_cursor_unix,
+            playback_revision: c.playback_revision,
+            last_synced_at_unix: c.last_synced_at_unix,
+            last_device_label: c.last_device_label,
+        }
+    }
+}
+
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct FfiRemoteSyncChange {
+    pub remote_id: String,
+    pub kind: String,
+    pub parent_remote_id: Option<String>,
+    pub name: String,
+    pub size_bytes: Option<String>,
+    pub sha256_hex: Option<String>,
+    pub metadata_revision: Option<String>,
+    pub trashed: bool,
+    pub updated_at_unix: i64,
+}
+
+impl From<RemoteSyncChange> for FfiRemoteSyncChange {
+    fn from(c: RemoteSyncChange) -> Self {
+        Self {
+            remote_id: c.remote_id,
+            kind: c.kind,
+            parent_remote_id: c.parent_remote_id,
+            name: c.name,
+            size_bytes: c.size_bytes,
+            sha256_hex: c.sha256_hex,
+            metadata_revision: c.metadata_revision,
+            trashed: c.trashed,
+            updated_at_unix: c.updated_at_unix,
+        }
+    }
+}
+
+impl From<FfiRemoteSyncChange> for RemoteSyncChange {
+    fn from(c: FfiRemoteSyncChange) -> Self {
+        Self {
+            remote_id: c.remote_id,
+            kind: c.kind,
+            parent_remote_id: c.parent_remote_id,
+            name: c.name,
+            size_bytes: c.size_bytes,
+            sha256_hex: c.sha256_hex,
+            metadata_revision: c.metadata_revision,
+            trashed: c.trashed,
+            updated_at_unix: c.updated_at_unix,
+        }
+    }
+}
+
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct FfiSyncApplySummary {
+    pub applied_count: u64,
+    pub next_cursor_unix: i64,
+    pub mirror_total_count: u64,
+}
+
+impl From<SyncApplySummary> for FfiSyncApplySummary {
+    fn from(s: SyncApplySummary) -> Self {
+        Self {
+            applied_count: s.applied_count as u64,
+            next_cursor_unix: s.next_cursor_unix,
+            mirror_total_count: s.mirror_total_count as u64,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum FfiPlaybackSyncAction {
+    AdoptedRemote,
+    PushLocal,
+    UpToDate,
+}
+
+impl From<PlaybackSyncAction> for FfiPlaybackSyncAction {
+    fn from(a: PlaybackSyncAction) -> Self {
+        match a {
+            PlaybackSyncAction::AdoptedRemote => Self::AdoptedRemote,
+            PlaybackSyncAction::PushLocal => Self::PushLocal,
+            PlaybackSyncAction::UpToDate => Self::UpToDate,
+        }
+    }
+}
+
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct FfiPlaybackSyncDecision {
+    pub action: FfiPlaybackSyncAction,
+    pub current_item_id: Option<String>,
+    pub position_ms: u64,
+    pub queue: Vec<String>,
+    pub revision: i64,
+}
+
+impl From<PlaybackSyncDecision> for FfiPlaybackSyncDecision {
+    fn from(d: PlaybackSyncDecision) -> Self {
+        Self {
+            action: d.action.into(),
+            current_item_id: d.current_item_id,
+            position_ms: d.position_ms,
+            queue: d.queue,
+            revision: d.revision,
+        }
+    }
+}
+
+#[uniffi::export]
+pub fn plan_four_path_share(ctx: FfiShareDeliveryContext) -> FfiShareDeliveryPlan {
+    core_plan_four_path_share(&ctx.into()).into()
+}
+
+#[uniffi::export]
+pub fn build_channel_reference_uri(peer: String, message_id: i64, title: Option<String>) -> Result<String, FfiError> {
+    Ok(core_build_channel_reference_uri(&peer, message_id, title.as_deref())?)
+}
+
+#[uniffi::export]
+pub fn parse_channel_reference_uri(uri: String) -> Result<FfiChannelReferenceTarget, FfiError> {
+    Ok(core_parse_channel_reference_uri(&uri)?.into())
 }

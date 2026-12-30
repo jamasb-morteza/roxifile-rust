@@ -118,6 +118,26 @@ CREATE TABLE IF NOT EXISTS offline_cache_entries (
 
 CREATE INDEX IF NOT EXISTS offline_cache_eviction_idx
     ON offline_cache_entries(pinned, last_accessed_at_unix ASC);
+
+CREATE TABLE IF NOT EXISTS sync_cursor_state (
+    id INTEGER PRIMARY KEY CHECK(id = 1),
+    catalog_cursor_unix INTEGER NOT NULL DEFAULT 0,
+    playback_revision INTEGER NOT NULL DEFAULT 0,
+    last_synced_at_unix INTEGER NOT NULL DEFAULT 0,
+    last_device_label TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS remote_catalog_mirror (
+    remote_id TEXT PRIMARY KEY,
+    kind TEXT NOT NULL CHECK(kind IN ('file','directory')),
+    parent_remote_id TEXT,
+    name TEXT NOT NULL,
+    size_bytes INTEGER,
+    sha256_hex TEXT,
+    metadata_revision TEXT,
+    trashed INTEGER NOT NULL DEFAULT 0,
+    updated_at_unix INTEGER NOT NULL
+);
 "#;
 
 pub(crate) fn now_unix() -> i64 {
@@ -298,6 +318,51 @@ pub struct ServerLinkRecord {
     pub user_id: String,
     pub token_keystore_alias: String,
     pub connected_at_unix: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SyncCursorRecord {
+    pub catalog_cursor_unix: i64,
+    pub playback_revision: i64,
+    pub last_synced_at_unix: i64,
+    pub last_device_label: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemoteSyncChange {
+    pub remote_id: String,
+    pub kind: String,
+    pub parent_remote_id: Option<String>,
+    pub name: String,
+    pub size_bytes: Option<String>,
+    pub sha256_hex: Option<String>,
+    pub metadata_revision: Option<String>,
+    pub trashed: bool,
+    pub updated_at_unix: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SyncApplySummary {
+    pub applied_count: usize,
+    pub next_cursor_unix: i64,
+    pub mirror_total_count: usize,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PlaybackSyncAction {
+    AdoptedRemote,
+    PushLocal,
+    UpToDate,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlaybackSyncDecision {
+    pub action: PlaybackSyncAction,
+    pub current_item_id: Option<String>,
+    pub position_ms: u64,
+    pub queue: Vec<String>,
+    pub revision: i64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -997,10 +1062,231 @@ impl MobileCatalog {
             .map_err(Into::into)
     }
 
-    /// Mode B disconnect clears ONLY the optional server link without touching local drives or data.
+    /// Mode B disconnect clears ONLY the optional server link and remote mirror without touching local drives or data.
     pub fn disconnect_server_link(&self) -> MobileResult<bool> {
+        self.conn.execute("DELETE FROM sync_cursor_state", [])?;
+        self.conn.execute("DELETE FROM remote_catalog_mirror", [])?;
         let affected = self.conn.execute("DELETE FROM server_link_state WHERE id = 1", [])?;
         Ok(affected > 0)
+    }
+
+    pub fn load_sync_cursor(&self) -> MobileResult<SyncCursorRecord> {
+        let row = self
+            .conn
+            .query_row(
+                "SELECT catalog_cursor_unix, playback_revision, last_synced_at_unix, last_device_label
+                 FROM sync_cursor_state WHERE id = 1",
+                [],
+                |r| {
+                    Ok(SyncCursorRecord {
+                        catalog_cursor_unix: r.get(0)?,
+                        playback_revision: r.get(1)?,
+                        last_synced_at_unix: r.get(2)?,
+                        last_device_label: r.get(3)?,
+                    })
+                },
+            )
+            .optional()?;
+        Ok(row.unwrap_or(SyncCursorRecord {
+            catalog_cursor_unix: 0,
+            playback_revision: 0,
+            last_synced_at_unix: 0,
+            last_device_label: String::new(),
+        }))
+    }
+
+    pub fn apply_remote_sync_delta(
+        &self,
+        next_cursor_unix: i64,
+        changes: &[RemoteSyncChange],
+        device_label: &str,
+    ) -> MobileResult<SyncApplySummary> {
+        if next_cursor_unix < 0 {
+            return Err(MobileCoreError::InvalidInput(
+                "next_cursor_unix must be non-negative".to_owned(),
+            ));
+        }
+        let clean_label: String = device_label.trim().chars().take(120).collect();
+        let tx = self.conn.unchecked_transaction()?;
+        let existing_cursor: i64 = tx
+            .query_row(
+                "SELECT catalog_cursor_unix FROM sync_cursor_state WHERE id = 1",
+                [],
+                |r| r.get(0),
+            )
+            .optional()?
+            .unwrap_or(0);
+        let existing_playback_rev: i64 = tx
+            .query_row(
+                "SELECT playback_revision FROM sync_cursor_state WHERE id = 1",
+                [],
+                |r| r.get(0),
+            )
+            .optional()?
+            .unwrap_or(0);
+        let mut cursor = existing_cursor.max(next_cursor_unix);
+
+        for change in changes {
+            validate_id(&change.remote_id, "remote_id")?;
+            if !matches!(change.kind.as_str(), "file" | "directory") {
+                return Err(MobileCoreError::InvalidInput(format!(
+                    "unsupported remote sync kind: {}",
+                    change.kind
+                )));
+            }
+            if change.updated_at_unix > cursor {
+                cursor = change.updated_at_unix;
+            }
+            let size_i64 = change.size_bytes.as_deref().and_then(|s| s.parse::<i64>().ok());
+            tx.execute(
+                "INSERT INTO remote_catalog_mirror (
+                    remote_id, kind, parent_remote_id, name, size_bytes, sha256_hex, metadata_revision, trashed, updated_at_unix
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+                 ON CONFLICT(remote_id) DO UPDATE SET
+                    kind = excluded.kind,
+                    parent_remote_id = excluded.parent_remote_id,
+                    name = excluded.name,
+                    size_bytes = excluded.size_bytes,
+                    sha256_hex = excluded.sha256_hex,
+                    metadata_revision = excluded.metadata_revision,
+                    trashed = excluded.trashed,
+                    updated_at_unix = excluded.updated_at_unix",
+                params![
+                    change.remote_id,
+                    change.kind,
+                    change.parent_remote_id,
+                    change.name,
+                    size_i64,
+                    change.sha256_hex,
+                    change.metadata_revision,
+                    i64::from(change.trashed),
+                    change.updated_at_unix,
+                ],
+            )?;
+        }
+
+        tx.execute(
+            "INSERT INTO sync_cursor_state (id, catalog_cursor_unix, playback_revision, last_synced_at_unix, last_device_label)
+             VALUES (1, ?1, ?2, ?3, ?4)
+             ON CONFLICT(id) DO UPDATE SET
+                catalog_cursor_unix = excluded.catalog_cursor_unix,
+                playback_revision = excluded.playback_revision,
+                last_synced_at_unix = excluded.last_synced_at_unix,
+                last_device_label = excluded.last_device_label",
+            params![cursor, existing_playback_rev, now_unix(), clean_label],
+        )?;
+
+        let total: i64 = tx.query_row("SELECT COUNT(*) FROM remote_catalog_mirror", [], |r| r.get(0))?;
+        tx.commit()?;
+        Ok(SyncApplySummary {
+            applied_count: changes.len(),
+            next_cursor_unix: cursor,
+            mirror_total_count: usize::try_from(total).unwrap_or(0),
+        })
+    }
+
+    pub fn list_remote_catalog_mirror(&self, include_trashed: bool) -> MobileResult<Vec<RemoteSyncChange>> {
+        let sql = if include_trashed {
+            "SELECT remote_id, kind, parent_remote_id, name, size_bytes, sha256_hex, metadata_revision, trashed, updated_at_unix
+             FROM remote_catalog_mirror ORDER BY updated_at_unix DESC, remote_id ASC"
+        } else {
+            "SELECT remote_id, kind, parent_remote_id, name, size_bytes, sha256_hex, metadata_revision, trashed, updated_at_unix
+             FROM remote_catalog_mirror WHERE trashed = 0 ORDER BY updated_at_unix DESC, remote_id ASC"
+        };
+        let mut stmt = self.conn.prepare(sql)?;
+        let rows = stmt.query_map([], |r| {
+            let size: Option<i64> = r.get(4)?;
+            let trashed: i64 = r.get(7)?;
+            Ok(RemoteSyncChange {
+                remote_id: r.get(0)?,
+                kind: r.get(1)?,
+                parent_remote_id: r.get(2)?,
+                name: r.get(3)?,
+                size_bytes: size.map(|v| v.to_string()),
+                sha256_hex: r.get(5)?,
+                metadata_revision: r.get(6)?,
+                trashed: trashed != 0,
+                updated_at_unix: r.get(8)?,
+            })
+        })?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
+    }
+
+    pub fn reconcile_playback_resume(
+        &self,
+        remote_track_identity: Option<&str>,
+        remote_position_ms: u64,
+        remote_queue: &[String],
+        remote_revision: i64,
+        remote_updated_at_unix: i64,
+    ) -> MobileResult<PlaybackSyncDecision> {
+        let cursor = self.load_sync_cursor()?;
+        let local = self.load_playback_state()?;
+
+        if remote_revision > cursor.playback_revision
+            && local
+                .as_ref()
+                .is_none_or(|pb| remote_updated_at_unix >= pb.updated_at_unix)
+        {
+            self.save_playback_state(remote_track_identity, remote_position_ms, remote_queue)?;
+            self.mark_playback_revision(remote_revision, &cursor.last_device_label)?;
+            return Ok(PlaybackSyncDecision {
+                action: PlaybackSyncAction::AdoptedRemote,
+                current_item_id: remote_track_identity.map(str::to_owned),
+                position_ms: remote_position_ms,
+                queue: remote_queue.to_vec(),
+                revision: remote_revision,
+            });
+        }
+
+        if let Some(pb) = local {
+            let differs = pb.current_item_id.as_deref() != remote_track_identity
+                || pb.position_ms != remote_position_ms
+                || pb.queue != remote_queue;
+            if differs {
+                return Ok(PlaybackSyncDecision {
+                    action: PlaybackSyncAction::PushLocal,
+                    current_item_id: pb.current_item_id,
+                    position_ms: pb.position_ms,
+                    queue: pb.queue,
+                    revision: cursor.playback_revision.max(remote_revision),
+                });
+            }
+            return Ok(PlaybackSyncDecision {
+                action: PlaybackSyncAction::UpToDate,
+                current_item_id: pb.current_item_id,
+                position_ms: pb.position_ms,
+                queue: pb.queue,
+                revision: cursor.playback_revision.max(remote_revision),
+            });
+        }
+
+        Ok(PlaybackSyncDecision {
+            action: PlaybackSyncAction::UpToDate,
+            current_item_id: remote_track_identity.map(str::to_owned),
+            position_ms: remote_position_ms,
+            queue: remote_queue.to_vec(),
+            revision: cursor.playback_revision.max(remote_revision),
+        })
+    }
+
+    pub fn mark_playback_revision(&self, revision: i64, device_label: &str) -> MobileResult<()> {
+        if revision < 0 {
+            return Err(MobileCoreError::InvalidInput(
+                "revision must be non-negative".to_owned(),
+            ));
+        }
+        let clean_label: String = device_label.trim().chars().take(120).collect();
+        self.conn.execute(
+            "INSERT INTO sync_cursor_state (id, catalog_cursor_unix, playback_revision, last_synced_at_unix, last_device_label)
+             VALUES (1, 0, ?1, ?2, ?3)
+             ON CONFLICT(id) DO UPDATE SET
+                playback_revision = MAX(sync_cursor_state.playback_revision, excluded.playback_revision),
+                last_synced_at_unix = excluded.last_synced_at_unix,
+                last_device_label = excluded.last_device_label",
+            params![revision, now_unix(), clean_label],
+        )?;
+        Ok(())
     }
 
     pub(crate) fn upsert_cache_entry(&self, entry: &OfflineCacheEntry) -> MobileResult<()> {

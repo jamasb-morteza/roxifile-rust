@@ -33,6 +33,7 @@ import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.outlined.RestoreFromTrash
 import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.Star
 import androidx.compose.material.icons.outlined.StarBorder
 import androidx.compose.material.icons.outlined.UploadFile
@@ -92,6 +93,8 @@ fun FilesScreen(
     onSaveItemTags: (ItemSummary, List<String>) -> Unit,
     onSetItemOfflinePinned: (ItemSummary, Boolean) -> Unit,
     onPlayAudio: (ItemSummary) -> Unit,
+    onShareItem: (ItemSummary) -> Unit,
+    onOpenSharingHub: () -> Unit,
     onSetItemTrashed: (ItemSummary, Boolean) -> Unit,
     onDeleteItemPermanently: (ItemSummary) -> Unit,
     modifier: Modifier = Modifier,
@@ -121,18 +124,29 @@ fun FilesScreen(
                     style = MaterialTheme.typography.titleLarge,
                     color = MaterialTheme.colorScheme.onBackground,
                 )
-                FilterChip(
-                    selected = state.showTrash,
-                    onClick = onToggleTrash,
-                    label = { Text(strings.filesTrashToggle) },
-                    leadingIcon = {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    IconButton(onClick = onOpenSharingHub) {
                         Icon(
-                            imageVector = Icons.Outlined.DeleteOutline,
-                            contentDescription = null,
-                            modifier = Modifier.size(16.dp),
+                            imageVector = Icons.Outlined.Share,
+                            contentDescription = strings.hubTitle,
                         )
-                    },
-                )
+                    }
+                    FilterChip(
+                        selected = state.showTrash,
+                        onClick = onToggleTrash,
+                        label = { Text(strings.filesTrashToggle) },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Outlined.DeleteOutline,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp),
+                            )
+                        },
+                    )
+                }
             }
         }
 
@@ -438,6 +452,10 @@ fun FilesScreen(
                     onLoadItemTags(latest.id)
                     inspectedItem = null
                     tagsTarget = latest
+                }
+                SheetActionRow(Icons.Outlined.Share, strings.shareSheetTitle) {
+                    inspectedItem = null
+                    onShareItem(latest)
                 }
                 SheetActionRow(Icons.Outlined.PushPin, strings.actionPinOffline) {
                     onSetItemOfflinePinned(latest, true)

@@ -461,6 +461,9 @@ pub(crate) async fn hard_delete_account(
         db::query!("DELETE FROM storage_audit_runs WHERE user_id = {owner}")
             .delete()
             .await?;
+        db::query!("DELETE FROM media_playback_sync_state WHERE user_id = {owner}")
+            .delete()
+            .await?;
         db::query!("DELETE FROM media_track_showcase_reactions WHERE user_id = {owner}")
             .delete()
             .await?;

@@ -37,10 +37,18 @@ This Android project pairs a native **Kotlin + Jetpack Compose + Material 3 + Me
    verification and `finally` cleanup; honest Android Doze / iOS foreground-only scope note).
 7. **Optional Mode B Server Connect (`RoxiServerApiClient.kt`):** Standalone devices can optionally
    connect to a RoxiFile instance with a scoped, revocable `rxk_*` Bearer token over REST API v1
-   (`/api/v1/{openapi.json,files,directories,connections,sharing/links,workspaces,sync/changes}`),
+   (`/api/v1/{openapi.json,files,directories,connections,sharing/*,workspaces/*,media/playlists/*,sync/*}`),
    requiring `https://` for public hosts (`http://` allowed only on localhost/RFC1918/`.local`),
    failing closed on `401`, displaying granted/denied scopes on `403`, and erasing the keystore
-   token alias on non-destructive disconnect without wiping local drives.
+   token alias, `sync_cursor_state`, and `remote_catalog_mirror` on non-destructive disconnect
+   without wiping local drives.
+8. **Four-Path Sharing Delivery, Sharing/Workspaces Hub, Discover & Cross-Device Sync (`ROXI-MOBILE.11–.13`):**
+   `ShareItemSheet` recommends among Public Channel Reference (`roxifile://channel?peer=...&msg=...`),
+   Direct Mesh P2P, opt-in Cloud Share Bridge, and separate Web Session while preserving `ROXIF001`
+   E2EE and honest platform scope notes. `SharingWorkspacesSheet` manages links, incoming saves,
+   file requests, workspaces (roles/invites/comments/unread), and E2EE grants. `MusicScreen` adds
+   `Discover`, cloud collaborative playlists, follow/like toggles, and `Copy OK` indicators;
+   `SettingsScreen` adds revision-fenced cross-device catalog & playback-resume sync.
 
 ## Building APKs & Running Tests
 

@@ -1,14 +1,19 @@
 use serde::Serialize;
 
-pub const ALLOWED_SCOPES: [&str; 9] = [
+pub const ALLOWED_SCOPES: [&str; 14] = [
     "files:read",
     "files:write",
     "search:read",
     "transfers:read",
     "sharing:read",
+    "sharing:write",
     "workspaces:read",
+    "workspaces:write",
+    "media:read",
+    "media:write",
     "webhooks:write",
     "sync:read",
+    "sync:write",
     "tts:synthesize",
 ];
 

@@ -172,6 +172,88 @@ data class LanTransferOutcomeSummary(
     val sha256Hex: String,
 )
 
+enum class ShareDeliveryPathKind {
+    CHANNEL_REFERENCE,
+    DIRECT_MESH_P2P,
+    CLOUD_SHARE_BRIDGE,
+    CONNECTED_WEB_SESSION,
+}
+
+data class ShareDeliveryContextSummary(
+    val itemKind: ItemKind,
+    val sizeBytes: Long,
+    val isProtected: Boolean,
+    val hasPublicChannelLocator: Boolean,
+    val hasLocalCachedBlob: Boolean,
+    val serverConnected: Boolean,
+    val hasSharingWriteScope: Boolean,
+    val hasCloudBridgeAvailable: Boolean,
+    val hasWebSession: Boolean,
+    val recipientOffline24x7: Boolean,
+    val recipientHasRoxifileApp: Boolean,
+)
+
+data class SharePathOptionSummary(
+    val path: ShareDeliveryPathKind,
+    val available: Boolean,
+    val recommended: Boolean,
+    val serverBandwidthTier: String,
+    val reasonCode: String,
+    val requiresExplicitOptIn: Boolean,
+)
+
+data class ShareDeliveryPlanSummary(
+    val recommended: ShareDeliveryPathKind,
+    val options: List<SharePathOptionSummary>,
+    val e2eePreserved: Boolean,
+    val honestScopeNote: String,
+)
+
+data class ChannelReferenceTargetSummary(
+    val peer: String,
+    val messageId: Long,
+    val title: String?,
+)
+
+data class SyncCursorSummary(
+    val catalogCursorUnix: Long,
+    val playbackRevision: Long,
+    val lastSyncedAtUnix: Long,
+    val lastDeviceLabel: String,
+)
+
+data class RemoteSyncChangeSummary(
+    val remoteId: String,
+    val kind: String,
+    val parentRemoteId: String?,
+    val name: String,
+    val sizeBytes: String?,
+    val sha256Hex: String?,
+    val metadataRevision: String?,
+    val trashed: Boolean,
+    val updatedAtUnix: Long,
+)
+
+data class SyncApplyResultSummary(
+    val appliedCount: Long,
+    val nextCursorUnix: Long,
+    val mirrorTotalCount: Long,
+)
+
+enum class PlaybackSyncDecisionAction {
+    ADOPTED_REMOTE,
+    PUSH_LOCAL,
+    UP_TO_DATE,
+}
+
+data class PlaybackSyncDecisionSummary(
+    val action: PlaybackSyncDecisionAction,
+    val currentItemId: String?,
+    val positionMs: Long,
+    val queueIds: List<String>,
+    val revision: Long,
+)
+
 interface LanReceiverSession {
     val info: LanReceiverInfoSummary
     fun stop()
@@ -225,6 +307,26 @@ interface MobileCoreGateway {
     fun saveServerLink(serverUrl: String, userId: String, tokenKeystoreAlias: String)
     fun loadServerLink(): ServerLinkSummary?
     fun disconnectServerLink(): Boolean
+
+    fun planFourPathShare(context: ShareDeliveryContextSummary): ShareDeliveryPlanSummary
+    fun buildChannelReferenceUri(peer: String, messageId: Long, title: String?): Result<String>
+    fun parseChannelReferenceUri(uri: String): Result<ChannelReferenceTargetSummary>
+
+    fun loadSyncCursor(): SyncCursorSummary
+    fun applyRemoteSyncDelta(
+        nextCursorUnix: Long,
+        changes: List<RemoteSyncChangeSummary>,
+        deviceLabel: String,
+    ): SyncApplyResultSummary
+    fun listRemoteCatalogMirror(includeTrashed: Boolean): List<RemoteSyncChangeSummary>
+    fun reconcilePlaybackResume(
+        remoteTrackIdentity: String?,
+        remotePositionMs: Long,
+        remoteQueue: List<String>,
+        remoteRevision: Long,
+        remoteUpdatedAtUnix: Long,
+    ): PlaybackSyncDecisionSummary
+    fun markPlaybackRevision(revision: Long, deviceLabel: String)
 
     fun lanDetectIpHint(): String
     fun startLanReceiver(inboxDir: java.io.File, bindPort: Int = 0): LanReceiverSession

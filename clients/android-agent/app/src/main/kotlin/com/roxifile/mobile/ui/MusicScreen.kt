@@ -20,6 +20,8 @@ import androidx.compose.material.icons.outlined.ArrowUpward
 import androidx.compose.material.icons.outlined.AudioFile
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.Favorite
+import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.LibraryMusic
 import androidx.compose.material.icons.outlined.OfflinePin
@@ -27,10 +29,13 @@ import androidx.compose.material.icons.outlined.Pause
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.PlaylistAdd
 import androidx.compose.material.icons.outlined.QueueMusic
+import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.Star
 import androidx.compose.material.icons.outlined.StarBorder
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -40,6 +45,7 @@ import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -59,7 +65,7 @@ import com.roxifile.mobile.i18n.Formatters
 import com.roxifile.mobile.state.RoxiAppUiState
 import com.roxifile.mobile.ui.theme.LocalRoxiSemanticColors
 
-private enum class MusicSubTab { TRACKS, PLAYLISTS, QUEUE }
+private enum class MusicSubTab { TRACKS, PLAYLISTS, DISCOVER, QUEUE }
 
 @Composable
 fun MusicScreen(
@@ -79,6 +85,13 @@ fun MusicScreen(
     onAddTrackToPlaylist: (PlaylistSummary, ItemSummary) -> Unit,
     onPlayPlaylist: (PlaylistSummary) -> Unit,
     onPinPlaylistOffline: (PlaylistSummary) -> Unit,
+    onShareItem: (ItemSummary) -> Unit,
+    onRefreshCloudMusic: () -> Unit,
+    onDiscoverPlaylistsQuery: (String) -> Unit,
+    onCreateCloudPlaylist: (String, String, Boolean) -> Unit,
+    onToggleFollowPlaylist: (String) -> Unit,
+    onToggleLikePlaylist: (String) -> Unit,
+    onAddPlaylistCollaborator: (String, String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     var subTab by remember { mutableStateOf(MusicSubTab.TRACKS) }
@@ -118,18 +131,29 @@ fun MusicScreen(
                 SegmentedButton(
                     selected = subTab == MusicSubTab.TRACKS,
                     onClick = { subTab = MusicSubTab.TRACKS },
-                    shape = SegmentedButtonDefaults.itemShape(0, 3),
-                ) { Text(strings.musicTabTracks, maxLines = 1) }
+                    shape = SegmentedButtonDefaults.itemShape(0, 4),
+                ) { Text(strings.musicTabTracks, maxLines = 1, overflow = TextOverflow.Ellipsis) }
                 SegmentedButton(
                     selected = subTab == MusicSubTab.PLAYLISTS,
-                    onClick = { subTab = MusicSubTab.PLAYLISTS },
-                    shape = SegmentedButtonDefaults.itemShape(1, 3),
-                ) { Text(strings.musicTabPlaylists, maxLines = 1) }
+                    onClick = {
+                        subTab = MusicSubTab.PLAYLISTS
+                        if (state.serverLink != null) onRefreshCloudMusic()
+                    },
+                    shape = SegmentedButtonDefaults.itemShape(1, 4),
+                ) { Text(strings.musicTabPlaylists, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                SegmentedButton(
+                    selected = subTab == MusicSubTab.DISCOVER,
+                    onClick = {
+                        subTab = MusicSubTab.DISCOVER
+                        if (state.serverLink != null) onRefreshCloudMusic()
+                    },
+                    shape = SegmentedButtonDefaults.itemShape(2, 4),
+                ) { Text(strings.musicTabDiscover, maxLines = 1, overflow = TextOverflow.Ellipsis) }
                 SegmentedButton(
                     selected = subTab == MusicSubTab.QUEUE,
                     onClick = { subTab = MusicSubTab.QUEUE },
-                    shape = SegmentedButtonDefaults.itemShape(2, 3),
-                ) { Text("${strings.musicTabQueue} (${state.musicPlayer.queue.size})", maxLines = 1) }
+                    shape = SegmentedButtonDefaults.itemShape(3, 4),
+                ) { Text("${strings.musicTabQueue} (${state.musicPlayer.queue.size})", maxLines = 1, overflow = TextOverflow.Ellipsis) }
             }
         }
 
@@ -160,6 +184,7 @@ fun MusicScreen(
                             onAddToPlaylist = { addToPlaylistTarget = track },
                             onToggleFavorite = { onToggleFavorite(track) },
                             onSetRating = { r -> onSetRating(track, r) },
+                            onShare = { onShareItem(track) },
                         )
                     }
                 }
@@ -246,6 +271,176 @@ fun MusicScreen(
                                         Icon(Icons.Outlined.OfflinePin, contentDescription = null, modifier = Modifier.size(16.dp))
                                         Spacer(modifier = Modifier.size(4.dp))
                                         Text(strings.musicPinPlaylistOffline)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                if (state.serverLink != null) {
+                    item {
+                        var cloudName by remember { mutableStateOf("") }
+                        var cloudVis by remember { mutableStateOf("public") }
+                        var cloudCollab by remember { mutableStateOf(true) }
+                        var collabEmail by remember { mutableStateOf("") }
+                        val semantic = LocalRoxiSemanticColors.current
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            HorizontalDivider()
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(strings.musicCloudPlaylistsTitle, style = MaterialTheme.typography.titleMedium)
+                                IconButton(onClick = onRefreshCloudMusic) {
+                                    Icon(Icons.Outlined.Refresh, contentDescription = strings.settingsRefreshSnapshot)
+                                }
+                            }
+                            RoxiCard {
+                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    OutlinedTextField(
+                                        value = cloudName,
+                                        onValueChange = { cloudName = it },
+                                        label = { Text(strings.musicPlaylistNameLabel) },
+                                        singleLine = true,
+                                        modifier = Modifier.fillMaxWidth(),
+                                    )
+                                    OutlinedTextField(
+                                        value = cloudVis,
+                                        onValueChange = { cloudVis = it.trim().lowercase() },
+                                        label = { Text(strings.musicVisibilityLabel) },
+                                        singleLine = true,
+                                        modifier = Modifier.fillMaxWidth(),
+                                    )
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Text(strings.musicCollaborativeLabel, style = MaterialTheme.typography.bodySmall)
+                                        Switch(checked = cloudCollab, onCheckedChange = { cloudCollab = it })
+                                    }
+                                    Button(
+                                        onClick = {
+                                            if (cloudName.isNotBlank()) {
+                                                onCreateCloudPlaylist(cloudName.trim(), cloudVis, cloudCollab)
+                                                cloudName = ""
+                                            }
+                                        },
+                                        enabled = !state.cloudMusic.busy && cloudName.isNotBlank(),
+                                        modifier = Modifier.fillMaxWidth(),
+                                    ) { Text(strings.musicCloudPlaylistCreate) }
+                                }
+                            }
+                            state.cloudMusic.cloudPlaylists.forEach { cp ->
+                                RoxiCard {
+                                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            Text(cp.name, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                                StatusPill(cp.visibility, semantic.okBg, semantic.okFg)
+                                                if (cp.allowContributorCopy) {
+                                                    StatusPill(strings.musicCopyAuthorizedBadge, semantic.okBg, semantic.okFg)
+                                                }
+                                            }
+                                        }
+                                        if (cp.collaborative) {
+                                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                                OutlinedTextField(
+                                                    value = collabEmail,
+                                                    onValueChange = { collabEmail = it },
+                                                    label = { Text(strings.musicCollaboratorEmailHint) },
+                                                    singleLine = true,
+                                                    modifier = Modifier.weight(1f),
+                                                )
+                                                OutlinedButton(
+                                                    onClick = {
+                                                        if (collabEmail.contains("@")) {
+                                                            onAddPlaylistCollaborator(cp.id, collabEmail.trim())
+                                                            collabEmail = ""
+                                                        }
+                                                    },
+                                                ) { Text(strings.actionAdd) }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            MusicSubTab.DISCOVER -> {
+                if (state.serverLink == null) {
+                    item {
+                        EmptyStatePanel(
+                            icon = Icons.Outlined.QueueMusic,
+                            title = strings.hubNotConnectedTitle,
+                            body = strings.hubNotConnectedBody,
+                        )
+                    }
+                } else {
+                    item {
+                        var queryDraft by remember(state.cloudMusic.discoverQuery) { mutableStateOf(state.cloudMusic.discoverQuery) }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                            OutlinedTextField(
+                                value = queryDraft,
+                                onValueChange = { queryDraft = it },
+                                label = { Text(strings.musicDiscoverSearchHint) },
+                                singleLine = true,
+                                modifier = Modifier.weight(1f),
+                            )
+                            OutlinedButton(onClick = { onDiscoverPlaylistsQuery(queryDraft.trim()) }) {
+                                Icon(Icons.Outlined.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                            }
+                        }
+                    }
+                    if (state.cloudMusic.discoveredPlaylists.isEmpty()) {
+                        item {
+                            EmptyStatePanel(
+                                icon = Icons.Outlined.LibraryMusic,
+                                title = strings.musicTabDiscover,
+                                body = strings.musicDiscoverEmpty,
+                            )
+                        }
+                    } else {
+                        items(state.cloudMusic.discoveredPlaylists, key = { "disc_${it.id}" }) { pl ->
+                            val semantic = LocalRoxiSemanticColors.current
+                            val followed = pl.id in state.cloudMusic.followedIds
+                            val liked = pl.id in state.cloudMusic.likedIds
+                            RoxiCard {
+                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Text(pl.name, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        if (pl.allowContributorCopy) {
+                                            StatusPill(strings.musicCopyAuthorizedBadge, semantic.okBg, semantic.okFg)
+                                        }
+                                    }
+                                    if (pl.description.isNotBlank()) {
+                                        Text(pl.description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        OutlinedButton(onClick = { onToggleFollowPlaylist(pl.id) }, modifier = Modifier.weight(1f)) {
+                                            Text("${if (followed) strings.musicUnfollowAction else strings.musicFollowAction} (${pl.followerCount})", maxLines = 1)
+                                        }
+                                        OutlinedButton(onClick = { onToggleLikePlaylist(pl.id) }, modifier = Modifier.weight(1f)) {
+                                            Icon(
+                                                imageVector = if (liked) Icons.Outlined.Favorite else Icons.Outlined.FavoriteBorder,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(16.dp),
+                                            )
+                                            Spacer(modifier = Modifier.size(4.dp))
+                                            Text("${if (liked) strings.musicUnlikeAction else strings.musicLikeAction} (${pl.likeCount})", maxLines = 1)
+                                        }
                                     }
                                 }
                             }
@@ -406,6 +601,7 @@ private fun AudioTrackRow(
     onAddToPlaylist: () -> Unit,
     onToggleFavorite: () -> Unit,
     onSetRating: (Int?) -> Unit,
+    onShare: () -> Unit,
 ) {
     val semantic = LocalRoxiSemanticColors.current
     RoxiCard(onClick = onPlay) {
@@ -508,6 +704,9 @@ private fun AudioTrackRow(
                     }
                     IconButton(onClick = onAddToPlaylist, modifier = Modifier.size(32.dp)) {
                         Icon(Icons.Outlined.PlaylistAdd, contentDescription = strings.musicAddToPlaylist, modifier = Modifier.size(18.dp))
+                    }
+                    IconButton(onClick = onShare, modifier = Modifier.size(32.dp)) {
+                        Icon(Icons.Outlined.Share, contentDescription = strings.musicShareTrack, modifier = Modifier.size(18.dp))
                     }
                 }
             }

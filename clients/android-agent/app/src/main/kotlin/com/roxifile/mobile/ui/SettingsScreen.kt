@@ -18,8 +18,10 @@ import androidx.compose.material.icons.outlined.BatteryChargingFull
 import androidx.compose.material.icons.outlined.CleaningServices
 import androidx.compose.material.icons.outlined.CloudDone
 import androidx.compose.material.icons.outlined.CloudOff
+import androidx.compose.material.icons.outlined.Groups
 import androidx.compose.material.icons.outlined.LinkOff
 import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.Sync
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilterChip
@@ -57,6 +59,8 @@ fun SettingsScreen(
     onConnectServer: (String, String) -> Unit,
     onRefreshServerSnapshot: () -> Unit,
     onDisconnectServerLink: () -> Unit,
+    onSyncCrossDeviceNow: () -> Unit,
+    onOpenSharingHub: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val semantic = LocalRoxiSemanticColors.current
@@ -316,6 +320,37 @@ fun SettingsScreen(
                             )
                         }
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(
+                                onClick = onSyncCrossDeviceNow,
+                                enabled = !state.crossDeviceSync.syncing,
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Icon(Icons.Outlined.Sync, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.size(4.dp))
+                                Text(strings.syncNowAction, maxLines = 1)
+                            }
+                            OutlinedButton(
+                                onClick = onOpenSharingHub,
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Icon(Icons.Outlined.Groups, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.size(4.dp))
+                                Text(strings.syncOpenSharingHub, maxLines = 1)
+                            }
+                        }
+                        Text(
+                            text = "${strings.syncCatalogCursorLabel}: ${state.crossDeviceSync.catalogCursorUnix} · ${strings.syncMirroredItemsLabel}: ${state.crossDeviceSync.mirroredItemCount} · ${strings.syncPlaybackRevLabel}: ${state.crossDeviceSync.playbackRevision}${state.crossDeviceSync.lastDeviceLabel.takeIf { it.isNotBlank() }?.let { " ($it)" } ?: ""}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        state.crossDeviceSync.lastStatus?.let { status ->
+                            Text(
+                                text = status,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = semantic.okFg,
+                            )
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             OutlinedButton(
                                 onClick = onRefreshServerSnapshot,
                                 enabled = !cloud.connecting,
@@ -349,7 +384,7 @@ fun SettingsScreen(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     Text(
-                        text = "${strings.settingsVersionLabel}: 0.2.0 (ROXI-MOBILE M2-A)",
+                        text = "${strings.settingsVersionLabel}: 0.3.0 (ROXI-MOBILE M3)",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )

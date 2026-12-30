@@ -6,11 +6,20 @@ import com.roxifile.mobile.core.FolderSummary
 import com.roxifile.mobile.core.ItemSummary
 import com.roxifile.mobile.core.PlaylistSummary
 import com.roxifile.mobile.core.ServerLinkSummary
+import com.roxifile.mobile.core.ShareDeliveryPlanSummary
 import com.roxifile.mobile.gallery.CameraBackupPolicy
 import com.roxifile.mobile.i18n.AppLanguage
 import com.roxifile.mobile.i18n.AppThemeMode
 import com.roxifile.mobile.media.MusicPlayerUiState
+import com.roxifile.mobile.server.CloudPlaylistSummary
+import com.roxifile.mobile.server.EncryptedGrantLists
+import com.roxifile.mobile.server.FileRequestSummary
+import com.roxifile.mobile.server.IncomingShareSummary
 import com.roxifile.mobile.server.ServerCloudSnapshot
+import com.roxifile.mobile.server.ShareLinkSummary
+import com.roxifile.mobile.server.TrustedRecipientSummary
+import com.roxifile.mobile.server.WorkspaceDetail
+import com.roxifile.mobile.server.WorkspaceSummary
 
 enum class AppDestination {
     FILES,
@@ -95,6 +104,48 @@ data class ServerCloudUiState(
     val errorMessage: String? = null,
 )
 
+data class ShareItemUiState(
+    val open: Boolean = false,
+    val item: ItemSummary? = null,
+    val recipientOffline24x7: Boolean = false,
+    val recipientHasRoxifileApp: Boolean = true,
+    val plan: ShareDeliveryPlanSummary? = null,
+)
+
+data class SharingHubUiState(
+    val open: Boolean = false,
+    val busy: Boolean = false,
+    val outgoingLinks: List<ShareLinkSummary> = emptyList(),
+    val incomingShares: List<IncomingShareSummary> = emptyList(),
+    val fileRequests: List<FileRequestSummary> = emptyList(),
+    val encryptedGrants: EncryptedGrantLists = EncryptedGrantLists(emptyList(), emptyList()),
+    val trustedRecipients: List<TrustedRecipientSummary> = emptyList(),
+    val workspaces: List<WorkspaceSummary> = emptyList(),
+    val selectedWorkspace: WorkspaceDetail? = null,
+    val lastCreatedToken: String? = null,
+    val errorMessage: String? = null,
+)
+
+data class CloudMusicUiState(
+    val busy: Boolean = false,
+    val cloudPlaylists: List<CloudPlaylistSummary> = emptyList(),
+    val discoveredPlaylists: List<CloudPlaylistSummary> = emptyList(),
+    val discoverQuery: String = "",
+    val followedIds: Set<String> = emptySet(),
+    val likedIds: Set<String> = emptySet(),
+    val errorMessage: String? = null,
+)
+
+data class CrossDeviceSyncUiState(
+    val syncing: Boolean = false,
+    val catalogCursorUnix: Long = 0L,
+    val mirroredItemCount: Int = 0,
+    val playbackRevision: Long = 0L,
+    val lastDeviceLabel: String = "",
+    val lastSyncedAtUnix: Long = 0L,
+    val lastStatus: String? = null,
+)
+
 data class RoxiAppUiState(
     val initialized: Boolean = false,
     val busy: Boolean = false,
@@ -126,6 +177,10 @@ data class RoxiAppUiState(
     val mesh: MeshUiState = MeshUiState(),
     val directLan: DirectLanUiState = DirectLanUiState(),
     val serverCloud: ServerCloudUiState = ServerCloudUiState(),
+    val shareItem: ShareItemUiState = ShareItemUiState(),
+    val sharingHub: SharingHubUiState = SharingHubUiState(),
+    val cloudMusic: CloudMusicUiState = CloudMusicUiState(),
+    val crossDeviceSync: CrossDeviceSyncUiState = CrossDeviceSyncUiState(),
     val musicPlayer: MusicPlayerUiState = MusicPlayerUiState(),
     val cameraBackup: CameraBackupPolicy = CameraBackupPolicy(),
     val vault: VaultUiState = VaultUiState(),

@@ -733,11 +733,17 @@ internal object IntegrityCheckingUniffiLib {
     }
 
     internal fun ensureInitialized() = Unit
+    external fun uniffi_roxifile_mobile_core_checksum_func_build_channel_reference_uri(
+    ): Int
     external fun uniffi_roxifile_mobile_core_checksum_func_lan_detect_ip_hint(
     ): Int
     external fun uniffi_roxifile_mobile_core_checksum_func_lan_send_file_direct(
     ): Int
     external fun uniffi_roxifile_mobile_core_checksum_func_mobile_device_model(
+    ): Int
+    external fun uniffi_roxifile_mobile_core_checksum_func_parse_channel_reference_uri(
+    ): Int
+    external fun uniffi_roxifile_mobile_core_checksum_func_plan_four_path_share(
     ): Int
     external fun uniffi_roxifile_mobile_core_checksum_func_validate_proxy_route(
     ): Int
@@ -762,6 +768,8 @@ internal object IntegrityCheckingUniffiLib {
     external fun uniffi_roxifile_mobile_core_checksum_func_vault_read_recovery_kit(
     ): Int
     external fun uniffi_roxifile_mobile_core_checksum_func_vault_verify_unlock(
+    ): Int
+    external fun uniffi_roxifile_mobile_core_checksum_method_mobilecorehandle_apply_remote_sync_delta(
     ): Int
     external fun uniffi_roxifile_mobile_core_checksum_method_mobilecorehandle_cache_usage(
     ): Int
@@ -795,13 +803,21 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_roxifile_mobile_core_checksum_method_mobilecorehandle_list_protected_items(
     ): Int
+    external fun uniffi_roxifile_mobile_core_checksum_method_mobilecorehandle_list_remote_catalog_mirror(
+    ): Int
     external fun uniffi_roxifile_mobile_core_checksum_method_mobilecorehandle_load_playback_state(
     ): Int
     external fun uniffi_roxifile_mobile_core_checksum_method_mobilecorehandle_load_server_link(
     ): Int
+    external fun uniffi_roxifile_mobile_core_checksum_method_mobilecorehandle_load_sync_cursor(
+    ): Int
+    external fun uniffi_roxifile_mobile_core_checksum_method_mobilecorehandle_mark_playback_revision(
+    ): Int
     external fun uniffi_roxifile_mobile_core_checksum_method_mobilecorehandle_recommended_wake_interval_secs(
     ): Int
     external fun uniffi_roxifile_mobile_core_checksum_method_mobilecorehandle_reconcile_cache(
+    ): Int
+    external fun uniffi_roxifile_mobile_core_checksum_method_mobilecorehandle_reconcile_playback_resume(
     ): Int
     external fun uniffi_roxifile_mobile_core_checksum_method_mobilecorehandle_record_item_play(
     ): Int
@@ -874,6 +890,8 @@ internal object UniffiLib {
     ): Unit
     external fun uniffi_roxifile_mobile_core_fn_constructor_mobilecorehandle_open(`dataDir`: RustBuffer.ByValue,`cacheBudgetBytes`: Long,`platform`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): Long
+    external fun uniffi_roxifile_mobile_core_fn_method_mobilecorehandle_apply_remote_sync_delta(`ptr`: Long,`nextCursorUnix`: Long,`changes`: RustBuffer.ByValue,`deviceLabel`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
     external fun uniffi_roxifile_mobile_core_fn_method_mobilecorehandle_cache_usage(`ptr`: Long,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
     external fun uniffi_roxifile_mobile_core_fn_method_mobilecorehandle_check_workload(`ptr`: Long,`workload`: RustBuffer.ByValue,`state`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
@@ -906,13 +924,21 @@ internal object UniffiLib {
     ): RustBuffer.ByValue
     external fun uniffi_roxifile_mobile_core_fn_method_mobilecorehandle_list_protected_items(`ptr`: Long,`driveId`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
+    external fun uniffi_roxifile_mobile_core_fn_method_mobilecorehandle_list_remote_catalog_mirror(`ptr`: Long,`includeTrashed`: Byte,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
     external fun uniffi_roxifile_mobile_core_fn_method_mobilecorehandle_load_playback_state(`ptr`: Long,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
     external fun uniffi_roxifile_mobile_core_fn_method_mobilecorehandle_load_server_link(`ptr`: Long,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
+    external fun uniffi_roxifile_mobile_core_fn_method_mobilecorehandle_load_sync_cursor(`ptr`: Long,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_roxifile_mobile_core_fn_method_mobilecorehandle_mark_playback_revision(`ptr`: Long,`revision`: Long,`deviceLabel`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): Unit
     external fun uniffi_roxifile_mobile_core_fn_method_mobilecorehandle_recommended_wake_interval_secs(`ptr`: Long,`state`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): Long
     external fun uniffi_roxifile_mobile_core_fn_method_mobilecorehandle_reconcile_cache(`ptr`: Long,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_roxifile_mobile_core_fn_method_mobilecorehandle_reconcile_playback_resume(`ptr`: Long,`remoteTrackIdentity`: RustBuffer.ByValue,`remotePositionMs`: Long,`remoteQueue`: RustBuffer.ByValue,`remoteRevision`: Long,`remoteUpdatedAtUnix`: Long,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
     external fun uniffi_roxifile_mobile_core_fn_method_mobilecorehandle_record_item_play(`ptr`: Long,`itemId`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): Long
@@ -960,11 +986,17 @@ internal object UniffiLib {
     ): RustBuffer.ByValue
     external fun uniffi_roxifile_mobile_core_fn_method_mobilelanreceiverhandle_stop(`ptr`: Long,uniffi_out_err: Pointer, 
     ): Unit
+    external fun uniffi_roxifile_mobile_core_fn_func_build_channel_reference_uri(`peer`: RustBuffer.ByValue,`messageId`: Long,`title`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
     external fun uniffi_roxifile_mobile_core_fn_func_lan_detect_ip_hint(uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
     external fun uniffi_roxifile_mobile_core_fn_func_lan_send_file_direct(`peerAddr`: RustBuffer.ByValue,`transferId`: Long,`ticketSecret`: RustBuffer.ByValue,`sourceDir`: RustBuffer.ByValue,`sourceRelPath`: RustBuffer.ByValue,`destRelPath`: RustBuffer.ByValue,`expectedSha256`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
     external fun uniffi_roxifile_mobile_core_fn_func_mobile_device_model(uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_roxifile_mobile_core_fn_func_parse_channel_reference_uri(`uri`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_roxifile_mobile_core_fn_func_plan_four_path_share(`ctx`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
     external fun uniffi_roxifile_mobile_core_fn_func_validate_proxy_route(`rawUrl`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
@@ -1109,6 +1141,9 @@ private fun uniffiCheckContractApiVersion(lib: IntegrityCheckingUniffiLib) {
 }
 @Suppress("UNUSED_PARAMETER")
 private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
+    if ((lib.uniffi_roxifile_mobile_core_checksum_func_build_channel_reference_uri() and 0xFFFF) != 34568) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if ((lib.uniffi_roxifile_mobile_core_checksum_func_lan_detect_ip_hint() and 0xFFFF) != 5850) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -1116,6 +1151,12 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_roxifile_mobile_core_checksum_func_mobile_device_model() and 0xFFFF) != 9156) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_roxifile_mobile_core_checksum_func_parse_channel_reference_uri() and 0xFFFF) != 58020) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_roxifile_mobile_core_checksum_func_plan_four_path_share() and 0xFFFF) != 20378) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_roxifile_mobile_core_checksum_func_validate_proxy_route() and 0xFFFF) != 21374) {
@@ -1152,6 +1193,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_roxifile_mobile_core_checksum_func_vault_verify_unlock() and 0xFFFF) != 51898) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_roxifile_mobile_core_checksum_method_mobilecorehandle_apply_remote_sync_delta() and 0xFFFF) != 47857) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_roxifile_mobile_core_checksum_method_mobilecorehandle_cache_usage() and 0xFFFF) != 43676) {
@@ -1202,16 +1246,28 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_roxifile_mobile_core_checksum_method_mobilecorehandle_list_protected_items() and 0xFFFF) != 56603) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if ((lib.uniffi_roxifile_mobile_core_checksum_method_mobilecorehandle_list_remote_catalog_mirror() and 0xFFFF) != 37594) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if ((lib.uniffi_roxifile_mobile_core_checksum_method_mobilecorehandle_load_playback_state() and 0xFFFF) != 37534) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_roxifile_mobile_core_checksum_method_mobilecorehandle_load_server_link() and 0xFFFF) != 2009) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if ((lib.uniffi_roxifile_mobile_core_checksum_method_mobilecorehandle_load_sync_cursor() and 0xFFFF) != 57007) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_roxifile_mobile_core_checksum_method_mobilecorehandle_mark_playback_revision() and 0xFFFF) != 52342) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if ((lib.uniffi_roxifile_mobile_core_checksum_method_mobilecorehandle_recommended_wake_interval_secs() and 0xFFFF) != 21530) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_roxifile_mobile_core_checksum_method_mobilecorehandle_reconcile_cache() and 0xFFFF) != 55381) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_roxifile_mobile_core_checksum_method_mobilecorehandle_reconcile_playback_resume() and 0xFFFF) != 14669) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_roxifile_mobile_core_checksum_method_mobilecorehandle_record_item_play() and 0xFFFF) != 21245) {
@@ -1757,6 +1813,8 @@ public object FfiConverterByteArray: FfiConverterRustBuffer<ByteArray> {
 
 public interface MobileCoreHandleInterface {
     
+    fun `applyRemoteSyncDelta`(`nextCursorUnix`: kotlin.Long, `changes`: List<FfiRemoteSyncChange>, `deviceLabel`: kotlin.String): FfiSyncApplySummary
+    
     fun `cacheUsage`(): FfiCacheUsage
     
     fun `checkWorkload`(`workload`: FfiWorkload, `state`: FfiPowerState)
@@ -1789,13 +1847,21 @@ public interface MobileCoreHandleInterface {
     
     fun `listProtectedItems`(`driveId`: kotlin.String): List<FfiItem>
     
+    fun `listRemoteCatalogMirror`(`includeTrashed`: kotlin.Boolean): List<FfiRemoteSyncChange>
+    
     fun `loadPlaybackState`(): FfiPlaybackState?
     
     fun `loadServerLink`(): FfiServerLink?
     
+    fun `loadSyncCursor`(): FfiSyncCursor
+    
+    fun `markPlaybackRevision`(`revision`: kotlin.Long, `deviceLabel`: kotlin.String)
+    
     fun `recommendedWakeIntervalSecs`(`state`: FfiPowerState): kotlin.ULong
     
     fun `reconcileCache`(): FfiReconcileReport
+    
+    fun `reconcilePlaybackResume`(`remoteTrackIdentity`: kotlin.String?, `remotePositionMs`: kotlin.ULong, `remoteQueue`: List<kotlin.String>, `remoteRevision`: kotlin.Long, `remoteUpdatedAtUnix`: kotlin.Long): FfiPlaybackSyncDecision
     
     fun `recordItemPlay`(`itemId`: kotlin.String): kotlin.ULong
     
@@ -1941,6 +2007,23 @@ open class MobileCoreHandle: Disposable, AutoCloseable, MobileCoreHandleInterfac
             }
         }
     }
+
+    
+    @Throws(FfiException::class)override fun `applyRemoteSyncDelta`(`nextCursorUnix`: kotlin.Long, `changes`: List<FfiRemoteSyncChange>, `deviceLabel`: kotlin.String): FfiSyncApplySummary {
+            return FfiConverterTypeFfiSyncApplySummary.lift(
+    callWithHandle {
+    uniffiRustCallWithError(FfiException) { _status ->
+    UniffiLib.uniffi_roxifile_mobile_core_fn_method_mobilecorehandle_apply_remote_sync_delta(
+        it,
+        
+        FfiConverterLong.lower(`nextCursorUnix`),
+        FfiConverterSequenceTypeFfiRemoteSyncChange.lower(`changes`),
+        FfiConverterString.lower(`deviceLabel`),_status)
+}
+    }
+    )
+    }
+    
 
     
     @Throws(FfiException::class)override fun `cacheUsage`(): FfiCacheUsage {
@@ -2184,6 +2267,21 @@ open class MobileCoreHandle: Disposable, AutoCloseable, MobileCoreHandleInterfac
     
 
     
+    @Throws(FfiException::class)override fun `listRemoteCatalogMirror`(`includeTrashed`: kotlin.Boolean): List<FfiRemoteSyncChange> {
+            return FfiConverterSequenceTypeFfiRemoteSyncChange.lift(
+    callWithHandle {
+    uniffiRustCallWithError(FfiException) { _status ->
+    UniffiLib.uniffi_roxifile_mobile_core_fn_method_mobilecorehandle_list_remote_catalog_mirror(
+        it,
+        
+        FfiConverterBoolean.lower(`includeTrashed`),_status)
+}
+    }
+    )
+    }
+    
+
+    
     @Throws(FfiException::class)override fun `loadPlaybackState`(): FfiPlaybackState? {
             return FfiConverterOptionalTypeFfiPlaybackState.lift(
     callWithHandle {
@@ -2212,6 +2310,35 @@ open class MobileCoreHandle: Disposable, AutoCloseable, MobileCoreHandleInterfac
     
 
     
+    @Throws(FfiException::class)override fun `loadSyncCursor`(): FfiSyncCursor {
+            return FfiConverterTypeFfiSyncCursor.lift(
+    callWithHandle {
+    uniffiRustCallWithError(FfiException) { _status ->
+    UniffiLib.uniffi_roxifile_mobile_core_fn_method_mobilecorehandle_load_sync_cursor(
+        it,
+        _status)
+}
+    }
+    )
+    }
+    
+
+    
+    @Throws(FfiException::class)override fun `markPlaybackRevision`(`revision`: kotlin.Long, `deviceLabel`: kotlin.String)
+        = 
+    callWithHandle {
+    uniffiRustCallWithError(FfiException) { _status ->
+    UniffiLib.uniffi_roxifile_mobile_core_fn_method_mobilecorehandle_mark_playback_revision(
+        it,
+        
+        FfiConverterLong.lower(`revision`),
+        FfiConverterString.lower(`deviceLabel`),_status)
+}
+    }
+    
+    
+
+    
     @Throws(FfiException::class)override fun `recommendedWakeIntervalSecs`(`state`: FfiPowerState): kotlin.ULong {
             return FfiConverterULong.lift(
     callWithHandle {
@@ -2234,6 +2361,25 @@ open class MobileCoreHandle: Disposable, AutoCloseable, MobileCoreHandleInterfac
     UniffiLib.uniffi_roxifile_mobile_core_fn_method_mobilecorehandle_reconcile_cache(
         it,
         _status)
+}
+    }
+    )
+    }
+    
+
+    
+    @Throws(FfiException::class)override fun `reconcilePlaybackResume`(`remoteTrackIdentity`: kotlin.String?, `remotePositionMs`: kotlin.ULong, `remoteQueue`: List<kotlin.String>, `remoteRevision`: kotlin.Long, `remoteUpdatedAtUnix`: kotlin.Long): FfiPlaybackSyncDecision {
+            return FfiConverterTypeFfiPlaybackSyncDecision.lift(
+    callWithHandle {
+    uniffiRustCallWithError(FfiException) { _status ->
+    UniffiLib.uniffi_roxifile_mobile_core_fn_method_mobilecorehandle_reconcile_playback_resume(
+        it,
+        
+        FfiConverterOptionalString.lower(`remoteTrackIdentity`),
+        FfiConverterULong.lower(`remotePositionMs`),
+        FfiConverterSequenceString.lower(`remoteQueue`),
+        FfiConverterLong.lower(`remoteRevision`),
+        FfiConverterLong.lower(`remoteUpdatedAtUnix`),_status)
 }
     }
     )
@@ -2981,6 +3127,49 @@ public object FfiConverterTypeFfiCacheUsage: FfiConverterRustBuffer<FfiCacheUsag
 
 
 
+data class FfiChannelReferenceTarget (
+    var `peer`: kotlin.String
+    , 
+    var `messageId`: kotlin.Long
+    , 
+    var `title`: kotlin.String?
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeFfiChannelReferenceTarget: FfiConverterRustBuffer<FfiChannelReferenceTarget> {
+    override fun read(buf: ByteBuffer): FfiChannelReferenceTarget {
+        return FfiChannelReferenceTarget(
+            FfiConverterString.read(buf),
+            FfiConverterLong.read(buf),
+            FfiConverterOptionalString.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: FfiChannelReferenceTarget) = (
+            FfiConverterString.allocationSize(value.`peer`) +
+            FfiConverterLong.allocationSize(value.`messageId`) +
+            FfiConverterOptionalString.allocationSize(value.`title`)
+    )
+
+    override fun write(value: FfiChannelReferenceTarget, buf: ByteBuffer) {
+            FfiConverterString.write(value.`peer`, buf)
+            FfiConverterLong.write(value.`messageId`, buf)
+            FfiConverterOptionalString.write(value.`title`, buf)
+    }
+}
+
+
+
 data class FfiCreatedVault (
     var `envelope`: FfiVaultEnvelope
     , 
@@ -3556,6 +3745,59 @@ public object FfiConverterTypeFfiPlaybackState: FfiConverterRustBuffer<FfiPlayba
 
 
 
+data class FfiPlaybackSyncDecision (
+    var `action`: FfiPlaybackSyncAction
+    , 
+    var `currentItemId`: kotlin.String?
+    , 
+    var `positionMs`: kotlin.ULong
+    , 
+    var `queue`: List<kotlin.String>
+    , 
+    var `revision`: kotlin.Long
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeFfiPlaybackSyncDecision: FfiConverterRustBuffer<FfiPlaybackSyncDecision> {
+    override fun read(buf: ByteBuffer): FfiPlaybackSyncDecision {
+        return FfiPlaybackSyncDecision(
+            FfiConverterTypeFfiPlaybackSyncAction.read(buf),
+            FfiConverterOptionalString.read(buf),
+            FfiConverterULong.read(buf),
+            FfiConverterSequenceString.read(buf),
+            FfiConverterLong.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: FfiPlaybackSyncDecision) = (
+            FfiConverterTypeFfiPlaybackSyncAction.allocationSize(value.`action`) +
+            FfiConverterOptionalString.allocationSize(value.`currentItemId`) +
+            FfiConverterULong.allocationSize(value.`positionMs`) +
+            FfiConverterSequenceString.allocationSize(value.`queue`) +
+            FfiConverterLong.allocationSize(value.`revision`)
+    )
+
+    override fun write(value: FfiPlaybackSyncDecision, buf: ByteBuffer) {
+            FfiConverterTypeFfiPlaybackSyncAction.write(value.`action`, buf)
+            FfiConverterOptionalString.write(value.`currentItemId`, buf)
+            FfiConverterULong.write(value.`positionMs`, buf)
+            FfiConverterSequenceString.write(value.`queue`, buf)
+            FfiConverterLong.write(value.`revision`, buf)
+    }
+}
+
+
+
 data class FfiPlaylist (
     var `id`: kotlin.String
     , 
@@ -3806,6 +4048,79 @@ public object FfiConverterTypeFfiRecoveryKit: FfiConverterRustBuffer<FfiRecovery
 
 
 
+data class FfiRemoteSyncChange (
+    var `remoteId`: kotlin.String
+    , 
+    var `kind`: kotlin.String
+    , 
+    var `parentRemoteId`: kotlin.String?
+    , 
+    var `name`: kotlin.String
+    , 
+    var `sizeBytes`: kotlin.String?
+    , 
+    var `sha256Hex`: kotlin.String?
+    , 
+    var `metadataRevision`: kotlin.String?
+    , 
+    var `trashed`: kotlin.Boolean
+    , 
+    var `updatedAtUnix`: kotlin.Long
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeFfiRemoteSyncChange: FfiConverterRustBuffer<FfiRemoteSyncChange> {
+    override fun read(buf: ByteBuffer): FfiRemoteSyncChange {
+        return FfiRemoteSyncChange(
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterOptionalString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterOptionalString.read(buf),
+            FfiConverterOptionalString.read(buf),
+            FfiConverterOptionalString.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterLong.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: FfiRemoteSyncChange) = (
+            FfiConverterString.allocationSize(value.`remoteId`) +
+            FfiConverterString.allocationSize(value.`kind`) +
+            FfiConverterOptionalString.allocationSize(value.`parentRemoteId`) +
+            FfiConverterString.allocationSize(value.`name`) +
+            FfiConverterOptionalString.allocationSize(value.`sizeBytes`) +
+            FfiConverterOptionalString.allocationSize(value.`sha256Hex`) +
+            FfiConverterOptionalString.allocationSize(value.`metadataRevision`) +
+            FfiConverterBoolean.allocationSize(value.`trashed`) +
+            FfiConverterLong.allocationSize(value.`updatedAtUnix`)
+    )
+
+    override fun write(value: FfiRemoteSyncChange, buf: ByteBuffer) {
+            FfiConverterString.write(value.`remoteId`, buf)
+            FfiConverterString.write(value.`kind`, buf)
+            FfiConverterOptionalString.write(value.`parentRemoteId`, buf)
+            FfiConverterString.write(value.`name`, buf)
+            FfiConverterOptionalString.write(value.`sizeBytes`, buf)
+            FfiConverterOptionalString.write(value.`sha256Hex`, buf)
+            FfiConverterOptionalString.write(value.`metadataRevision`, buf)
+            FfiConverterBoolean.write(value.`trashed`, buf)
+            FfiConverterLong.write(value.`updatedAtUnix`, buf)
+    }
+}
+
+
+
 data class FfiServerLink (
     var `serverUrl`: kotlin.String
     , 
@@ -3854,6 +4169,200 @@ public object FfiConverterTypeFfiServerLink: FfiConverterRustBuffer<FfiServerLin
 
 
 
+data class FfiShareDeliveryContext (
+    var `itemKind`: FfiItemKind
+    , 
+    var `sizeBytes`: kotlin.ULong
+    , 
+    var `isProtected`: kotlin.Boolean
+    , 
+    var `hasPublicChannelLocator`: kotlin.Boolean
+    , 
+    var `hasLocalCachedBlob`: kotlin.Boolean
+    , 
+    var `serverConnected`: kotlin.Boolean
+    , 
+    var `hasSharingWriteScope`: kotlin.Boolean
+    , 
+    var `hasCloudBridgeAvailable`: kotlin.Boolean
+    , 
+    var `hasWebSession`: kotlin.Boolean
+    , 
+    var `recipientOffline24x7`: kotlin.Boolean
+    , 
+    var `recipientHasRoxifileApp`: kotlin.Boolean
+    , 
+    var `platform`: FfiPlatform
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeFfiShareDeliveryContext: FfiConverterRustBuffer<FfiShareDeliveryContext> {
+    override fun read(buf: ByteBuffer): FfiShareDeliveryContext {
+        return FfiShareDeliveryContext(
+            FfiConverterTypeFfiItemKind.read(buf),
+            FfiConverterULong.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterTypeFfiPlatform.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: FfiShareDeliveryContext) = (
+            FfiConverterTypeFfiItemKind.allocationSize(value.`itemKind`) +
+            FfiConverterULong.allocationSize(value.`sizeBytes`) +
+            FfiConverterBoolean.allocationSize(value.`isProtected`) +
+            FfiConverterBoolean.allocationSize(value.`hasPublicChannelLocator`) +
+            FfiConverterBoolean.allocationSize(value.`hasLocalCachedBlob`) +
+            FfiConverterBoolean.allocationSize(value.`serverConnected`) +
+            FfiConverterBoolean.allocationSize(value.`hasSharingWriteScope`) +
+            FfiConverterBoolean.allocationSize(value.`hasCloudBridgeAvailable`) +
+            FfiConverterBoolean.allocationSize(value.`hasWebSession`) +
+            FfiConverterBoolean.allocationSize(value.`recipientOffline24x7`) +
+            FfiConverterBoolean.allocationSize(value.`recipientHasRoxifileApp`) +
+            FfiConverterTypeFfiPlatform.allocationSize(value.`platform`)
+    )
+
+    override fun write(value: FfiShareDeliveryContext, buf: ByteBuffer) {
+            FfiConverterTypeFfiItemKind.write(value.`itemKind`, buf)
+            FfiConverterULong.write(value.`sizeBytes`, buf)
+            FfiConverterBoolean.write(value.`isProtected`, buf)
+            FfiConverterBoolean.write(value.`hasPublicChannelLocator`, buf)
+            FfiConverterBoolean.write(value.`hasLocalCachedBlob`, buf)
+            FfiConverterBoolean.write(value.`serverConnected`, buf)
+            FfiConverterBoolean.write(value.`hasSharingWriteScope`, buf)
+            FfiConverterBoolean.write(value.`hasCloudBridgeAvailable`, buf)
+            FfiConverterBoolean.write(value.`hasWebSession`, buf)
+            FfiConverterBoolean.write(value.`recipientOffline24x7`, buf)
+            FfiConverterBoolean.write(value.`recipientHasRoxifileApp`, buf)
+            FfiConverterTypeFfiPlatform.write(value.`platform`, buf)
+    }
+}
+
+
+
+data class FfiShareDeliveryPlan (
+    var `recommended`: FfiShareDeliveryPath
+    , 
+    var `options`: List<FfiSharePathOption>
+    , 
+    var `e2eePreserved`: kotlin.Boolean
+    , 
+    var `honestScopeNote`: kotlin.String
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeFfiShareDeliveryPlan: FfiConverterRustBuffer<FfiShareDeliveryPlan> {
+    override fun read(buf: ByteBuffer): FfiShareDeliveryPlan {
+        return FfiShareDeliveryPlan(
+            FfiConverterTypeFfiShareDeliveryPath.read(buf),
+            FfiConverterSequenceTypeFfiSharePathOption.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterString.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: FfiShareDeliveryPlan) = (
+            FfiConverterTypeFfiShareDeliveryPath.allocationSize(value.`recommended`) +
+            FfiConverterSequenceTypeFfiSharePathOption.allocationSize(value.`options`) +
+            FfiConverterBoolean.allocationSize(value.`e2eePreserved`) +
+            FfiConverterString.allocationSize(value.`honestScopeNote`)
+    )
+
+    override fun write(value: FfiShareDeliveryPlan, buf: ByteBuffer) {
+            FfiConverterTypeFfiShareDeliveryPath.write(value.`recommended`, buf)
+            FfiConverterSequenceTypeFfiSharePathOption.write(value.`options`, buf)
+            FfiConverterBoolean.write(value.`e2eePreserved`, buf)
+            FfiConverterString.write(value.`honestScopeNote`, buf)
+    }
+}
+
+
+
+data class FfiSharePathOption (
+    var `path`: FfiShareDeliveryPath
+    , 
+    var `available`: kotlin.Boolean
+    , 
+    var `recommended`: kotlin.Boolean
+    , 
+    var `serverBandwidthTier`: kotlin.String
+    , 
+    var `reasonCode`: kotlin.String
+    , 
+    var `requiresExplicitOptIn`: kotlin.Boolean
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeFfiSharePathOption: FfiConverterRustBuffer<FfiSharePathOption> {
+    override fun read(buf: ByteBuffer): FfiSharePathOption {
+        return FfiSharePathOption(
+            FfiConverterTypeFfiShareDeliveryPath.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterBoolean.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: FfiSharePathOption) = (
+            FfiConverterTypeFfiShareDeliveryPath.allocationSize(value.`path`) +
+            FfiConverterBoolean.allocationSize(value.`available`) +
+            FfiConverterBoolean.allocationSize(value.`recommended`) +
+            FfiConverterString.allocationSize(value.`serverBandwidthTier`) +
+            FfiConverterString.allocationSize(value.`reasonCode`) +
+            FfiConverterBoolean.allocationSize(value.`requiresExplicitOptIn`)
+    )
+
+    override fun write(value: FfiSharePathOption, buf: ByteBuffer) {
+            FfiConverterTypeFfiShareDeliveryPath.write(value.`path`, buf)
+            FfiConverterBoolean.write(value.`available`, buf)
+            FfiConverterBoolean.write(value.`recommended`, buf)
+            FfiConverterString.write(value.`serverBandwidthTier`, buf)
+            FfiConverterString.write(value.`reasonCode`, buf)
+            FfiConverterBoolean.write(value.`requiresExplicitOptIn`, buf)
+    }
+}
+
+
+
 data class FfiStreamEncryptedFile (
     var `headerB64`: kotlin.String
     , 
@@ -3892,6 +4401,97 @@ public object FfiConverterTypeFfiStreamEncryptedFile: FfiConverterRustBuffer<Ffi
             FfiConverterString.write(value.`headerB64`, buf)
             FfiConverterString.write(value.`expectedSha256`, buf)
             FfiConverterULong.write(value.`ciphertextSizeBytes`, buf)
+    }
+}
+
+
+
+data class FfiSyncApplySummary (
+    var `appliedCount`: kotlin.ULong
+    , 
+    var `nextCursorUnix`: kotlin.Long
+    , 
+    var `mirrorTotalCount`: kotlin.ULong
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeFfiSyncApplySummary: FfiConverterRustBuffer<FfiSyncApplySummary> {
+    override fun read(buf: ByteBuffer): FfiSyncApplySummary {
+        return FfiSyncApplySummary(
+            FfiConverterULong.read(buf),
+            FfiConverterLong.read(buf),
+            FfiConverterULong.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: FfiSyncApplySummary) = (
+            FfiConverterULong.allocationSize(value.`appliedCount`) +
+            FfiConverterLong.allocationSize(value.`nextCursorUnix`) +
+            FfiConverterULong.allocationSize(value.`mirrorTotalCount`)
+    )
+
+    override fun write(value: FfiSyncApplySummary, buf: ByteBuffer) {
+            FfiConverterULong.write(value.`appliedCount`, buf)
+            FfiConverterLong.write(value.`nextCursorUnix`, buf)
+            FfiConverterULong.write(value.`mirrorTotalCount`, buf)
+    }
+}
+
+
+
+data class FfiSyncCursor (
+    var `catalogCursorUnix`: kotlin.Long
+    , 
+    var `playbackRevision`: kotlin.Long
+    , 
+    var `lastSyncedAtUnix`: kotlin.Long
+    , 
+    var `lastDeviceLabel`: kotlin.String
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeFfiSyncCursor: FfiConverterRustBuffer<FfiSyncCursor> {
+    override fun read(buf: ByteBuffer): FfiSyncCursor {
+        return FfiSyncCursor(
+            FfiConverterLong.read(buf),
+            FfiConverterLong.read(buf),
+            FfiConverterLong.read(buf),
+            FfiConverterString.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: FfiSyncCursor) = (
+            FfiConverterLong.allocationSize(value.`catalogCursorUnix`) +
+            FfiConverterLong.allocationSize(value.`playbackRevision`) +
+            FfiConverterLong.allocationSize(value.`lastSyncedAtUnix`) +
+            FfiConverterString.allocationSize(value.`lastDeviceLabel`)
+    )
+
+    override fun write(value: FfiSyncCursor, buf: ByteBuffer) {
+            FfiConverterLong.write(value.`catalogCursorUnix`, buf)
+            FfiConverterLong.write(value.`playbackRevision`, buf)
+            FfiConverterLong.write(value.`lastSyncedAtUnix`, buf)
+            FfiConverterString.write(value.`lastDeviceLabel`, buf)
     }
 }
 
@@ -4382,6 +4982,77 @@ public object FfiConverterTypeFfiPlatform: FfiConverterRustBuffer<FfiPlatform> {
 
 
 
+enum class FfiPlaybackSyncAction {
+    
+    ADOPTED_REMOTE,
+    PUSH_LOCAL,
+    UP_TO_DATE;
+
+    
+
+
+    companion object
+}
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeFfiPlaybackSyncAction: FfiConverterRustBuffer<FfiPlaybackSyncAction> {
+    override fun read(buf: ByteBuffer) = try {
+        FfiPlaybackSyncAction.values()[buf.getInt() - 1]
+    } catch (e: IndexOutOfBoundsException) {
+        throw RuntimeException("invalid enum value, something is very wrong!!", e)
+    }
+
+    override fun allocationSize(value: FfiPlaybackSyncAction) = 4UL
+
+    override fun write(value: FfiPlaybackSyncAction, buf: ByteBuffer) {
+        buf.putInt(value.ordinal + 1)
+    }
+}
+
+
+
+
+
+
+enum class FfiShareDeliveryPath {
+    
+    CHANNEL_REFERENCE,
+    DIRECT_MESH_P2P,
+    CLOUD_SHARE_BRIDGE,
+    CONNECTED_WEB_SESSION;
+
+    
+
+
+    companion object
+}
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeFfiShareDeliveryPath: FfiConverterRustBuffer<FfiShareDeliveryPath> {
+    override fun read(buf: ByteBuffer) = try {
+        FfiShareDeliveryPath.values()[buf.getInt() - 1]
+    } catch (e: IndexOutOfBoundsException) {
+        throw RuntimeException("invalid enum value, something is very wrong!!", e)
+    }
+
+    override fun allocationSize(value: FfiShareDeliveryPath) = 4UL
+
+    override fun write(value: FfiShareDeliveryPath, buf: ByteBuffer) {
+        buf.putInt(value.ordinal + 1)
+    }
+}
+
+
+
+
+
+
 enum class FfiVaultScope {
     
     CONNECTION,
@@ -4845,7 +5516,77 @@ public object FfiConverterSequenceTypeFfiPlaylist: FfiConverterRustBuffer<List<F
             FfiConverterTypeFfiPlaylist.write(it, buf)
         }
     }
-} fun `lanDetectIpHint`(): kotlin.String {
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterSequenceTypeFfiRemoteSyncChange: FfiConverterRustBuffer<List<FfiRemoteSyncChange>> {
+    override fun read(buf: ByteBuffer): List<FfiRemoteSyncChange> {
+        val len = buf.getInt()
+        return List<FfiRemoteSyncChange>(len) {
+            FfiConverterTypeFfiRemoteSyncChange.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<FfiRemoteSyncChange>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterTypeFfiRemoteSyncChange.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<FfiRemoteSyncChange>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterTypeFfiRemoteSyncChange.write(it, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterSequenceTypeFfiSharePathOption: FfiConverterRustBuffer<List<FfiSharePathOption>> {
+    override fun read(buf: ByteBuffer): List<FfiSharePathOption> {
+        val len = buf.getInt()
+        return List<FfiSharePathOption>(len) {
+            FfiConverterTypeFfiSharePathOption.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<FfiSharePathOption>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterTypeFfiSharePathOption.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<FfiSharePathOption>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterTypeFfiSharePathOption.write(it, buf)
+        }
+    }
+}
+    @Throws(FfiException::class) fun `buildChannelReferenceUri`(`peer`: kotlin.String, `messageId`: kotlin.Long, `title`: kotlin.String?): kotlin.String {
+            return FfiConverterString.lift(
+    uniffiRustCallWithError(FfiException) { _status ->
+    UniffiLib.uniffi_roxifile_mobile_core_fn_func_build_channel_reference_uri(
+    
+        
+        FfiConverterString.lower(`peer`),
+        FfiConverterLong.lower(`messageId`),
+        FfiConverterOptionalString.lower(`title`),_status)
+}
+    )
+    }
+    
+ fun `lanDetectIpHint`(): kotlin.String {
             return FfiConverterString.lift(
     uniffiRustCall() { _status ->
     UniffiLib.uniffi_roxifile_mobile_core_fn_func_lan_detect_ip_hint(
@@ -4879,6 +5620,29 @@ public object FfiConverterSequenceTypeFfiPlaylist: FfiConverterRustBuffer<List<F
     UniffiLib.uniffi_roxifile_mobile_core_fn_func_mobile_device_model(
     
         _status)
+}
+    )
+    }
+    
+
+    @Throws(FfiException::class) fun `parseChannelReferenceUri`(`uri`: kotlin.String): FfiChannelReferenceTarget {
+            return FfiConverterTypeFfiChannelReferenceTarget.lift(
+    uniffiRustCallWithError(FfiException) { _status ->
+    UniffiLib.uniffi_roxifile_mobile_core_fn_func_parse_channel_reference_uri(
+    
+        
+        FfiConverterString.lower(`uri`),_status)
+}
+    )
+    }
+    
+ fun `planFourPathShare`(`ctx`: FfiShareDeliveryContext): FfiShareDeliveryPlan {
+            return FfiConverterTypeFfiShareDeliveryPlan.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_roxifile_mobile_core_fn_func_plan_four_path_share(
+    
+        
+        FfiConverterTypeFfiShareDeliveryContext.lower(`ctx`),_status)
 }
     )
     }

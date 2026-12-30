@@ -5,11 +5,13 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use grammers_client::session::Session;
 use roxifile_mobile_core::ffi::{
-    FfiDrive, FfiDriveKind, FfiFolder, FfiItem, FfiItemKind, FfiOfflineAssetKind, FfiPlatform, FfiPowerState,
-    FfiProtectedMetadata, FfiVaultContext, FfiVaultScope, FfiWorkload, MobileCoreHandle, MobileLanReceiverHandle,
-    lan_detect_ip_hint, lan_send_file_direct, mobile_device_model, validate_proxy_route, vault_change_password,
-    vault_create, vault_create_recovery_kit, vault_decrypt_file, vault_decrypt_file_path, vault_decrypt_metadata,
-    vault_encrypt_file, vault_encrypt_file_path, vault_encrypt_metadata, vault_read_recovery_kit, vault_verify_unlock,
+    FfiDrive, FfiDriveKind, FfiFolder, FfiItem, FfiItemKind, FfiOfflineAssetKind, FfiPlatform, FfiPlaybackSyncAction,
+    FfiPowerState, FfiProtectedMetadata, FfiRemoteSyncChange, FfiShareDeliveryContext, FfiShareDeliveryPath,
+    FfiVaultContext, FfiVaultScope, FfiWorkload, MobileCoreHandle, MobileLanReceiverHandle,
+    build_channel_reference_uri, lan_detect_ip_hint, lan_send_file_direct, mobile_device_model,
+    parse_channel_reference_uri, plan_four_path_share, validate_proxy_route, vault_change_password, vault_create,
+    vault_create_recovery_kit, vault_decrypt_file, vault_decrypt_file_path, vault_decrypt_metadata, vault_encrypt_file,
+    vault_encrypt_file_path, vault_encrypt_metadata, vault_read_recovery_kit, vault_verify_unlock,
 };
 use roxifile_mobile_core::mtproto::{
     LocalHttpConnectBridge, MOBILE_DEVICE_MODEL, MOBILE_SESSION_FORMAT, MemoryKeystore, MobileProxyRoute,
@@ -667,4 +669,184 @@ fn direct_lan_p2p_encrypted_transfer_roundtrip_and_bad_ticket_rejection() {
         None,
     );
     assert!(after_stop.is_err());
+}
+
+#[test]
+fn four_path_sharing_planner_and_channel_uri_rules() {
+    let base = FfiShareDeliveryContext {
+        item_kind: FfiItemKind::Audio,
+        size_bytes: 8_192,
+        is_protected: false,
+        has_public_channel_locator: true,
+        has_local_cached_blob: true,
+        server_connected: true,
+        has_sharing_write_scope: true,
+        has_cloud_bridge_available: true,
+        has_web_session: true,
+        recipient_offline_24x7: false,
+        recipient_has_roxifile_app: true,
+        platform: FfiPlatform::Android,
+    };
+    let p_channel = plan_four_path_share(base.clone());
+    assert_eq!(p_channel.recommended, FfiShareDeliveryPath::ChannelReference);
+    assert!(!p_channel.e2ee_preserved);
+    assert!(p_channel.honest_scope_note.contains("Android Doze"));
+
+    let mut cloud_ctx = base.clone();
+    cloud_ctx.recipient_offline_24x7 = true;
+    let p_cloud = plan_four_path_share(cloud_ctx);
+    assert_eq!(p_cloud.recommended, FfiShareDeliveryPath::CloudShareBridge);
+    assert!(
+        p_cloud
+            .options
+            .iter()
+            .find(|o| o.path == FfiShareDeliveryPath::CloudShareBridge)
+            .unwrap()
+            .requires_explicit_opt_in
+    );
+
+    let mut prot_ctx = base.clone();
+    prot_ctx.is_protected = true;
+    prot_ctx.platform = FfiPlatform::Ios;
+    let p_prot = plan_four_path_share(prot_ctx);
+    assert_eq!(p_prot.recommended, FfiShareDeliveryPath::DirectMeshP2p);
+    assert!(p_prot.e2ee_preserved);
+    assert!(p_prot.honest_scope_note.contains("foreground"));
+    assert!(
+        !p_prot
+            .options
+            .iter()
+            .find(|o| o.path == FfiShareDeliveryPath::ChannelReference)
+            .unwrap()
+            .available
+    );
+
+    let uri =
+        build_channel_reference_uri("@roximusic".to_owned(), 42, Some("Night Drive #1".to_owned())).expect("build uri");
+    let parsed = parse_channel_reference_uri(uri).expect("parse uri");
+    assert_eq!(parsed.peer, "@roximusic");
+    assert_eq!(parsed.message_id, 42);
+    assert_eq!(parsed.title.as_deref(), Some("Night Drive #1"));
+
+    assert!(build_channel_reference_uri("bad peer!".to_owned(), 1, None).is_err());
+    assert!(build_channel_reference_uri("@roxi".to_owned(), 0, None).is_err());
+    assert!(parse_channel_reference_uri("https://example.com/nope".to_owned()).is_err());
+    assert!(parse_channel_reference_uri("roxifile://channel?peer=@ok&msg=1#frag".to_owned()).is_err());
+}
+
+#[test]
+fn cross_device_sync_delta_playback_reconcile_and_clean_disconnect() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let handle = MobileCoreHandle::open(
+        dir.path().to_string_lossy().into_owned(),
+        64 * 1024 * 1024,
+        FfiPlatform::Android,
+    )
+    .expect("open core");
+
+    // Seed standalone local drive so we verify disconnect preserves it.
+    handle
+        .upsert_drive(FfiDrive {
+            id: "drv_local".to_owned(),
+            kind: FfiDriveKind::LocalFolder,
+            label: "Local Docs".to_owned(),
+            session_label: "RoxiFile Mobile".to_owned(),
+            keystore_alias: "alias_local".to_owned(),
+            telegram_peer_id: None,
+            proxy_url: None,
+            enabled: true,
+            created_at_unix: 100,
+            updated_at_unix: 100,
+        })
+        .expect("seed drive");
+    handle
+        .save_server_link(
+            "https://roxi.example.org".to_owned(),
+            "u_1".to_owned(),
+            "roxi_mode_b_api_token".to_owned(),
+        )
+        .expect("save link");
+
+    let summary = handle
+        .apply_remote_sync_delta(
+            1_700_000_010,
+            vec![
+                FfiRemoteSyncChange {
+                    remote_id: "file:10".to_owned(),
+                    kind: "file".to_owned(),
+                    parent_remote_id: None,
+                    name: "report.pdf".to_owned(),
+                    size_bytes: Some("4096".to_owned()),
+                    sha256_hex: Some("aa".repeat(32)),
+                    metadata_revision: Some("3".to_owned()),
+                    trashed: false,
+                    updated_at_unix: 1_700_000_005,
+                },
+                FfiRemoteSyncChange {
+                    remote_id: "dir:2".to_owned(),
+                    kind: "directory".to_owned(),
+                    parent_remote_id: None,
+                    name: "Archive".to_owned(),
+                    size_bytes: None,
+                    sha256_hex: None,
+                    metadata_revision: None,
+                    trashed: true,
+                    updated_at_unix: 1_700_000_020,
+                },
+            ],
+            "Pixel 9".to_owned(),
+        )
+        .expect("apply delta");
+    assert_eq!(summary.applied_count, 2);
+    assert_eq!(summary.next_cursor_unix, 1_700_000_020);
+    assert_eq!(summary.mirror_total_count, 2);
+    assert_eq!(
+        handle.list_remote_catalog_mirror(false).expect("active mirror").len(),
+        1
+    );
+    assert_eq!(handle.list_remote_catalog_mirror(true).expect("all mirror").len(), 2);
+
+    // Adopt remote playback when remote revision advances and timestamp is newer.
+    let adopted = handle
+        .reconcile_playback_resume(
+            Some("trk:remote:1".to_owned()),
+            33_000,
+            vec!["trk:remote:1".to_owned(), "trk:remote:2".to_owned()],
+            2,
+            2_000_000_000,
+        )
+        .expect("adopt remote");
+    assert_eq!(adopted.action, FfiPlaybackSyncAction::AdoptedRemote);
+    assert_eq!(adopted.revision, 2);
+    let pb = handle.load_playback_state().expect("load pb").expect("some pb");
+    assert_eq!(pb.current_item_id.as_deref(), Some("trk:remote:1"));
+    assert_eq!(pb.position_ms, 33_000);
+
+    // Local change with no newer remote revision recommends PushLocal.
+    handle
+        .save_playback_state(Some("trk:local:9".to_owned()), 9_000, vec!["trk:local:9".to_owned()])
+        .expect("save local pb");
+    let push = handle
+        .reconcile_playback_resume(
+            Some("trk:remote:1".to_owned()),
+            33_000,
+            vec!["trk:remote:1".to_owned()],
+            2,
+            2_000_000_000,
+        )
+        .expect("push local");
+    assert_eq!(push.action, FfiPlaybackSyncAction::PushLocal);
+    assert_eq!(push.current_item_id.as_deref(), Some("trk:local:9"));
+
+    // Disconnect wipes server link + sync mirror/cursor while preserving local drives.
+    assert!(handle.disconnect_server_link().expect("disconnect"));
+    assert!(handle.load_server_link().expect("link after").is_none());
+    assert!(
+        handle
+            .list_remote_catalog_mirror(true)
+            .expect("mirror after")
+            .is_empty()
+    );
+    assert_eq!(handle.load_sync_cursor().expect("cursor after").catalog_cursor_unix, 0);
+    assert_eq!(handle.list_drives().expect("local drives intact").len(), 1);
 }

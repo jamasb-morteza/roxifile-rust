@@ -516,3 +516,424 @@ async fn bearer_api_v1_enforces_dynamic_per_plan_and_override_rate_limits(app: A
 
     Ok(())
 }
+
+async fn seed_api_verified_file(owner: i64, name: &str, size_bytes: i64) -> laravel::Result<i64> {
+    let session = match db::query!(
+        "SELECT id FROM telegram_sessions WHERE user_id = {owner} AND telegram_account_id = {owner} LIMIT 1"
+    )
+    .scalar::<i64>()
+    .await?
+    {
+        Some(id) => id,
+        None => db::query!(
+            "INSERT INTO telegram_sessions(user_id,kind,state,telegram_account_id,encrypted_snapshot)
+             VALUES({owner},'personal','authorized',{owner},'synthetic')
+             RETURNING id"
+        )
+        .insert_returning()
+        .await?
+        .unwrap()
+        .try_get::<i64>("id")?,
+    };
+
+    let pub_key = format!("api-v1-fixture-{owner}-{name}");
+    let transfer = db::query!(
+        "INSERT INTO upload_transfers(user_id,total_bytes,ingress_bytes,confirmed_bytes,part_size,part_count,window_width,state,publication_key,destination_key,source_digest,verified_digest,verified_bytes,destination_verified_at,file_identifier)
+         VALUES({owner},{size_bytes},{size_bytes},{size_bytes},{size_bytes},1,1,'completed',{pub_key},'synthetic',decode(repeat('11',32),'hex'),decode(repeat('11',32),'hex'),{size_bytes},clock_timestamp(),'synthetic')
+         RETURNING id"
+    )
+    .insert_returning()
+    .await?
+    .unwrap()
+    .try_get::<i64>("id")?;
+
+    db::query!(
+        "INSERT INTO telegram_upload_bindings(transfer_id,user_id,session_id,account_id,dc_id)
+         VALUES({transfer},{owner},{session},{owner},2)"
+    )
+    .insert()
+    .await?;
+
+    let mime = if name.ends_with(".mp3") {
+        "audio/mpeg"
+    } else {
+        "text/plain"
+    };
+    db::query!(
+        "INSERT INTO storage_objects(id,user_id,original_name,size_bytes,sha256,verified_at,mime_type)
+         SELECT id,user_id,{name},total_bytes,verified_digest,destination_verified_at,{mime}
+         FROM upload_transfers WHERE id={transfer}"
+    )
+    .insert()
+    .await?;
+
+    let file_id = db::query!(
+        "INSERT INTO files(user_id,object_id,directory_id,name)
+         VALUES({owner},{transfer},NULL,{name})
+         RETURNING id"
+    )
+    .insert_returning()
+    .await?
+    .unwrap()
+    .try_get::<i64>("id")?;
+
+    Ok(file_id)
+}
+
+#[laravel::test]
+async fn bearer_api_v1_sharing_workspaces_playlists_and_playback_sync_end_to_end(
+    app: Application,
+) -> laravel::Result<()> {
+    let owner = User::factory().create().await?;
+    let peer = User::factory().create().await?;
+    let owner_id = i64::try_from(owner.id)?;
+    let peer_id = i64::try_from(peer.id)?;
+
+    let spec = app.get("/api/v1/openapi.json").await;
+    spec.assert_ok();
+    let paths = spec.json()["paths"].clone();
+    for required_path in [
+        "/sharing/links/{id}/save",
+        "/sharing/requests",
+        "/sharing/encrypted-grants",
+        "/sharing/devices",
+        "/sharing/trusted-recipients",
+        "/workspaces/{id}/invitations",
+        "/media/playlists",
+        "/media/playlists/discover",
+        "/sync/playback",
+    ] {
+        assert!(
+            paths.get(required_path).is_some(),
+            "missing openapi path {required_path}"
+        );
+    }
+
+    // Issue read-only token and full mobile token for owner, plus sharing/workspaces/media token for peer.
+    let ro_tok = app
+        .post("/account/api-tokens")
+        .acting_as(&owner)
+        .json(json!({
+            "name": "RO Token",
+            "scopes": ["sharing:read", "workspaces:read", "media:read", "sync:read"]
+        }))
+        .await;
+    ro_tok.assert_created();
+    let ro_bearer = format!("Bearer {}", ro_tok.json()["plain_text_token"].as_str().unwrap());
+
+    let rw_tok = app
+        .post("/account/api-tokens")
+        .acting_as(&owner)
+        .json(json!({
+            "name": "Mobile Full",
+            "scopes": [
+                "files:read", "sharing:read", "sharing:write",
+                "workspaces:read", "workspaces:write",
+                "media:read", "media:write",
+                "sync:read", "sync:write"
+            ]
+        }))
+        .await;
+    rw_tok.assert_created();
+    let owner_bearer = format!("Bearer {}", rw_tok.json()["plain_text_token"].as_str().unwrap());
+
+    let peer_tok = app
+        .post("/account/api-tokens")
+        .acting_as(&peer)
+        .json(json!({
+            "name": "Peer Mobile",
+            "scopes": [
+                "sharing:read", "sharing:write",
+                "workspaces:read", "workspaces:write",
+                "media:read", "media:write"
+            ]
+        }))
+        .await;
+    peer_tok.assert_created();
+    let peer_bearer = format!("Bearer {}", peer_tok.json()["plain_text_token"].as_str().unwrap());
+
+    let file_id = seed_api_verified_file(owner_id, "mobile-shared.txt", 128).await?;
+    let chat = app
+        .post("/media/chats")
+        .acting_as(&owner)
+        .json(json!({
+            "peer_kind": "channel",
+            "external_chat_id": "-10099887766",
+            "title": "Protected Channel"
+        }))
+        .await;
+    chat.assert_created();
+    let chat_id = chat.json()["id"].as_str().unwrap().to_owned();
+    app.post(format!("/media/chats/{chat_id}/sync"))
+        .acting_as(&owner)
+        .json(json!({
+            "tracks": [{
+                "external_message_id": 1,
+                "title": "vault_track.roxif",
+                "artist": "Vault Artist",
+                "duration_seconds": 120,
+                "size_bytes": 2048,
+                "mime_type": "application/x-roxifile-encrypted"
+            }]
+        }))
+        .await
+        .assert_ok();
+    let protected_track_id = app.get("/media/tracks").acting_as(&owner).await.json()["data"][0]["id"]
+        .as_str()
+        .unwrap()
+        .parse::<i64>()
+        .unwrap();
+
+    // Read-only token must fail closed with 403 on all new write scopes.
+    app.post("/api/v1/sharing/links")
+        .header("authorization", &ro_bearer)
+        .json(json!({
+            "target_kind": "file",
+            "target_id": file_id,
+            "audience": "recipient",
+            "recipient_user_id": peer_id
+        }))
+        .await
+        .assert_status(403);
+    app.post("/api/v1/workspaces")
+        .header("authorization", &ro_bearer)
+        .json(json!({ "name": "Denied WS" }))
+        .await
+        .assert_status(403);
+    app.post("/api/v1/media/playlists")
+        .header("authorization", &ro_bearer)
+        .json(json!({ "name": "Denied PL" }))
+        .await
+        .assert_status(403);
+    app.put("/api/v1/sync/playback")
+        .header("authorization", &ro_bearer)
+        .json(json!({ "position_ms": 1000 }))
+        .await
+        .assert_status(403);
+
+    // Sharing links + incoming + Save to Library + revoke.
+    let link_res = app
+        .post("/api/v1/sharing/links")
+        .header("authorization", &owner_bearer)
+        .json(json!({
+            "target_kind": "file",
+            "target_id": file_id,
+            "audience": "recipient",
+            "recipient_user_id": peer_id,
+            "allow_download": true
+        }))
+        .await;
+    link_res.assert_created();
+    let link_id = link_res.json()["link"]["id"].as_str().unwrap().to_owned();
+
+    app.get("/api/v1/sharing/incoming")
+        .header("authorization", &peer_bearer)
+        .await
+        .assert_ok()
+        .assert_json_count_at("data", 1);
+
+    let saved = app
+        .post(format!("/api/v1/sharing/links/{link_id}/save"))
+        .header("authorization", &peer_bearer)
+        .json(json!({ "copied_name": "saved-copy.txt" }))
+        .await;
+    saved.assert_created();
+    assert_eq!(saved.json()["copied_name"].as_str(), Some("saved-copy.txt"));
+
+    app.delete(format!("/api/v1/sharing/links/{link_id}"))
+        .header("authorization", &owner_bearer)
+        .await
+        .assert_ok();
+
+    // File requests + encrypted grants + devices + trusted recipients.
+    let req_res = app
+        .post("/api/v1/sharing/requests")
+        .header("authorization", &owner_bearer)
+        .json(json!({ "name": "Drop Photos Here", "max_submissions": 5 }))
+        .await;
+    req_res.assert_created();
+    let req_id = req_res.json()["request"]["id"].as_str().unwrap().to_owned();
+
+    app.get("/api/v1/sharing/requests")
+        .header("authorization", &owner_bearer)
+        .await
+        .assert_ok()
+        .assert_json_count_at("data", 1);
+    app.delete(format!("/api/v1/sharing/requests/{req_id}"))
+        .header("authorization", &owner_bearer)
+        .await
+        .assert_ok();
+
+    app.get("/api/v1/sharing/encrypted-grants")
+        .header("authorization", &owner_bearer)
+        .await
+        .assert_ok();
+    app.get("/api/v1/sharing/devices")
+        .header("authorization", &owner_bearer)
+        .await
+        .assert_ok();
+    app.get("/api/v1/sharing/trusted-recipients")
+        .header("authorization", &owner_bearer)
+        .await
+        .assert_ok();
+
+    // Workspaces full flow: create -> invite -> accept -> update role -> comment -> mark read -> show.
+    let ws = app
+        .post("/api/v1/workspaces")
+        .header("authorization", &owner_bearer)
+        .json(json!({ "name": "Family Mobile", "description": "Shared albums" }))
+        .await;
+    ws.assert_created();
+    let ws_id = ws.json()["id"].as_str().unwrap().to_owned();
+
+    let invite = app
+        .post(format!("/api/v1/workspaces/{ws_id}/invitations"))
+        .header("authorization", &owner_bearer)
+        .json(json!({ "email": peer.email, "role": "uploader" }))
+        .await;
+    invite.assert_created();
+    let invite_token = invite.json()["token"].as_str().unwrap().to_owned();
+
+    app.post(format!("/api/v1/workspaces/invitations/{invite_token}/accept"))
+        .header("authorization", &peer_bearer)
+        .await
+        .assert_ok();
+
+    app.patch(format!("/api/v1/workspaces/{ws_id}/members/{peer_id}"))
+        .header("authorization", &owner_bearer)
+        .json(json!({ "role": "editor" }))
+        .await
+        .assert_ok();
+
+    app.post(format!("/api/v1/workspaces/{ws_id}/comments"))
+        .header("authorization", &peer_bearer)
+        .json(json!({ "body": "Uploaded the trip photos!" }))
+        .await
+        .assert_created();
+
+    app.post(format!("/api/v1/workspaces/{ws_id}/read"))
+        .header("authorization", &owner_bearer)
+        .await
+        .assert_ok();
+
+    let detail = app
+        .get(format!("/api/v1/workspaces/{ws_id}"))
+        .header("authorization", &owner_bearer)
+        .await;
+    detail.assert_ok();
+    assert_eq!(detail.json()["members"].as_array().unwrap().len(), 2);
+    assert_eq!(detail.json()["comments"].as_array().unwrap().len(), 1);
+    assert_eq!(detail.json()["unread_count"].as_i64(), Some(0));
+
+    // Playlists & Discover full flow.
+    let pl = app
+        .post("/api/v1/media/playlists")
+        .header("authorization", &owner_bearer)
+        .json(json!({
+            "name": "Tehran Night Drive",
+            "description": "Public collaborative mix",
+            "visibility": "public",
+            "collaborative": true
+        }))
+        .await;
+    pl.assert_created();
+    let pl_id = pl.json()["id"].as_str().unwrap().to_owned();
+
+    app.get("/api/v1/media/playlists/discover?q=Tehran")
+        .header("authorization", &peer_bearer)
+        .await
+        .assert_ok()
+        .assert_json_count_at("data", 1);
+
+    app.post(format!("/api/v1/media/playlists/{pl_id}/members"))
+        .header("authorization", &owner_bearer)
+        .json(json!({ "email": peer.email, "role": "contributor" }))
+        .await
+        .assert_ok();
+
+    let follow = app
+        .post(format!("/api/v1/media/playlists/{pl_id}/follow"))
+        .header("authorization", &peer_bearer)
+        .await;
+    follow.assert_ok();
+    assert_eq!(follow.json()["active"].as_bool(), Some(true));
+
+    let like = app
+        .post(format!("/api/v1/media/playlists/{pl_id}/like"))
+        .header("authorization", &peer_bearer)
+        .await;
+    like.assert_ok();
+    assert_eq!(like.json()["active"].as_bool(), Some(true));
+
+    let pl_detail = app
+        .get(format!("/api/v1/media/playlists/{pl_id}"))
+        .header("authorization", &peer_bearer)
+        .await;
+    pl_detail.assert_ok();
+    assert_eq!(pl_detail.json()["followed_by_actor"].as_bool(), Some(true));
+    assert_eq!(pl_detail.json()["liked_by_actor"].as_bool(), Some(true));
+
+    app.delete(format!("/api/v1/media/playlists/{pl_id}/members/{peer_id}"))
+        .header("authorization", &owner_bearer)
+        .await
+        .assert_ok();
+
+    // Cross-device playback-resume sync: empty -> rev 1 -> rev 2 -> stale rev 1 (409) -> protected track (422).
+    let pb0 = app
+        .get("/api/v1/sync/playback")
+        .header("authorization", &owner_bearer)
+        .await;
+    pb0.assert_ok();
+    assert!(pb0.json()["state"].is_null());
+
+    let pb1 = app
+        .put("/api/v1/sync/playback")
+        .header("authorization", &owner_bearer)
+        .json(json!({
+            "track_identity": "trk:alpha:1",
+            "playlist_id": pl_id.parse::<i64>().unwrap(),
+            "position_ms": 42000,
+            "queue_identities": ["trk:alpha:1", "trk:beta:2"],
+            "device_label": "Pixel 9",
+            "expected_revision": 0
+        }))
+        .await;
+    pb1.assert_ok();
+    assert_eq!(pb1.json()["state"]["revision"].as_i64(), Some(1));
+    assert_eq!(pb1.json()["state"]["position_ms"].as_i64(), Some(42000));
+
+    let pb2 = app
+        .put("/api/v1/sync/playback")
+        .header("authorization", &owner_bearer)
+        .json(json!({
+            "track_identity": "trk:beta:2",
+            "position_ms": 15000,
+            "queue_identities": ["trk:beta:2"],
+            "device_label": "Web Browser",
+            "expected_revision": 1
+        }))
+        .await;
+    pb2.assert_ok();
+    assert_eq!(pb2.json()["state"]["revision"].as_i64(), Some(2));
+
+    app.put("/api/v1/sync/playback")
+        .header("authorization", &owner_bearer)
+        .json(json!({
+            "track_identity": "trk:stale:0",
+            "position_ms": 500,
+            "expected_revision": 1
+        }))
+        .await
+        .assert_status(409);
+
+    app.put("/api/v1/sync/playback")
+        .header("authorization", &owner_bearer)
+        .json(json!({
+            "track_id": protected_track_id,
+            "position_ms": 5000
+        }))
+        .await
+        .assert_status(422);
+
+    Ok(())
+}

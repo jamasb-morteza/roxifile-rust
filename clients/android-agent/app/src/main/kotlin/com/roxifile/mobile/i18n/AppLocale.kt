@@ -310,6 +310,91 @@ interface AppStrings {
     val settingsIdentityLabel: String
     val settingsVersionLabel: String
 
+    // Four-Path Sharing Delivery, Mode B Sharing/Workspaces, Discover & Sync (ROXI-MOBILE.11-.13)
+    val shareSheetTitle: String
+    val shareSheetSubtitle: String
+    val shareRecommendedBadge: String
+    val sharePathChannelRef: String
+    val sharePathMeshP2p: String
+    val sharePathCloudBridge: String
+    val sharePathWebSession: String
+    val shareBandwidthZero: String
+    val shareBandwidthSignaling: String
+    val shareBandwidthMetered: String
+    val shareBandwidthProxy: String
+    val shareE2eePreserved: String
+    val shareOptInRequired: String
+    val shareCopyChannelUri: String
+    val shareChannelPeerLabel: String
+    val shareChannelMsgIdLabel: String
+    val shareSendViaLan: String
+    val shareOpenCloudHub: String
+    val shareRecipientOfflineToggle: String
+    val shareRecipientHasAppToggle: String
+    val shareChannelLinkCopied: String
+    val shareChannelOpened: String
+    val shareChannelInvalid: String
+
+    val hubTitle: String
+    val hubTabLinks: String
+    val hubTabRequests: String
+    val hubTabWorkspaces: String
+    val hubTabGrants: String
+    val hubNotConnectedTitle: String
+    val hubNotConnectedBody: String
+    val hubOutgoingTitle: String
+    val hubIncomingTitle: String
+    val hubCreateLinkTitle: String
+    val hubTargetFileIdLabel: String
+    val hubAudienceLabel: String
+    val hubRecipientIdLabel: String
+    val hubCreateButton: String
+    val hubRevokeButton: String
+    val hubSaveToLibraryButton: String
+    val hubSavedCopiedLabel: String
+    val hubRequestsEmpty: String
+    val hubRequestNameLabel: String
+    val hubMaxSubmissionsLabel: String
+    val hubWorkspacesEmpty: String
+    val hubWorkspaceNameLabel: String
+    val hubInviteEmailLabel: String
+    val hubInviteTokenLabel: String
+    val hubInviteButton: String
+    val hubAcceptInviteButton: String
+    val hubCommentHint: String
+    val hubPostCommentButton: String
+    val hubMarkReadButton: String
+    val hubMembersLabel: String
+    val hubCommentsLabel: String
+    val hubGrantsEmpty: String
+    val hubTrustedRecipientsLabel: String
+    val hubTokenCreatedLabel: String
+
+    val musicTabDiscover: String
+    val musicCloudPlaylistsTitle: String
+    val musicCloudPlaylistCreate: String
+    val musicVisibilityLabel: String
+    val musicCollaborativeLabel: String
+    val musicDiscoverSearchHint: String
+    val musicDiscoverEmpty: String
+    val musicFollowAction: String
+    val musicUnfollowAction: String
+    val musicLikeAction: String
+    val musicUnlikeAction: String
+    val musicCopyAuthorizedBadge: String
+    val musicCollaboratorEmailHint: String
+    val musicAddCollaborator: String
+    val musicShareTrack: String
+
+    val syncSectionTitle: String
+    val syncCatalogCursorLabel: String
+    val syncMirroredItemsLabel: String
+    val syncPlaybackRevLabel: String
+    val syncNowAction: String
+    val syncOpenSharingHub: String
+    val syncDoneMessage: String
+    val syncConflictMessage: String
+
     // Feedback
     val msgImported: String
     val msgSafIndexed: String
@@ -593,6 +678,90 @@ object EnStrings : AppStrings {
     override val settingsIdentityLabel = "Telegram session identity"
     override val settingsVersionLabel = "App version"
 
+    override val shareSheetTitle = "Share Delivery"
+    override val shareSheetSubtitle = "Choose the best delivery path without forcing central server payload relay."
+    override val shareRecommendedBadge = "Recommended"
+    override val sharePathChannelRef = "Channel Reference"
+    override val sharePathMeshP2p = "Direct Mesh P2P"
+    override val sharePathCloudBridge = "Cloud Share Bridge (Opt-In)"
+    override val sharePathWebSession = "Connected Web Session"
+    override val shareBandwidthZero = "0 server bytes"
+    override val shareBandwidthSignaling = "Signaling only"
+    override val shareBandwidthMetered = "Metered TTL"
+    override val shareBandwidthProxy = "Standard proxy"
+    override val shareE2eePreserved = "E2EE ciphertext preserved"
+    override val shareOptInRequired = "Explicit opt-in required"
+    override val shareCopyChannelUri = "Copy channel link"
+    override val shareChannelPeerLabel = "Public channel (@peer)"
+    override val shareChannelMsgIdLabel = "Message ID"
+    override val shareSendViaLan = "Open Direct LAN P2P"
+    override val shareOpenCloudHub = "Open Sharing Hub"
+    override val shareRecipientOfflineToggle = "Recipient needs 24/7 offline access"
+    override val shareRecipientHasAppToggle = "Recipient has RoxiFile app"
+    override val shareChannelLinkCopied = "Channel reference link copied"
+    override val shareChannelOpened = "Channel reference opened"
+    override val shareChannelInvalid = "Invalid channel reference link"
+
+    override val hubTitle = "Sharing & Workspaces"
+    override val hubTabLinks = "Links"
+    override val hubTabRequests = "Requests"
+    override val hubTabWorkspaces = "Workspaces"
+    override val hubTabGrants = "E2EE"
+    override val hubNotConnectedTitle = "Mode B not connected"
+    override val hubNotConnectedBody = "Connect your optional RoxiFile server in Settings using a scoped rxk_* token to manage links, file requests, workspaces, and E2EE grants."
+    override val hubOutgoingTitle = "Outgoing Links"
+    override val hubIncomingTitle = "Shared With Me"
+    override val hubCreateLinkTitle = "Create Share Link"
+    override val hubTargetFileIdLabel = "Server file ID"
+    override val hubAudienceLabel = "Audience (public/private/recipient)"
+    override val hubRecipientIdLabel = "Recipient user ID"
+    override val hubCreateButton = "Create"
+    override val hubRevokeButton = "Revoke"
+    override val hubSaveToLibraryButton = "Save to Library"
+    override val hubSavedCopiedLabel = "Saved copy name"
+    override val hubRequestsEmpty = "No active file requests."
+    override val hubRequestNameLabel = "Request title"
+    override val hubMaxSubmissionsLabel = "Max submissions"
+    override val hubWorkspacesEmpty = "No workspaces yet."
+    override val hubWorkspaceNameLabel = "Workspace name"
+    override val hubInviteEmailLabel = "Invite email"
+    override val hubInviteTokenLabel = "Invitation token"
+    override val hubInviteButton = "Invite"
+    override val hubAcceptInviteButton = "Accept"
+    override val hubCommentHint = "Write a workspace comment..."
+    override val hubPostCommentButton = "Post"
+    override val hubMarkReadButton = "Mark read"
+    override val hubMembersLabel = "Members"
+    override val hubCommentsLabel = "Comments"
+    override val hubGrantsEmpty = "No E2EE encrypted grants."
+    override val hubTrustedRecipientsLabel = "Trusted recipient devices"
+    override val hubTokenCreatedLabel = "Created token (copy now)"
+
+    override val musicTabDiscover = "Discover"
+    override val musicCloudPlaylistsTitle = "Cloud & Collaborative Playlists"
+    override val musicCloudPlaylistCreate = "Create Cloud Playlist"
+    override val musicVisibilityLabel = "Visibility (private/shared/public)"
+    override val musicCollaborativeLabel = "Collaborative"
+    override val musicDiscoverSearchHint = "Search public playlists..."
+    override val musicDiscoverEmpty = "No public playlists found."
+    override val musicFollowAction = "Follow"
+    override val musicUnfollowAction = "Following"
+    override val musicLikeAction = "Like"
+    override val musicUnlikeAction = "Liked"
+    override val musicCopyAuthorizedBadge = "Copy OK"
+    override val musicCollaboratorEmailHint = "Collaborator email"
+    override val musicAddCollaborator = "Add collaborator"
+    override val musicShareTrack = "Share"
+
+    override val syncSectionTitle = "Cross-Device Sync"
+    override val syncCatalogCursorLabel = "Catalog cursor"
+    override val syncMirroredItemsLabel = "Mirrored entries"
+    override val syncPlaybackRevLabel = "Playback rev"
+    override val syncNowAction = "Sync Now"
+    override val syncOpenSharingHub = "Sharing & Workspaces"
+    override val syncDoneMessage = "Cross-device sync complete"
+    override val syncConflictMessage = "Playback revision conflict — pulled latest server state"
+
     override val msgImported = "File imported and verified in local cache"
     override val msgSafIndexed = "SAF folder indexed"
     override val msgDriveAdded = "Drive added"
@@ -874,6 +1043,90 @@ object FaStrings : AppStrings {
     override val settingsDisconnectSuccess = "اتصال سرور قطع شد. تمام درایوها و فایل‌های محلی دست‌نخورده باقی ماندند."
     override val settingsIdentityLabel = "هویت نشست تلگرام"
     override val settingsVersionLabel = "نسخهٔ اپلیکیشن"
+
+    override val shareSheetTitle = "ارسال و اشتراک‌گذاری"
+    override val shareSheetSubtitle = "بهترین مسیر انتقال را بدون تحمیل مصرف پهنای باند سرور انتخاب کنید."
+    override val shareRecommendedBadge = "پیشنهادی"
+    override val sharePathChannelRef = "ارجاع مستقیم کانال"
+    override val sharePathMeshP2p = "انتقال مستقیم Mesh P2P"
+    override val sharePathCloudBridge = "پل ابری همیشه‌فعال (اختیاری)"
+    override val sharePathWebSession = "نشست وب متصل"
+    override val shareBandwidthZero = "۰ بایت سرور"
+    override val shareBandwidthSignaling = "فقط سیگنالینگ"
+    override val shareBandwidthMetered = "مصرف‌محور با TTL"
+    override val shareBandwidthProxy = "پروکسی استاندارد"
+    override val shareE2eePreserved = "رمزنگاری سرتاسری E2EE حفظ می‌شود"
+    override val shareOptInRequired = "نیازمند تأیید صریح کاربر"
+    override val shareCopyChannelUri = "کپی لینک کانال"
+    override val shareChannelPeerLabel = "کانال عمومی (@peer)"
+    override val shareChannelMsgIdLabel = "شناسهٔ پیام"
+    override val shareSendViaLan = "ارسال مستقیم LAN P2P"
+    override val shareOpenCloudHub = "مرکز اشتراک‌گذاری"
+    override val shareRecipientOfflineToggle = "گیرنده نیاز به دسترسی ۲۴/۷ آفلاین دارد"
+    override val shareRecipientHasAppToggle = "گیرنده اپ RoxiFile دارد"
+    override val shareChannelLinkCopied = "لینک ارجاع کانال کپی شد"
+    override val shareChannelOpened = "ارجاع کانال باز شد"
+    override val shareChannelInvalid = "لینک ارجاع کانال نامعتبر است"
+
+    override val hubTitle = "اشتراک‌گذاری و فضاهای کاری"
+    override val hubTabLinks = "لینک‌ها"
+    override val hubTabRequests = "درخواست‌ها"
+    override val hubTabWorkspaces = "فضاهای کاری"
+    override val hubTabGrants = "E2EE"
+    override val hubNotConnectedTitle = "حالت B متصل نیست"
+    override val hubNotConnectedBody = "برای مدیریت لینک‌ها، درخواست فایل، فضاهای کاری و مجوزهای E2EE، در تنظیمات با توکن محدود rxk_* به سرور RoxiFile متصل شوید."
+    override val hubOutgoingTitle = "لینک‌های خروجی"
+    override val hubIncomingTitle = "اشتراک‌های دریافتی"
+    override val hubCreateLinkTitle = "ایجاد لینک اشتراک"
+    override val hubTargetFileIdLabel = "شناسهٔ فایل سرور"
+    override val hubAudienceLabel = "مخاطب (public/private/recipient)"
+    override val hubRecipientIdLabel = "شناسهٔ کاربر گیرنده"
+    override val hubCreateButton = "ایجاد"
+    override val hubRevokeButton = "لغو"
+    override val hubSaveToLibraryButton = "ذخیره در کتابخانه"
+    override val hubSavedCopiedLabel = "نام نسخهٔ ذخیره‌شده"
+    override val hubRequestsEmpty = "هیچ درخواست فایلی فعال نیست."
+    override val hubRequestNameLabel = "عنوان درخواست"
+    override val hubMaxSubmissionsLabel = "سقف ارسال"
+    override val hubWorkspacesEmpty = "هنوز فضای کاری وجود ندارد."
+    override val hubWorkspaceNameLabel = "نام فضای کاری"
+    override val hubInviteEmailLabel = "ایمیل دعوت‌شونده"
+    override val hubInviteTokenLabel = "توکن دعوت‌نامه"
+    override val hubInviteButton = "دعوت"
+    override val hubAcceptInviteButton = "پذیرش"
+    override val hubCommentHint = "یادداشت یا نظر خود را بنویسید..."
+    override val hubPostCommentButton = "ارسال"
+    override val hubMarkReadButton = "علامت خوانده‌شده"
+    override val hubMembersLabel = "اعضا"
+    override val hubCommentsLabel = "نظرات"
+    override val hubGrantsEmpty = "هیچ مجوز رمزنگاری‌شدهٔ E2EE نیست."
+    override val hubTrustedRecipientsLabel = "دستگاه‌های گیرندهٔ مورد اعتماد"
+    override val hubTokenCreatedLabel = "توکن ساخته‌شده (الان کپی کنید)"
+
+    override val musicTabDiscover = "کشف"
+    override val musicCloudPlaylistsTitle = "پلی‌لیست‌های ابری و مشارکتی"
+    override val musicCloudPlaylistCreate = "ایجاد پلی‌لیست ابری"
+    override val musicVisibilityLabel = "نمایش (private/shared/public)"
+    override val musicCollaborativeLabel = "مشارکتی"
+    override val musicDiscoverSearchHint = "جستجوی پلی‌لیست‌های عمومی..."
+    override val musicDiscoverEmpty = "پلی‌لیست عمومی یافت نشد."
+    override val musicFollowAction = "دنبال کردن"
+    override val musicUnfollowAction = "دنبال‌شده"
+    override val musicLikeAction = "پسندیدن"
+    override val musicUnlikeAction = "پسندیده"
+    override val musicCopyAuthorizedBadge = "مجاز به کپی"
+    override val musicCollaboratorEmailHint = "ایمیل همکار"
+    override val musicAddCollaborator = "افزودن همکار"
+    override val musicShareTrack = "اشتراک"
+
+    override val syncSectionTitle = "همگام‌سازی بین دستگاه‌ها"
+    override val syncCatalogCursorLabel = "نشانگر کاتالوگ"
+    override val syncMirroredItemsLabel = "اقلام آینه‌شده"
+    override val syncPlaybackRevLabel = "نسخهٔ پخش"
+    override val syncNowAction = "همگام‌سازی"
+    override val syncOpenSharingHub = "اشتراک و فضاهای کاری"
+    override val syncDoneMessage = "همگام‌سازی بین دستگاه‌ها کامل شد"
+    override val syncConflictMessage = "تعارض نسخهٔ پخش — آخرین وضعیت سرور دریافت شد"
 
     override val msgImported = "فایل وارد و در کش محلی تأیید شد"
     override val msgSafIndexed = "پوشهٔ SAF فهرست شد"

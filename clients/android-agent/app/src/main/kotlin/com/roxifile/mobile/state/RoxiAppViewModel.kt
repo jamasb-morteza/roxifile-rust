@@ -23,8 +23,11 @@ import com.roxifile.mobile.core.ItemKind
 import com.roxifile.mobile.core.ItemSummary
 import com.roxifile.mobile.core.LanReceiverSession
 import com.roxifile.mobile.core.MobileCoreGateway
+import com.roxifile.mobile.core.PlaybackSyncDecisionAction
 import com.roxifile.mobile.core.PlaylistSummary
 import com.roxifile.mobile.core.ProxyCheckResult
+import com.roxifile.mobile.core.RemoteSyncChangeSummary
+import com.roxifile.mobile.core.ShareDeliveryContextSummary
 import com.roxifile.mobile.core.UniFfiMobileCoreGateway
 import com.roxifile.mobile.core.WorkloadKind
 import com.roxifile.mobile.gallery.CameraBackupPolicy
@@ -38,6 +41,8 @@ import com.roxifile.mobile.media.EqPreset
 import com.roxifile.mobile.media.MusicPlayerUiState
 import com.roxifile.mobile.media.RoxiMusicController
 import com.roxifile.mobile.mesh.LanTransferLinkParser
+import com.roxifile.mobile.server.ApiConflictException
+import com.roxifile.mobile.server.EncryptedGrantLists
 import com.roxifile.mobile.server.RoxiServerApiClient
 import com.roxifile.mobile.server.ServerCloudSnapshot
 import com.roxifile.mobile.vault.LocalVaultStore
@@ -68,6 +73,7 @@ class RoxiAppController(
     private val scope: CoroutineScope,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val hasSecret: (String) -> Boolean = { false },
+    private val readSecret: (String) -> ByteArray? = { null },
     private val saveSecret: (String, ByteArray) -> Unit = { _, _ -> },
     private val deleteSecret: (String) -> Unit = {},
     private val persistPreferences: (AppLanguage, AppThemeMode, Boolean) -> Unit = { _, _, _ -> },
@@ -571,10 +577,616 @@ class RoxiAppController(
                 it.copy(
                     serverLink = null,
                     serverCloud = ServerCloudUiState(),
+                    sharingHub = SharingHubUiState(),
+                    cloudMusic = CloudMusicUiState(),
+                    crossDeviceSync = CrossDeviceSyncUiState(),
                     snackbarMessage = strings.settingsDisconnectSuccess,
                 )
             }
             refreshCatalogState()
+        }
+    }
+
+    // --- Four-Path Sharing Delivery (ROXI-MOBILE.11) ---
+
+    fun openShareItem(item: ItemSummary) {
+        val cur = _uiState.value
+        val plan = buildSharePlan(item, offline24x7 = false, hasApp = true, cur = cur)
+        _uiState.update {
+            it.copy(
+                shareItem = ShareItemUiState(
+                    open = true,
+                    item = item,
+                    recipientOffline24x7 = false,
+                    recipientHasRoxifileApp = true,
+                    plan = plan,
+                ),
+            )
+        }
+    }
+
+    fun updateShareOptions(offline24x7: Boolean, hasApp: Boolean) {
+        val cur = _uiState.value
+        val item = cur.shareItem.item ?: return
+        val plan = buildSharePlan(item, offline24x7, hasApp, cur)
+        _uiState.update {
+            it.copy(
+                shareItem = it.shareItem.copy(
+                    recipientOffline24x7 = offline24x7,
+                    recipientHasRoxifileApp = hasApp,
+                    plan = plan,
+                ),
+            )
+        }
+    }
+
+    fun dismissShareItem() {
+        _uiState.update { it.copy(shareItem = ShareItemUiState()) }
+    }
+
+    private fun buildSharePlan(
+        item: ItemSummary,
+        offline24x7: Boolean,
+        hasApp: Boolean,
+        cur: RoxiAppUiState,
+    ) = gateway.planFourPathShare(
+        ShareDeliveryContextSummary(
+            itemKind = item.kind,
+            sizeBytes = item.sizeBytes,
+            isProtected = item.isProtected,
+            hasPublicChannelLocator = !item.isProtected && item.kind == ItemKind.AUDIO,
+            hasLocalCachedBlob = item.id in cur.cachedItemIds || item.isProtected,
+            serverConnected = cur.serverLink != null,
+            hasSharingWriteScope = cur.serverCloud.snapshot?.grantedScopes?.contains("sharing:read") == true ||
+                cur.serverLink != null,
+            hasCloudBridgeAvailable = cur.serverLink != null,
+            hasWebSession = cur.serverLink != null,
+            recipientOffline24x7 = offline24x7,
+            recipientHasRoxifileApp = hasApp,
+        ),
+    )
+
+    // --- Mode B Sharing & Workspaces Hub (ROXI-MOBILE.12) ---
+
+    private fun withModeBToken(block: suspend (serverUrl: String, token: String) -> Unit) {
+        val link = _uiState.value.serverLink ?: return
+        scope.launch {
+            val tokenBytes = withContext(ioDispatcher) { readSecret(link.tokenKeystoreAlias) }
+            if (tokenBytes == null) {
+                _uiState.update {
+                    it.copy(
+                        sharingHub = it.sharingHub.copy(
+                            busy = false,
+                            errorMessage = "API token missing from keystore.",
+                        ),
+                    )
+                }
+                return@launch
+            }
+            val token = String(tokenBytes, Charsets.UTF_8)
+            tokenBytes.fill(0)
+            block(link.serverUrl, token)
+        }
+    }
+
+    fun openSharingHub() {
+        _uiState.update { it.copy(sharingHub = it.sharingHub.copy(open = true, errorMessage = null)) }
+        if (_uiState.value.serverLink != null) {
+            refreshSharingHub()
+        }
+    }
+
+    fun closeSharingHub() {
+        _uiState.update { it.copy(sharingHub = it.sharingHub.copy(open = false, lastCreatedToken = null)) }
+    }
+
+    fun refreshSharingHub() {
+        withModeBToken { serverUrl, token ->
+            _uiState.update { it.copy(sharingHub = it.sharingHub.copy(busy = true, errorMessage = null)) }
+            val result = withContext(ioDispatcher) {
+                val outgoing = RoxiServerApiClient.listOutgoingShareLinks(serverUrl, token).getOrDefault(emptyList())
+                val incoming = RoxiServerApiClient.listIncomingShares(serverUrl, token).getOrDefault(emptyList())
+                val requests = RoxiServerApiClient.listFileRequests(serverUrl, token).getOrDefault(emptyList())
+                val grants = RoxiServerApiClient.listEncryptedGrants(serverUrl, token)
+                    .getOrDefault(EncryptedGrantLists(emptyList(), emptyList()))
+                val trusted = RoxiServerApiClient.listTrustedRecipients(serverUrl, token).getOrDefault(emptyList())
+                val workspaces = RoxiServerApiClient.listWorkspaces(serverUrl, token).getOrDefault(emptyList())
+                Triple(Triple(outgoing, incoming, requests), Triple(grants, trusted, workspaces), Unit)
+            }
+            _uiState.update {
+                it.copy(
+                    sharingHub = it.sharingHub.copy(
+                        busy = false,
+                        outgoingLinks = result.first.first,
+                        incomingShares = result.first.second,
+                        fileRequests = result.first.third,
+                        encryptedGrants = result.second.first,
+                        trustedRecipients = result.second.second,
+                        workspaces = result.second.third,
+                    ),
+                )
+            }
+        }
+    }
+
+    fun createShareLink(targetFileId: Long, audience: String, recipientUserId: Long?) {
+        withModeBToken { serverUrl, token ->
+            _uiState.update { it.copy(sharingHub = it.sharingHub.copy(busy = true, errorMessage = null)) }
+            val res = withContext(ioDispatcher) {
+                RoxiServerApiClient.createShareLink(
+                    serverUrl = serverUrl,
+                    token = token,
+                    targetKind = "file",
+                    targetId = targetFileId,
+                    audience = audience.ifBlank { "public" },
+                    recipientUserId = if (audience == "recipient") recipientUserId else null,
+                )
+            }
+            res.fold(
+                onSuccess = { created ->
+                    _uiState.update {
+                        it.copy(
+                            sharingHub = it.sharingHub.copy(
+                                busy = false,
+                                lastCreatedToken = created.token,
+                                outgoingLinks = listOf(created.link) + it.sharingHub.outgoingLinks,
+                            ),
+                        )
+                    }
+                },
+                onFailure = { err ->
+                    _uiState.update { it.copy(sharingHub = it.sharingHub.copy(busy = false, errorMessage = err.message)) }
+                },
+            )
+        }
+    }
+
+    fun revokeShareLink(linkId: String) {
+        withModeBToken { serverUrl, token ->
+            val res = withContext(ioDispatcher) { RoxiServerApiClient.revokeShareLink(serverUrl, token, linkId) }
+            res.fold(
+                onSuccess = { updated ->
+                    _uiState.update {
+                        it.copy(
+                            sharingHub = it.sharingHub.copy(
+                                outgoingLinks = it.sharingHub.outgoingLinks.map { l -> if (l.id == linkId) updated else l },
+                            ),
+                        )
+                    }
+                },
+                onFailure = { err ->
+                    _uiState.update { it.copy(sharingHub = it.sharingHub.copy(errorMessage = err.message)) }
+                },
+            )
+        }
+    }
+
+    fun saveIncomingShare(shareLinkId: String, copiedName: String) {
+        withModeBToken { serverUrl, token ->
+            _uiState.update { it.copy(sharingHub = it.sharingHub.copy(busy = true, errorMessage = null)) }
+            val res = withContext(ioDispatcher) {
+                RoxiServerApiClient.saveSharedFileToLibrary(serverUrl, token, shareLinkId, copiedName)
+            }
+            res.fold(
+                onSuccess = {
+                    _uiState.update {
+                        it.copy(
+                            sharingHub = it.sharingHub.copy(busy = false),
+                            snackbarMessage = "${stringsFor(it.language).hubSaveToLibraryButton}: $copiedName",
+                        )
+                    }
+                },
+                onFailure = { err ->
+                    _uiState.update { it.copy(sharingHub = it.sharingHub.copy(busy = false, errorMessage = err.message)) }
+                },
+            )
+        }
+    }
+
+    fun createFileRequest(name: String, maxSubmissions: Int?) {
+        withModeBToken { serverUrl, token ->
+            _uiState.update { it.copy(sharingHub = it.sharingHub.copy(busy = true, errorMessage = null)) }
+            val res = withContext(ioDispatcher) {
+                RoxiServerApiClient.createFileRequest(serverUrl, token, name, maxSubmissions)
+            }
+            res.fold(
+                onSuccess = { created ->
+                    _uiState.update {
+                        it.copy(
+                            sharingHub = it.sharingHub.copy(
+                                busy = false,
+                                lastCreatedToken = created.token,
+                                fileRequests = listOf(created.request) + it.sharingHub.fileRequests,
+                            ),
+                        )
+                    }
+                },
+                onFailure = { err ->
+                    _uiState.update { it.copy(sharingHub = it.sharingHub.copy(busy = false, errorMessage = err.message)) }
+                },
+            )
+        }
+    }
+
+    fun revokeFileRequest(requestId: String) {
+        withModeBToken { serverUrl, token ->
+            val res = withContext(ioDispatcher) { RoxiServerApiClient.revokeFileRequest(serverUrl, token, requestId) }
+            res.fold(
+                onSuccess = { updated ->
+                    _uiState.update {
+                        it.copy(
+                            sharingHub = it.sharingHub.copy(
+                                fileRequests = it.sharingHub.fileRequests.map { r -> if (r.id == requestId) updated else r },
+                            ),
+                        )
+                    }
+                },
+                onFailure = { err ->
+                    _uiState.update { it.copy(sharingHub = it.sharingHub.copy(errorMessage = err.message)) }
+                },
+            )
+        }
+    }
+
+    fun revokeEncryptedGrant(grantId: String) {
+        withModeBToken { serverUrl, token ->
+            val res = withContext(ioDispatcher) { RoxiServerApiClient.revokeEncryptedGrant(serverUrl, token, grantId) }
+            res.fold(
+                onSuccess = { updated ->
+                    _uiState.update {
+                        it.copy(
+                            sharingHub = it.sharingHub.copy(
+                                encryptedGrants = it.sharingHub.encryptedGrants.copy(
+                                    outgoing = it.sharingHub.encryptedGrants.outgoing.map { g -> if (g.id == grantId) updated else g },
+                                ),
+                            ),
+                        )
+                    }
+                },
+                onFailure = { err ->
+                    _uiState.update { it.copy(sharingHub = it.sharingHub.copy(errorMessage = err.message)) }
+                },
+            )
+        }
+    }
+
+    fun createWorkspace(name: String) {
+        withModeBToken { serverUrl, token ->
+            _uiState.update { it.copy(sharingHub = it.sharingHub.copy(busy = true, errorMessage = null)) }
+            val res = withContext(ioDispatcher) { RoxiServerApiClient.createWorkspace(serverUrl, token, name) }
+            res.fold(
+                onSuccess = { ws ->
+                    _uiState.update {
+                        it.copy(
+                            sharingHub = it.sharingHub.copy(
+                                busy = false,
+                                workspaces = listOf(ws) + it.sharingHub.workspaces,
+                            ),
+                        )
+                    }
+                },
+                onFailure = { err ->
+                    _uiState.update { it.copy(sharingHub = it.sharingHub.copy(busy = false, errorMessage = err.message)) }
+                },
+            )
+        }
+    }
+
+    fun selectWorkspace(workspaceId: String) {
+        withModeBToken { serverUrl, token ->
+            val res = withContext(ioDispatcher) { RoxiServerApiClient.getWorkspaceDetail(serverUrl, token, workspaceId) }
+            res.fold(
+                onSuccess = { detail ->
+                    _uiState.update { it.copy(sharingHub = it.sharingHub.copy(selectedWorkspace = detail)) }
+                },
+                onFailure = { err ->
+                    _uiState.update { it.copy(sharingHub = it.sharingHub.copy(errorMessage = err.message)) }
+                },
+            )
+        }
+    }
+
+    fun inviteWorkspaceMember(workspaceId: String, email: String, role: String) {
+        withModeBToken { serverUrl, token ->
+            val res = withContext(ioDispatcher) {
+                RoxiServerApiClient.inviteWorkspaceMember(serverUrl, token, workspaceId, email, role)
+            }
+            res.fold(
+                onSuccess = { created ->
+                    _uiState.update {
+                        it.copy(sharingHub = it.sharingHub.copy(lastCreatedToken = created.token))
+                    }
+                    selectWorkspace(workspaceId)
+                },
+                onFailure = { err ->
+                    _uiState.update { it.copy(sharingHub = it.sharingHub.copy(errorMessage = err.message)) }
+                },
+            )
+        }
+    }
+
+    fun acceptWorkspaceInvitation(inviteToken: String) {
+        withModeBToken { serverUrl, token ->
+            val res = withContext(ioDispatcher) {
+                RoxiServerApiClient.acceptWorkspaceInvitation(serverUrl, token, inviteToken)
+            }
+            res.fold(
+                onSuccess = { ws ->
+                    _uiState.update {
+                        it.copy(
+                            sharingHub = it.sharingHub.copy(
+                                workspaces = (listOf(ws) + it.sharingHub.workspaces.filterNot { w -> w.id == ws.id }),
+                            ),
+                        )
+                    }
+                },
+                onFailure = { err ->
+                    _uiState.update { it.copy(sharingHub = it.sharingHub.copy(errorMessage = err.message)) }
+                },
+            )
+        }
+    }
+
+    fun postWorkspaceComment(workspaceId: String, body: String) {
+        withModeBToken { serverUrl, token ->
+            val res = withContext(ioDispatcher) {
+                RoxiServerApiClient.postWorkspaceComment(serverUrl, token, workspaceId, body)
+            }
+            res.fold(
+                onSuccess = { selectWorkspace(workspaceId) },
+                onFailure = { err ->
+                    _uiState.update { it.copy(sharingHub = it.sharingHub.copy(errorMessage = err.message)) }
+                },
+            )
+        }
+    }
+
+    fun markWorkspaceRead(workspaceId: String) {
+        withModeBToken { serverUrl, token ->
+            val res = withContext(ioDispatcher) { RoxiServerApiClient.markWorkspaceRead(serverUrl, token, workspaceId) }
+            res.fold(
+                onSuccess = { selectWorkspace(workspaceId) },
+                onFailure = { err ->
+                    _uiState.update { it.copy(sharingHub = it.sharingHub.copy(errorMessage = err.message)) }
+                },
+            )
+        }
+    }
+
+    // --- Cloud/Collaborative Playlists & Discover (ROXI-MOBILE.13) ---
+
+    fun refreshCloudMusic() {
+        withModeBToken { serverUrl, token ->
+            _uiState.update { it.copy(cloudMusic = it.cloudMusic.copy(busy = true, errorMessage = null)) }
+            val res = withContext(ioDispatcher) {
+                val mine = RoxiServerApiClient.listCloudPlaylists(serverUrl, token)
+                val disc = RoxiServerApiClient.discoverPublicPlaylists(serverUrl, token, _uiState.value.cloudMusic.discoverQuery)
+                mine.getOrDefault(emptyList()) to disc.getOrDefault(emptyList())
+            }
+            _uiState.update {
+                it.copy(
+                    cloudMusic = it.cloudMusic.copy(
+                        busy = false,
+                        cloudPlaylists = res.first,
+                        discoveredPlaylists = res.second,
+                    ),
+                )
+            }
+        }
+    }
+
+    fun discoverPublicPlaylists(query: String) {
+        _uiState.update { it.copy(cloudMusic = it.cloudMusic.copy(discoverQuery = query)) }
+        withModeBToken { serverUrl, token ->
+            val res = withContext(ioDispatcher) { RoxiServerApiClient.discoverPublicPlaylists(serverUrl, token, query) }
+            res.fold(
+                onSuccess = { list ->
+                    _uiState.update { it.copy(cloudMusic = it.cloudMusic.copy(discoveredPlaylists = list, errorMessage = null)) }
+                },
+                onFailure = { err ->
+                    _uiState.update { it.copy(cloudMusic = it.cloudMusic.copy(errorMessage = err.message)) }
+                },
+            )
+        }
+    }
+
+    fun createCloudPlaylist(name: String, visibility: String, collaborative: Boolean) {
+        withModeBToken { serverUrl, token ->
+            val res = withContext(ioDispatcher) {
+                RoxiServerApiClient.createCloudPlaylist(
+                    serverUrl = serverUrl,
+                    token = token,
+                    name = name,
+                    visibility = visibility.ifBlank { "private" },
+                    collaborative = collaborative,
+                )
+            }
+            res.fold(
+                onSuccess = { pl ->
+                    _uiState.update {
+                        it.copy(cloudMusic = it.cloudMusic.copy(cloudPlaylists = listOf(pl) + it.cloudMusic.cloudPlaylists))
+                    }
+                },
+                onFailure = { err ->
+                    _uiState.update { it.copy(cloudMusic = it.cloudMusic.copy(errorMessage = err.message)) }
+                },
+            )
+        }
+    }
+
+    fun toggleCloudPlaylistFollow(playlistId: String) {
+        withModeBToken { serverUrl, token ->
+            val res = withContext(ioDispatcher) { RoxiServerApiClient.togglePlaylistFollow(serverUrl, token, playlistId) }
+            res.fold(
+                onSuccess = { toggle ->
+                    _uiState.update { cur ->
+                        val nextSet = if (toggle.active) cur.cloudMusic.followedIds + playlistId else cur.cloudMusic.followedIds - playlistId
+                        cur.copy(
+                            cloudMusic = cur.cloudMusic.copy(
+                                followedIds = nextSet,
+                                discoveredPlaylists = cur.cloudMusic.discoveredPlaylists.map { p ->
+                                    if (p.id == playlistId) p.copy(followerCount = toggle.count) else p
+                                },
+                            ),
+                        )
+                    }
+                },
+                onFailure = { err ->
+                    _uiState.update { it.copy(cloudMusic = it.cloudMusic.copy(errorMessage = err.message)) }
+                },
+            )
+        }
+    }
+
+    fun toggleCloudPlaylistLike(playlistId: String) {
+        withModeBToken { serverUrl, token ->
+            val res = withContext(ioDispatcher) { RoxiServerApiClient.togglePlaylistLike(serverUrl, token, playlistId) }
+            res.fold(
+                onSuccess = { toggle ->
+                    _uiState.update { cur ->
+                        val nextSet = if (toggle.active) cur.cloudMusic.likedIds + playlistId else cur.cloudMusic.likedIds - playlistId
+                        cur.copy(
+                            cloudMusic = cur.cloudMusic.copy(
+                                likedIds = nextSet,
+                                discoveredPlaylists = cur.cloudMusic.discoveredPlaylists.map { p ->
+                                    if (p.id == playlistId) p.copy(likeCount = toggle.count) else p
+                                },
+                            ),
+                        )
+                    }
+                },
+                onFailure = { err ->
+                    _uiState.update { it.copy(cloudMusic = it.cloudMusic.copy(errorMessage = err.message)) }
+                },
+            )
+        }
+    }
+
+    fun upsertCloudPlaylistCollaborator(playlistId: String, email: String, role: String = "contributor") {
+        withModeBToken { serverUrl, token ->
+            val res = withContext(ioDispatcher) {
+                RoxiServerApiClient.upsertPlaylistCollaborator(serverUrl, token, playlistId, email, role)
+            }
+            res.fold(
+                onSuccess = {
+                    _uiState.update { it.copy(snackbarMessage = "${stringsFor(it.language).musicAddCollaborator}: $email") }
+                },
+                onFailure = { err ->
+                    _uiState.update { it.copy(cloudMusic = it.cloudMusic.copy(errorMessage = err.message)) }
+                },
+            )
+        }
+    }
+
+    // --- Cross-Device Sync (ROXI-MOBILE.13) ---
+
+    fun syncCrossDeviceNow(deviceLabel: String = "RoxiFile Android") {
+        val strings = stringsFor(_uiState.value.language)
+        withModeBToken { serverUrl, token ->
+            _uiState.update { it.copy(crossDeviceSync = it.crossDeviceSync.copy(syncing = true, lastStatus = null)) }
+            val result = withContext(ioDispatcher) {
+                runCatching {
+                    val cursorBefore = gateway.loadSyncCursor()
+                    val delta = RoxiServerApiClient.fetchSyncDelta(serverUrl, token, cursorBefore.catalogCursorUnix, 50)
+                        .getOrThrow()
+                    val applyRes = gateway.applyRemoteSyncDelta(
+                        nextCursorUnix = delta.nextCursorUnix,
+                        changes = delta.changes.map { entry ->
+                            RemoteSyncChangeSummary(
+                                remoteId = "${entry.kind}:${entry.id}",
+                                kind = entry.kind,
+                                parentRemoteId = entry.directoryId,
+                                name = entry.name,
+                                sizeBytes = entry.sizeBytes,
+                                sha256Hex = entry.sha256,
+                                metadataRevision = entry.metadataRevision,
+                                trashed = entry.trashed,
+                                updatedAtUnix = entry.updatedAtUnix,
+                            )
+                        },
+                        deviceLabel = deviceLabel,
+                    )
+
+                    val remotePb = RoxiServerApiClient.fetchPlaybackSyncState(serverUrl, token).getOrNull()
+                    var finalPbRev = cursorBefore.playbackRevision
+                    var statusMsg = strings.syncDoneMessage
+                    if (remotePb != null) {
+                        val decision = gateway.reconcilePlaybackResume(
+                            remoteTrackIdentity = remotePb.trackIdentity,
+                            remotePositionMs = remotePb.positionMs,
+                            remoteQueue = remotePb.queueIdentities,
+                            remoteRevision = remotePb.revision,
+                            remoteUpdatedAtUnix = remotePb.updatedAtUnix,
+                        )
+                        finalPbRev = decision.revision
+                        if (decision.action == PlaybackSyncDecisionAction.PUSH_LOCAL) {
+                            val pushRes = RoxiServerApiClient.pushPlaybackSyncState(
+                                serverUrl = serverUrl,
+                                token = token,
+                                trackIdentity = decision.currentItemId,
+                                positionMs = decision.positionMs,
+                                queueIdentities = decision.queueIds,
+                                deviceLabel = deviceLabel,
+                                expectedRevision = remotePb.revision,
+                            )
+                            pushRes.fold(
+                                onSuccess = { pushed ->
+                                    finalPbRev = pushed.revision
+                                    gateway.markPlaybackRevision(pushed.revision, deviceLabel)
+                                },
+                                onFailure = { err ->
+                                    if (err is ApiConflictException) {
+                                        statusMsg = strings.syncConflictMessage
+                                    }
+                                },
+                            )
+                        }
+                    } else {
+                        val localPb = gateway.loadPlaybackState()
+                        if (localPb != null && localPb.currentItemId != null) {
+                            val pushRes = RoxiServerApiClient.pushPlaybackSyncState(
+                                serverUrl = serverUrl,
+                                token = token,
+                                trackIdentity = localPb.currentItemId,
+                                positionMs = localPb.positionMs,
+                                queueIdentities = localPb.queueIds,
+                                deviceLabel = deviceLabel,
+                                expectedRevision = 0L,
+                            )
+                            pushRes.getOrNull()?.let { pushed ->
+                                finalPbRev = pushed.revision
+                                gateway.markPlaybackRevision(pushed.revision, deviceLabel)
+                            }
+                        }
+                    }
+
+                    val cursorAfter = gateway.loadSyncCursor()
+                    CrossDeviceSyncUiState(
+                        syncing = false,
+                        catalogCursorUnix = applyRes.nextCursorUnix,
+                        mirroredItemCount = applyRes.mirrorTotalCount.toInt(),
+                        playbackRevision = finalPbRev,
+                        lastDeviceLabel = cursorAfter.lastDeviceLabel,
+                        lastSyncedAtUnix = cursorAfter.lastSyncedAtUnix,
+                        lastStatus = statusMsg,
+                    )
+                }
+            }
+            result.fold(
+                onSuccess = { syncState ->
+                    _uiState.update { it.copy(crossDeviceSync = syncState, snackbarMessage = syncState.lastStatus) }
+                },
+                onFailure = { err ->
+                    _uiState.update {
+                        it.copy(
+                            crossDeviceSync = it.crossDeviceSync.copy(
+                                syncing = false,
+                                lastStatus = err.message ?: "Sync failed",
+                            ),
+                        )
+                    }
+                },
+            )
         }
     }
 
@@ -616,9 +1228,12 @@ class RoxiAppController(
                 val playlistCounts = playlists.associate { it.id to gateway.getPlaylistItems(it.id).size }
                 val usage = gateway.cacheUsage()
                 val link = gateway.loadServerLink()
+                val cursor = gateway.loadSyncCursor()
+                val mirrorCount = gateway.listRemoteCatalogMirror(false).size
                 RefreshData(
                     drives, secrets, selectedId, folders, items, searchResults,
                     audio, cachedIds, media, playlists, playlistCounts, usage, link,
+                    cursor, mirrorCount,
                 )
             }
             _uiState.update {
@@ -637,6 +1252,13 @@ class RoxiAppController(
                     playlistTrackCounts = loaded.playlistCounts,
                     cacheUsage = loaded.usage,
                     serverLink = loaded.link,
+                    crossDeviceSync = it.crossDeviceSync.copy(
+                        catalogCursorUnix = loaded.syncCursor.catalogCursorUnix,
+                        mirroredItemCount = loaded.mirrorCount,
+                        playbackRevision = loaded.syncCursor.playbackRevision,
+                        lastDeviceLabel = loaded.syncCursor.lastDeviceLabel,
+                        lastSyncedAtUnix = loaded.syncCursor.lastSyncedAtUnix,
+                    ),
                 )
             }
         }
@@ -704,6 +1326,8 @@ class RoxiAppController(
         val playlistCounts: Map<String, Int>,
         val usage: com.roxifile.mobile.core.CacheSummary,
         val link: com.roxifile.mobile.core.ServerLinkSummary?,
+        val syncCursor: com.roxifile.mobile.core.SyncCursorSummary,
+        val mirrorCount: Int,
     )
 }
 
@@ -745,6 +1369,7 @@ class RoxiAppViewModel(application: Application) : AndroidViewModel(application)
         gateway = gateway,
         scope = viewModelScope,
         hasSecret = { alias -> keystore.hasSecret(alias) },
+        readSecret = { alias -> runCatching { keystore.loadSecret(alias) }.getOrNull() },
         saveSecret = { alias, bytes -> keystore.saveSecret(alias, bytes) },
         deleteSecret = { alias ->
             keystore.deleteSecret(alias)
@@ -1474,7 +2099,41 @@ class RoxiAppViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    fun copyChannelReferenceLink(peer: String, messageId: Long, title: String?) {
+        val strings = stringsFor(uiState.value.language)
+        gateway.buildChannelReferenceUri(peer, messageId, title).fold(
+            onSuccess = { uri ->
+                val cm = appContext.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                cm?.setPrimaryClip(ClipData.newPlainText("RoxiFile Channel Reference", uri))
+                controller.postSnackbar(strings.shareChannelLinkCopied)
+            },
+            onFailure = {
+                controller.postSnackbar(strings.shareChannelInvalid)
+            },
+        )
+    }
+
+    fun handoffItemToDirectLan() {
+        controller.dismissShareItem()
+        controller.selectTab(AppDestination.DRIVES)
+        controller.selectDrivesSubTab(DrivesSubTab.MESH)
+    }
+
     fun handleIncomingPairingUri(raw: String?) {
+        if (!raw.isNullOrBlank() && raw.trim().startsWith("roxifile://channel?")) {
+            val strings = stringsFor(uiState.value.language)
+            gateway.parseChannelReferenceUri(raw).fold(
+                onSuccess = { target ->
+                    controller.completeOnboardingStandalone()
+                    controller.selectTab(AppDestination.MUSIC)
+                    controller.postSnackbar("${strings.shareChannelOpened}: ${target.peer} #${target.messageId}")
+                },
+                onFailure = {
+                    controller.postSnackbar(strings.shareChannelInvalid)
+                },
+            )
+            return
+        }
         val lanParsed = LanTransferLinkParser.parse(raw)
         if (lanParsed != null) {
             controller.completeOnboardingStandalone()

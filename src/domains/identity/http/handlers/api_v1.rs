@@ -75,6 +75,212 @@ pub struct TestWebhookPayload {
 }
 
 pub async fn openapi() -> laravel::Result<Response> {
+    let mut paths = serde_json::Map::new();
+    let entries = [
+        (
+            "/files",
+            serde_json::json!({ "get": { "summary": "List verified files (scope: files:read)" } }),
+        ),
+        (
+            "/directories",
+            serde_json::json!({
+                "get": { "summary": "List folders (scope: files:read)" },
+                "post": { "summary": "Create folder (scope: files:write)" }
+            }),
+        ),
+        (
+            "/connections",
+            serde_json::json!({ "get": { "summary": "List redacted storage connections (scope: files:read)" } }),
+        ),
+        (
+            "/transfers",
+            serde_json::json!({ "get": { "summary": "Get transfer status snapshot (scope: transfers:read)" } }),
+        ),
+        (
+            "/search",
+            serde_json::json!({ "get": { "summary": "Search verified catalog entries (scope: search:read)" } }),
+        ),
+        (
+            "/sharing/links",
+            serde_json::json!({
+                "get": { "summary": "List outgoing shares (scope: sharing:read)" },
+                "post": { "summary": "Create share link (scope: sharing:write)" }
+            }),
+        ),
+        (
+            "/sharing/links/{id}",
+            serde_json::json!({ "delete": { "summary": "Revoke share link (scope: sharing:write)" } }),
+        ),
+        (
+            "/sharing/links/{id}/save",
+            serde_json::json!({ "post": { "summary": "Save shared file to library (scope: sharing:write)" } }),
+        ),
+        (
+            "/sharing/incoming",
+            serde_json::json!({ "get": { "summary": "List incoming shares (scope: sharing:read)" } }),
+        ),
+        (
+            "/sharing/requests",
+            serde_json::json!({
+                "get": { "summary": "List file requests (scope: sharing:read)" },
+                "post": { "summary": "Create file request (scope: sharing:write)" }
+            }),
+        ),
+        (
+            "/sharing/requests/{id}",
+            serde_json::json!({ "delete": { "summary": "Revoke file request (scope: sharing:write)" } }),
+        ),
+        (
+            "/sharing/requests/{id}/submissions",
+            serde_json::json!({ "get": { "summary": "List file request submissions (scope: sharing:read)" } }),
+        ),
+        (
+            "/sharing/encrypted-grants",
+            serde_json::json!({
+                "get": { "summary": "List encrypted grants (scope: sharing:read)" },
+                "post": { "summary": "Create encrypted grant (scope: sharing:write)" }
+            }),
+        ),
+        (
+            "/sharing/encrypted-grants/{id}/consume",
+            serde_json::json!({ "post": { "summary": "Consume encrypted grant with replay nonce rotation (scope: sharing:write)" } }),
+        ),
+        (
+            "/sharing/encrypted-grants/{id}",
+            serde_json::json!({ "delete": { "summary": "Revoke encrypted grant (scope: sharing:write)" } }),
+        ),
+        (
+            "/sharing/devices",
+            serde_json::json!({ "get": { "summary": "List protection devices (scope: sharing:read)" } }),
+        ),
+        (
+            "/sharing/trusted-recipients",
+            serde_json::json!({ "get": { "summary": "List trusted recipient devices (scope: sharing:read)" } }),
+        ),
+        (
+            "/workspaces",
+            serde_json::json!({
+                "get": { "summary": "List workspaces (scope: workspaces:read)" },
+                "post": { "summary": "Create workspace (scope: workspaces:write)" }
+            }),
+        ),
+        (
+            "/workspaces/{id}",
+            serde_json::json!({ "get": { "summary": "Show workspace detail (scope: workspaces:read)" } }),
+        ),
+        (
+            "/workspaces/{id}/invitations",
+            serde_json::json!({ "post": { "summary": "Invite workspace member (scope: workspaces:write)" } }),
+        ),
+        (
+            "/workspaces/invitations/{token}/accept",
+            serde_json::json!({ "post": { "summary": "Accept workspace invitation (scope: workspaces:write)" } }),
+        ),
+        (
+            "/workspaces/{id}/members/{member_id}",
+            serde_json::json!({
+                "patch": { "summary": "Update workspace member role (scope: workspaces:write)" },
+                "delete": { "summary": "Remove workspace member (scope: workspaces:write)" }
+            }),
+        ),
+        (
+            "/workspaces/{id}/files",
+            serde_json::json!({ "post": { "summary": "Attach file to workspace (scope: workspaces:write)" } }),
+        ),
+        (
+            "/workspaces/{id}/comments",
+            serde_json::json!({ "post": { "summary": "Post workspace comment (scope: workspaces:write)" } }),
+        ),
+        (
+            "/workspaces/{id}/read",
+            serde_json::json!({ "post": { "summary": "Mark workspace activity read (scope: workspaces:write)" } }),
+        ),
+        (
+            "/media/playlists",
+            serde_json::json!({
+                "get": { "summary": "List owned/collaborative playlists (scope: media:read)" },
+                "post": { "summary": "Create playlist (scope: media:write)" }
+            }),
+        ),
+        (
+            "/media/playlists/discover",
+            serde_json::json!({ "get": { "summary": "Discover public playlists (scope: media:read)" } }),
+        ),
+        (
+            "/media/playlists/{id}",
+            serde_json::json!({
+                "get": { "summary": "Show playlist detail (scope: media:read)" },
+                "patch": { "summary": "Update playlist (scope: media:write)" },
+                "delete": { "summary": "Delete playlist (scope: media:write)" }
+            }),
+        ),
+        (
+            "/media/playlists/{id}/tracks",
+            serde_json::json!({ "post": { "summary": "Mutate playlist tracks (scope: media:write)" } }),
+        ),
+        (
+            "/media/playlists/{id}/follow",
+            serde_json::json!({ "post": { "summary": "Toggle playlist follow (scope: media:write)" } }),
+        ),
+        (
+            "/media/playlists/{id}/like",
+            serde_json::json!({ "post": { "summary": "Toggle playlist like (scope: media:write)" } }),
+        ),
+        (
+            "/media/playlists/{id}/members",
+            serde_json::json!({ "post": { "summary": "Add/update playlist collaborator (scope: media:write)" } }),
+        ),
+        (
+            "/media/playlists/{id}/members/{member_id}",
+            serde_json::json!({ "delete": { "summary": "Remove playlist collaborator (scope: media:write)" } }),
+        ),
+        (
+            "/sync/changes",
+            serde_json::json!({ "get": { "summary": "Desktop sync delta cursor (scope: sync:read)" } }),
+        ),
+        (
+            "/sync/playback",
+            serde_json::json!({
+                "get": { "summary": "Get cross-device playback resume state (scope: sync:read)" },
+                "put": { "summary": "Update cross-device playback resume state with revision fencing (scope: sync:write)" }
+            }),
+        ),
+        (
+            "/webhooks",
+            serde_json::json!({
+                "get": { "summary": "List webhook subscriptions (scope: webhooks:write)" },
+                "post": { "summary": "Create HTTPS webhook subscription (scope: webhooks:write)" }
+            }),
+        ),
+        (
+            "/webhooks/{id}/test",
+            serde_json::json!({ "post": { "summary": "Enqueue signed test delivery (scope: webhooks:write)" } }),
+        ),
+        (
+            "/webhooks/{id}/deliveries",
+            serde_json::json!({ "get": { "summary": "List webhook delivery history (scope: webhooks:write)" } }),
+        ),
+        (
+            "/webhooks/{id}",
+            serde_json::json!({ "delete": { "summary": "Delete webhook subscription (scope: webhooks:write)" } }),
+        ),
+        (
+            "/tts",
+            serde_json::json!({ "post": { "summary": "Synthesize audio/wav speech (scope: tts:synthesize)" } }),
+        ),
+        (
+            "/mcp/files",
+            serde_json::json!({ "get": { "summary": "List non-protected files within scoped AI/MCP token directories (scope: ai:read or mcp:read)" } }),
+        ),
+        (
+            "/mcp/directories",
+            serde_json::json!({ "post": { "summary": "Create folder inside scoped read/write MCP token directory (scope: mcp:write)" } }),
+        ),
+    ];
+    for (path, def) in entries {
+        paths.insert(path.to_owned(), def);
+    }
+
     let spec = serde_json::json!({
         "openapi": "3.1.0",
         "info": {
@@ -87,29 +293,7 @@ pub async fn openapi() -> laravel::Result<Response> {
                 "bearerAuth": { "type": "http", "scheme": "bearer" }
             }
         },
-        "paths": {
-            "/files": { "get": { "summary": "List verified files (scope: files:read)" } },
-            "/directories": {
-                "get": { "summary": "List folders (scope: files:read)" },
-                "post": { "summary": "Create folder (scope: files:write)" }
-            },
-            "/connections": { "get": { "summary": "List redacted storage connections (scope: files:read)" } },
-            "/transfers": { "get": { "summary": "Get transfer status snapshot (scope: transfers:read)" } },
-            "/search": { "get": { "summary": "Search verified catalog entries (scope: search:read)" } },
-            "/sharing/links": { "get": { "summary": "List outgoing shares (scope: sharing:read)" } },
-            "/workspaces": { "get": { "summary": "List workspaces (scope: workspaces:read)" } },
-            "/sync/changes": { "get": { "summary": "Desktop sync delta cursor (scope: sync:read)" } },
-            "/webhooks": {
-                "get": { "summary": "List webhook subscriptions (scope: webhooks:write)" },
-                "post": { "summary": "Create HTTPS webhook subscription (scope: webhooks:write)" }
-            },
-            "/webhooks/{id}/test": { "post": { "summary": "Enqueue signed test delivery (scope: webhooks:write)" } },
-            "/webhooks/{id}/deliveries": { "get": { "summary": "List webhook delivery history (scope: webhooks:write)" } },
-            "/webhooks/{id}": { "delete": { "summary": "Delete webhook subscription (scope: webhooks:write)" } },
-            "/tts": { "post": { "summary": "Synthesize audio/wav speech (scope: tts:synthesize)" } },
-            "/mcp/files": { "get": { "summary": "List non-protected files within scoped AI/MCP token directories (scope: ai:read or mcp:read)" } },
-            "/mcp/directories": { "post": { "summary": "Create folder inside scoped read/write MCP token directory (scope: mcp:write)" } }
-        }
+        "paths": serde_json::Value::Object(paths)
     });
     json_api(spec, StatusCode::OK)
 }

@@ -17,17 +17,24 @@ import uniffi.roxifile_mobile_core.FfiKeyWrap
 import uniffi.roxifile_mobile_core.FfiMetadataEnvelope
 import uniffi.roxifile_mobile_core.FfiOfflineAssetKind
 import uniffi.roxifile_mobile_core.FfiPlatform
+import uniffi.roxifile_mobile_core.FfiPlaybackSyncAction
 import uniffi.roxifile_mobile_core.FfiPowerState
 import uniffi.roxifile_mobile_core.FfiProtectedMetadata
+import uniffi.roxifile_mobile_core.FfiRemoteSyncChange
+import uniffi.roxifile_mobile_core.FfiShareDeliveryContext
+import uniffi.roxifile_mobile_core.FfiShareDeliveryPath
 import uniffi.roxifile_mobile_core.FfiVaultContext
 import uniffi.roxifile_mobile_core.FfiVaultEnvelope
 import uniffi.roxifile_mobile_core.FfiVaultScope
 import uniffi.roxifile_mobile_core.FfiWorkload
 import uniffi.roxifile_mobile_core.MobileCoreHandle
 import uniffi.roxifile_mobile_core.MobileLanReceiverHandle
+import uniffi.roxifile_mobile_core.buildChannelReferenceUri as ffiBuildChannelReferenceUri
 import uniffi.roxifile_mobile_core.lanDetectIpHint as ffiLanDetectIpHint
 import uniffi.roxifile_mobile_core.lanSendFileDirect as ffiLanSendFileDirect
 import uniffi.roxifile_mobile_core.mobileDeviceModel as ffiMobileDeviceModel
+import uniffi.roxifile_mobile_core.parseChannelReferenceUri as ffiParseChannelReferenceUri
+import uniffi.roxifile_mobile_core.planFourPathShare as ffiPlanFourPathShare
 import uniffi.roxifile_mobile_core.validateProxyRoute as ffiValidateProxyRoute
 import uniffi.roxifile_mobile_core.vaultChangePassword as ffiVaultChangePassword
 import uniffi.roxifile_mobile_core.vaultCreate as ffiVaultCreate
@@ -207,6 +214,136 @@ class UniFfiMobileCoreGateway(
     }
 
     override fun disconnectServerLink(): Boolean = handle.disconnectServerLink()
+
+    override fun planFourPathShare(context: ShareDeliveryContextSummary): ShareDeliveryPlanSummary {
+        val plan = ffiPlanFourPathShare(
+            FfiShareDeliveryContext(
+                itemKind = context.itemKind.toFfi(),
+                sizeBytes = context.sizeBytes.coerceAtLeast(0L).toULong(),
+                isProtected = context.isProtected,
+                hasPublicChannelLocator = context.hasPublicChannelLocator,
+                hasLocalCachedBlob = context.hasLocalCachedBlob,
+                serverConnected = context.serverConnected,
+                hasSharingWriteScope = context.hasSharingWriteScope,
+                hasCloudBridgeAvailable = context.hasCloudBridgeAvailable,
+                hasWebSession = context.hasWebSession,
+                recipientOffline24x7 = context.recipientOffline24x7,
+                recipientHasRoxifileApp = context.recipientHasRoxifileApp,
+                platform = FfiPlatform.ANDROID,
+            ),
+        )
+        return ShareDeliveryPlanSummary(
+            recommended = plan.recommended.toDomain(),
+            options = plan.options.map {
+                SharePathOptionSummary(
+                    path = it.path.toDomain(),
+                    available = it.available,
+                    recommended = it.recommended,
+                    serverBandwidthTier = it.serverBandwidthTier,
+                    reasonCode = it.reasonCode,
+                    requiresExplicitOptIn = it.requiresExplicitOptIn,
+                )
+            },
+            e2eePreserved = plan.e2eePreserved,
+            honestScopeNote = plan.honestScopeNote,
+        )
+    }
+
+    override fun buildChannelReferenceUri(peer: String, messageId: Long, title: String?): Result<String> =
+        runCatching { ffiBuildChannelReferenceUri(peer, messageId, title) }
+
+    override fun parseChannelReferenceUri(uri: String): Result<ChannelReferenceTargetSummary> = runCatching {
+        val target = ffiParseChannelReferenceUri(uri)
+        ChannelReferenceTargetSummary(
+            peer = target.peer,
+            messageId = target.messageId,
+            title = target.title,
+        )
+    }
+
+    override fun loadSyncCursor(): SyncCursorSummary = handle.loadSyncCursor().let {
+        SyncCursorSummary(
+            catalogCursorUnix = it.catalogCursorUnix,
+            playbackRevision = it.playbackRevision,
+            lastSyncedAtUnix = it.lastSyncedAtUnix,
+            lastDeviceLabel = it.lastDeviceLabel,
+        )
+    }
+
+    override fun applyRemoteSyncDelta(
+        nextCursorUnix: Long,
+        changes: List<RemoteSyncChangeSummary>,
+        deviceLabel: String,
+    ): SyncApplyResultSummary {
+        val res = handle.applyRemoteSyncDelta(
+            nextCursorUnix = nextCursorUnix,
+            changes = changes.map {
+                FfiRemoteSyncChange(
+                    remoteId = it.remoteId,
+                    kind = it.kind,
+                    parentRemoteId = it.parentRemoteId,
+                    name = it.name,
+                    sizeBytes = it.sizeBytes,
+                    sha256Hex = it.sha256Hex,
+                    metadataRevision = it.metadataRevision,
+                    trashed = it.trashed,
+                    updatedAtUnix = it.updatedAtUnix,
+                )
+            },
+            deviceLabel = deviceLabel,
+        )
+        return SyncApplyResultSummary(
+            appliedCount = res.appliedCount.toLong(),
+            nextCursorUnix = res.nextCursorUnix,
+            mirrorTotalCount = res.mirrorTotalCount.toLong(),
+        )
+    }
+
+    override fun listRemoteCatalogMirror(includeTrashed: Boolean): List<RemoteSyncChangeSummary> =
+        handle.listRemoteCatalogMirror(includeTrashed).map {
+            RemoteSyncChangeSummary(
+                remoteId = it.remoteId,
+                kind = it.kind,
+                parentRemoteId = it.parentRemoteId,
+                name = it.name,
+                sizeBytes = it.sizeBytes,
+                sha256Hex = it.sha256Hex,
+                metadataRevision = it.metadataRevision,
+                trashed = it.trashed,
+                updatedAtUnix = it.updatedAtUnix,
+            )
+        }
+
+    override fun reconcilePlaybackResume(
+        remoteTrackIdentity: String?,
+        remotePositionMs: Long,
+        remoteQueue: List<String>,
+        remoteRevision: Long,
+        remoteUpdatedAtUnix: Long,
+    ): PlaybackSyncDecisionSummary {
+        val dec = handle.reconcilePlaybackResume(
+            remoteTrackIdentity = remoteTrackIdentity,
+            remotePositionMs = remotePositionMs.coerceAtLeast(0L).toULong(),
+            remoteQueue = remoteQueue,
+            remoteRevision = remoteRevision,
+            remoteUpdatedAtUnix = remoteUpdatedAtUnix,
+        )
+        return PlaybackSyncDecisionSummary(
+            action = when (dec.action) {
+                FfiPlaybackSyncAction.ADOPTED_REMOTE -> PlaybackSyncDecisionAction.ADOPTED_REMOTE
+                FfiPlaybackSyncAction.PUSH_LOCAL -> PlaybackSyncDecisionAction.PUSH_LOCAL
+                FfiPlaybackSyncAction.UP_TO_DATE -> PlaybackSyncDecisionAction.UP_TO_DATE
+            },
+            currentItemId = dec.currentItemId,
+            positionMs = dec.positionMs.toLong(),
+            queueIds = dec.queue,
+            revision = dec.revision,
+        )
+    }
+
+    override fun markPlaybackRevision(revision: Long, deviceLabel: String) {
+        handle.markPlaybackRevision(revision, deviceLabel)
+    }
 
     override fun lanDetectIpHint(): String = ffiLanDetectIpHint()
 
@@ -744,6 +881,13 @@ class UniFfiMobileCoreGateway(
             return UniFfiMobileCoreGateway(dataDir = dataDir)
         }
     }
+}
+
+private fun FfiShareDeliveryPath.toDomain(): ShareDeliveryPathKind = when (this) {
+    FfiShareDeliveryPath.CHANNEL_REFERENCE -> ShareDeliveryPathKind.CHANNEL_REFERENCE
+    FfiShareDeliveryPath.DIRECT_MESH_P2P -> ShareDeliveryPathKind.DIRECT_MESH_P2P
+    FfiShareDeliveryPath.CLOUD_SHARE_BRIDGE -> ShareDeliveryPathKind.CLOUD_SHARE_BRIDGE
+    FfiShareDeliveryPath.CONNECTED_WEB_SESSION -> ShareDeliveryPathKind.CONNECTED_WEB_SESSION
 }
 
 private fun FfiDriveKind.toDomain(): DriveKind = when (this) {

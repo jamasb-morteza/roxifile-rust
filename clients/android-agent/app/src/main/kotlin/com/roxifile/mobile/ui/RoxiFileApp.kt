@@ -137,6 +137,34 @@ fun RoxiFileApp(
     onConnectServer: (String, String) -> Unit,
     onRefreshServerSnapshot: () -> Unit,
     onDisconnectServerLink: () -> Unit,
+    onSyncCrossDeviceNow: () -> Unit,
+    onShareItem: (ItemSummary) -> Unit,
+    onDismissShareItem: () -> Unit,
+    onToggleShareRecipientOffline: (Boolean) -> Unit,
+    onToggleShareRecipientHasApp: (Boolean) -> Unit,
+    onCopyChannelReference: (String, Long, String?) -> Unit,
+    onShareSendViaDirectLan: () -> Unit,
+    onOpenSharingHub: () -> Unit,
+    onCloseSharingHub: () -> Unit,
+    onRefreshSharingHub: () -> Unit,
+    onCreateShareLink: (Long, String, Long?) -> Unit,
+    onRevokeShareLink: (String) -> Unit,
+    onSaveIncomingShare: (String, String) -> Unit,
+    onCreateFileRequest: (String, Int?) -> Unit,
+    onRevokeFileRequest: (String) -> Unit,
+    onRevokeEncryptedGrant: (String) -> Unit,
+    onCreateWorkspace: (String) -> Unit,
+    onSelectWorkspace: (String) -> Unit,
+    onInviteWorkspaceMember: (String, String, String) -> Unit,
+    onAcceptWorkspaceInvitation: (String) -> Unit,
+    onPostWorkspaceComment: (String, String) -> Unit,
+    onMarkWorkspaceRead: (String) -> Unit,
+    onRefreshCloudMusic: () -> Unit,
+    onDiscoverPlaylistsQuery: (String) -> Unit,
+    onCreateCloudPlaylist: (String, String, Boolean) -> Unit,
+    onToggleFollowPlaylist: (String) -> Unit,
+    onToggleLikePlaylist: (String) -> Unit,
+    onAddPlaylistCollaborator: (String, String) -> Unit,
     onConsumeSnackbar: () -> Unit,
     onLanStartReceive: () -> Unit,
     onLanStopReceive: () -> Unit,
@@ -331,6 +359,8 @@ fun RoxiFileApp(
                             onSaveItemTags = onSaveItemTags,
                             onSetItemOfflinePinned = onSetItemOfflinePinned,
                             onPlayAudio = onPlayAudio,
+                            onShareItem = onShareItem,
+                            onOpenSharingHub = onOpenSharingHub,
                             onSetItemTrashed = onSetItemTrashed,
                             onDeleteItemPermanently = onDeleteItemPermanently,
                         )
@@ -351,6 +381,13 @@ fun RoxiFileApp(
                             onAddTrackToPlaylist = onAddTrackToPlaylist,
                             onPlayPlaylist = onPlayPlaylist,
                             onPinPlaylistOffline = onPinPlaylistOffline,
+                            onShareItem = onShareItem,
+                            onRefreshCloudMusic = onRefreshCloudMusic,
+                            onDiscoverPlaylistsQuery = onDiscoverPlaylistsQuery,
+                            onCreateCloudPlaylist = onCreateCloudPlaylist,
+                            onToggleFollowPlaylist = onToggleFollowPlaylist,
+                            onToggleLikePlaylist = onToggleLikePlaylist,
+                            onAddPlaylistCollaborator = onAddPlaylistCollaborator,
                         )
                         AppDestination.GALLERY -> GalleryScreen(
                             state = state,
@@ -402,6 +439,8 @@ fun RoxiFileApp(
                             onConnectServer = onConnectServer,
                             onRefreshServerSnapshot = onRefreshServerSnapshot,
                             onDisconnectServerLink = onDisconnectServerLink,
+                            onSyncCrossDeviceNow = onSyncCrossDeviceNow,
+                            onOpenSharingHub = onOpenSharingHub,
                         )
                     }
                 }
@@ -425,6 +464,43 @@ fun RoxiFileApp(
                     onSetEqBand = onSetEqBandLevel,
                     onSetRating = onSetRating,
                     onToggleFavorite = onToggleFavorite,
+                )
+            }
+
+            if (state.shareItem.open) {
+                ShareItemSheet(
+                    shareState = state.shareItem,
+                    strings = strings,
+                    onDismiss = onDismissShareItem,
+                    onToggleRecipientOffline = onToggleShareRecipientOffline,
+                    onToggleRecipientHasApp = onToggleShareRecipientHasApp,
+                    onCopyChannelReference = onCopyChannelReference,
+                    onSendViaDirectLan = onShareSendViaDirectLan,
+                    onOpenSharingHub = {
+                        onDismissShareItem()
+                        onOpenSharingHub()
+                    },
+                )
+            }
+
+            if (state.sharingHub.open) {
+                SharingWorkspacesSheet(
+                    state = state,
+                    strings = strings,
+                    onDismiss = onCloseSharingHub,
+                    onRefresh = onRefreshSharingHub,
+                    onCreateShareLink = onCreateShareLink,
+                    onRevokeShareLink = onRevokeShareLink,
+                    onSaveIncomingShare = onSaveIncomingShare,
+                    onCreateFileRequest = onCreateFileRequest,
+                    onRevokeFileRequest = onRevokeFileRequest,
+                    onRevokeEncryptedGrant = onRevokeEncryptedGrant,
+                    onCreateWorkspace = onCreateWorkspace,
+                    onSelectWorkspace = onSelectWorkspace,
+                    onInviteWorkspaceMember = onInviteWorkspaceMember,
+                    onAcceptWorkspaceInvitation = onAcceptWorkspaceInvitation,
+                    onPostWorkspaceComment = onPostWorkspaceComment,
+                    onMarkWorkspaceRead = onMarkWorkspaceRead,
                 )
             }
 

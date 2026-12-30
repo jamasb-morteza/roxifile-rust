@@ -177,6 +177,54 @@ class MainActivity : AppCompatActivity() {
                 onConnectServer = { url, token -> viewModel.connectModeBServer(url, token) },
                 onRefreshServerSnapshot = { viewModel.refreshModeBSnapshot() },
                 onDisconnectServerLink = { viewModel.controller.disconnectServerLink() },
+                onSyncCrossDeviceNow = { viewModel.controller.syncCrossDeviceNow(android.os.Build.MODEL) },
+                onShareItem = { viewModel.controller.openShareItem(it) },
+                onDismissShareItem = { viewModel.controller.dismissShareItem() },
+                onToggleShareRecipientOffline = { offline ->
+                    viewModel.controller.updateShareOptions(
+                        offline24x7 = offline,
+                        hasApp = viewModel.uiState.value.shareItem.recipientHasRoxifileApp,
+                    )
+                },
+                onToggleShareRecipientHasApp = { hasApp ->
+                    viewModel.controller.updateShareOptions(
+                        offline24x7 = viewModel.uiState.value.shareItem.recipientOffline24x7,
+                        hasApp = hasApp,
+                    )
+                },
+                onCopyChannelReference = { peer, msgId, title ->
+                    viewModel.copyChannelReferenceLink(peer, msgId, title)
+                },
+                onShareSendViaDirectLan = { viewModel.handoffItemToDirectLan() },
+                onOpenSharingHub = { viewModel.controller.openSharingHub() },
+                onCloseSharingHub = { viewModel.controller.closeSharingHub() },
+                onRefreshSharingHub = { viewModel.controller.refreshSharingHub() },
+                onCreateShareLink = { fileId, audience, recipientId ->
+                    viewModel.controller.createShareLink(fileId, audience, recipientId)
+                },
+                onRevokeShareLink = { viewModel.controller.revokeShareLink(it) },
+                onSaveIncomingShare = { id, name -> viewModel.controller.saveIncomingShare(id, name) },
+                onCreateFileRequest = { name, maxSubs -> viewModel.controller.createFileRequest(name, maxSubs) },
+                onRevokeFileRequest = { viewModel.controller.revokeFileRequest(it) },
+                onRevokeEncryptedGrant = { viewModel.controller.revokeEncryptedGrant(it) },
+                onCreateWorkspace = { viewModel.controller.createWorkspace(it) },
+                onSelectWorkspace = { viewModel.controller.selectWorkspace(it) },
+                onInviteWorkspaceMember = { wsId, email, role ->
+                    viewModel.controller.inviteWorkspaceMember(wsId, email, role)
+                },
+                onAcceptWorkspaceInvitation = { viewModel.controller.acceptWorkspaceInvitation(it) },
+                onPostWorkspaceComment = { wsId, body -> viewModel.controller.postWorkspaceComment(wsId, body) },
+                onMarkWorkspaceRead = { viewModel.controller.markWorkspaceRead(it) },
+                onRefreshCloudMusic = { viewModel.controller.refreshCloudMusic() },
+                onDiscoverPlaylistsQuery = { viewModel.controller.discoverPublicPlaylists(it) },
+                onCreateCloudPlaylist = { name, vis, collab ->
+                    viewModel.controller.createCloudPlaylist(name, vis, collab)
+                },
+                onToggleFollowPlaylist = { viewModel.controller.toggleCloudPlaylistFollow(it) },
+                onToggleLikePlaylist = { viewModel.controller.toggleCloudPlaylistLike(it) },
+                onAddPlaylistCollaborator = { plId, email ->
+                    viewModel.controller.upsertCloudPlaylistCollaborator(plId, email)
+                },
                 onConsumeSnackbar = { viewModel.controller.consumeSnackbar() },
                 onLanStartReceive = { viewModel.startDirectLanReceive() },
                 onLanStopReceive = { viewModel.stopDirectLanReceive() },
