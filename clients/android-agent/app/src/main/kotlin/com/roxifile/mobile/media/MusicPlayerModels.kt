@@ -130,3 +130,27 @@ object QueueNavigator {
     fun formatFreqLabel(hz: Int): String =
         if (hz >= 1000) "${hz / 1000}k" else "${hz}Hz"
 }
+
+/** Accumulates played media time across pauses without crediting seeks or a restored position. */
+internal class ListeningSession(val itemId: String, val hourOfDay: Int) {
+    private var startMs: Long? = null
+    private var listenedMs = 0L
+    private var started = false
+
+    fun playingChanged(playing: Boolean, positionMs: Long) {
+        startMs?.let { listenedMs += (positionMs - it).coerceAtLeast(0L) }
+        startMs = positionMs.takeIf { playing }
+        started = started || playing
+    }
+
+    fun seek(fromMs: Long, toMs: Long) {
+        if (startMs == null) return
+        playingChanged(false, fromMs)
+        playingChanged(true, toMs)
+    }
+
+    fun finish(positionMs: Long): Long? {
+        playingChanged(false, positionMs)
+        return if (started) listenedMs / 1000L else null
+    }
+}

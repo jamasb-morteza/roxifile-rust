@@ -771,9 +771,13 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_roxifile_mobile_core_checksum_method_mobilecorehandle_apply_remote_sync_delta(
     ): Int
+    external fun uniffi_roxifile_mobile_core_checksum_method_mobilecorehandle_build_pseudonymous_taste_signals(
+    ): Int
     external fun uniffi_roxifile_mobile_core_checksum_method_mobilecorehandle_cache_usage(
     ): Int
     external fun uniffi_roxifile_mobile_core_checksum_method_mobilecorehandle_check_workload(
+    ): Int
+    external fun uniffi_roxifile_mobile_core_checksum_method_mobilecorehandle_compute_on_device_mixes(
     ): Int
     external fun uniffi_roxifile_mobile_core_checksum_method_mobilecorehandle_create_playlist(
     ): Int
@@ -820,6 +824,8 @@ internal object IntegrityCheckingUniffiLib {
     external fun uniffi_roxifile_mobile_core_checksum_method_mobilecorehandle_reconcile_playback_resume(
     ): Int
     external fun uniffi_roxifile_mobile_core_checksum_method_mobilecorehandle_record_item_play(
+    ): Int
+    external fun uniffi_roxifile_mobile_core_checksum_method_mobilecorehandle_record_listening_event(
     ): Int
     external fun uniffi_roxifile_mobile_core_checksum_method_mobilecorehandle_remove_offline_file(
     ): Int
@@ -892,10 +898,14 @@ internal object UniffiLib {
     ): Long
     external fun uniffi_roxifile_mobile_core_fn_method_mobilecorehandle_apply_remote_sync_delta(`ptr`: Long,`nextCursorUnix`: Long,`changes`: RustBuffer.ByValue,`deviceLabel`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
+    external fun uniffi_roxifile_mobile_core_fn_method_mobilecorehandle_build_pseudonymous_taste_signals(`ptr`: Long,`maxSignals`: Int,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
     external fun uniffi_roxifile_mobile_core_fn_method_mobilecorehandle_cache_usage(`ptr`: Long,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
     external fun uniffi_roxifile_mobile_core_fn_method_mobilecorehandle_check_workload(`ptr`: Long,`workload`: RustBuffer.ByValue,`state`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): Unit
+    external fun uniffi_roxifile_mobile_core_fn_method_mobilecorehandle_compute_on_device_mixes(`ptr`: Long,`currentHour`: Byte,`limitPerMix`: Int,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
     external fun uniffi_roxifile_mobile_core_fn_method_mobilecorehandle_create_playlist(`ptr`: Long,`id`: RustBuffer.ByValue,`name`: RustBuffer.ByValue,`description`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
     external fun uniffi_roxifile_mobile_core_fn_method_mobilecorehandle_delete_drive(`ptr`: Long,`driveId`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
@@ -942,6 +952,8 @@ internal object UniffiLib {
     ): RustBuffer.ByValue
     external fun uniffi_roxifile_mobile_core_fn_method_mobilecorehandle_record_item_play(`ptr`: Long,`itemId`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): Long
+    external fun uniffi_roxifile_mobile_core_fn_method_mobilecorehandle_record_listening_event(`ptr`: Long,`itemId`: RustBuffer.ByValue,`listenedSecs`: Long,`durationSecs`: RustBuffer.ByValue,`hourOfDay`: Byte,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
     external fun uniffi_roxifile_mobile_core_fn_method_mobilecorehandle_remove_offline_file(`ptr`: Long,`ownerScope`: RustBuffer.ByValue,`cacheKey`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): Byte
     external fun uniffi_roxifile_mobile_core_fn_method_mobilecorehandle_rename_item(`ptr`: Long,`itemId`: RustBuffer.ByValue,`newName`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
@@ -1198,10 +1210,16 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_roxifile_mobile_core_checksum_method_mobilecorehandle_apply_remote_sync_delta() and 0xFFFF) != 47857) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if ((lib.uniffi_roxifile_mobile_core_checksum_method_mobilecorehandle_build_pseudonymous_taste_signals() and 0xFFFF) != 62213) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if ((lib.uniffi_roxifile_mobile_core_checksum_method_mobilecorehandle_cache_usage() and 0xFFFF) != 43676) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_roxifile_mobile_core_checksum_method_mobilecorehandle_check_workload() and 0xFFFF) != 35434) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_roxifile_mobile_core_checksum_method_mobilecorehandle_compute_on_device_mixes() and 0xFFFF) != 16164) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_roxifile_mobile_core_checksum_method_mobilecorehandle_create_playlist() and 0xFFFF) != 58668) {
@@ -1271,6 +1289,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_roxifile_mobile_core_checksum_method_mobilecorehandle_record_item_play() and 0xFFFF) != 21245) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_roxifile_mobile_core_checksum_method_mobilecorehandle_record_listening_event() and 0xFFFF) != 47675) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_roxifile_mobile_core_checksum_method_mobilecorehandle_remove_offline_file() and 0xFFFF) != 49942) {
@@ -1815,9 +1836,13 @@ public interface MobileCoreHandleInterface {
     
     fun `applyRemoteSyncDelta`(`nextCursorUnix`: kotlin.Long, `changes`: List<FfiRemoteSyncChange>, `deviceLabel`: kotlin.String): FfiSyncApplySummary
     
+    fun `buildPseudonymousTasteSignals`(`maxSignals`: kotlin.UInt): List<FfiPseudonymousTasteSignal>
+    
     fun `cacheUsage`(): FfiCacheUsage
     
     fun `checkWorkload`(`workload`: FfiWorkload, `state`: FfiPowerState)
+    
+    fun `computeOnDeviceMixes`(`currentHour`: kotlin.UByte, `limitPerMix`: kotlin.UInt): List<FfiOnDeviceMix>
     
     fun `createPlaylist`(`id`: kotlin.String, `name`: kotlin.String, `description`: kotlin.String): FfiPlaylist
     
@@ -1864,6 +1889,8 @@ public interface MobileCoreHandleInterface {
     fun `reconcilePlaybackResume`(`remoteTrackIdentity`: kotlin.String?, `remotePositionMs`: kotlin.ULong, `remoteQueue`: List<kotlin.String>, `remoteRevision`: kotlin.Long, `remoteUpdatedAtUnix`: kotlin.Long): FfiPlaybackSyncDecision
     
     fun `recordItemPlay`(`itemId`: kotlin.String): kotlin.ULong
+    
+    fun `recordListeningEvent`(`itemId`: kotlin.String, `listenedSecs`: kotlin.ULong, `durationSecs`: kotlin.ULong?, `hourOfDay`: kotlin.UByte): FfiListeningEventResult
     
     fun `removeOfflineFile`(`ownerScope`: kotlin.String, `cacheKey`: kotlin.String): kotlin.Boolean
     
@@ -2026,6 +2053,21 @@ open class MobileCoreHandle: Disposable, AutoCloseable, MobileCoreHandleInterfac
     
 
     
+    @Throws(FfiException::class)override fun `buildPseudonymousTasteSignals`(`maxSignals`: kotlin.UInt): List<FfiPseudonymousTasteSignal> {
+            return FfiConverterSequenceTypeFfiPseudonymousTasteSignal.lift(
+    callWithHandle {
+    uniffiRustCallWithError(FfiException) { _status ->
+    UniffiLib.uniffi_roxifile_mobile_core_fn_method_mobilecorehandle_build_pseudonymous_taste_signals(
+        it,
+        
+        FfiConverterUInt.lower(`maxSignals`),_status)
+}
+    }
+    )
+    }
+    
+
+    
     @Throws(FfiException::class)override fun `cacheUsage`(): FfiCacheUsage {
             return FfiConverterTypeFfiCacheUsage.lift(
     callWithHandle {
@@ -2052,6 +2094,22 @@ open class MobileCoreHandle: Disposable, AutoCloseable, MobileCoreHandleInterfac
 }
     }
     
+    
+
+    
+    @Throws(FfiException::class)override fun `computeOnDeviceMixes`(`currentHour`: kotlin.UByte, `limitPerMix`: kotlin.UInt): List<FfiOnDeviceMix> {
+            return FfiConverterSequenceTypeFfiOnDeviceMix.lift(
+    callWithHandle {
+    uniffiRustCallWithError(FfiException) { _status ->
+    UniffiLib.uniffi_roxifile_mobile_core_fn_method_mobilecorehandle_compute_on_device_mixes(
+        it,
+        
+        FfiConverterUByte.lower(`currentHour`),
+        FfiConverterUInt.lower(`limitPerMix`),_status)
+}
+    }
+    )
+    }
     
 
     
@@ -2395,6 +2453,24 @@ open class MobileCoreHandle: Disposable, AutoCloseable, MobileCoreHandleInterfac
         it,
         
         FfiConverterString.lower(`itemId`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    @Throws(FfiException::class)override fun `recordListeningEvent`(`itemId`: kotlin.String, `listenedSecs`: kotlin.ULong, `durationSecs`: kotlin.ULong?, `hourOfDay`: kotlin.UByte): FfiListeningEventResult {
+            return FfiConverterTypeFfiListeningEventResult.lift(
+    callWithHandle {
+    uniffiRustCallWithError(FfiException) { _status ->
+    UniffiLib.uniffi_roxifile_mobile_core_fn_method_mobilecorehandle_record_listening_event(
+        it,
+        
+        FfiConverterString.lower(`itemId`),
+        FfiConverterULong.lower(`listenedSecs`),
+        FfiConverterOptionalULong.lower(`durationSecs`),
+        FfiConverterUByte.lower(`hourOfDay`),_status)
 }
     }
     )
@@ -3649,6 +3725,54 @@ public object FfiConverterTypeFfiLanTransferOutcome: FfiConverterRustBuffer<FfiL
 
 
 
+data class FfiListeningEventResult (
+    var `itemId`: kotlin.String
+    , 
+    var `completed`: kotlin.Boolean
+    , 
+    var `skippedEarly`: kotlin.Boolean
+    , 
+    var `totalPlays`: kotlin.ULong
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeFfiListeningEventResult: FfiConverterRustBuffer<FfiListeningEventResult> {
+    override fun read(buf: ByteBuffer): FfiListeningEventResult {
+        return FfiListeningEventResult(
+            FfiConverterString.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterULong.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: FfiListeningEventResult) = (
+            FfiConverterString.allocationSize(value.`itemId`) +
+            FfiConverterBoolean.allocationSize(value.`completed`) +
+            FfiConverterBoolean.allocationSize(value.`skippedEarly`) +
+            FfiConverterULong.allocationSize(value.`totalPlays`)
+    )
+
+    override fun write(value: FfiListeningEventResult, buf: ByteBuffer) {
+            FfiConverterString.write(value.`itemId`, buf)
+            FfiConverterBoolean.write(value.`completed`, buf)
+            FfiConverterBoolean.write(value.`skippedEarly`, buf)
+            FfiConverterULong.write(value.`totalPlays`, buf)
+    }
+}
+
+
+
 data class FfiMetadataEnvelope (
     var `version`: kotlin.UInt
     , 
@@ -3692,6 +3816,69 @@ public object FfiConverterTypeFfiMetadataEnvelope: FfiConverterRustBuffer<FfiMet
             FfiConverterString.write(value.`salt`, buf)
             FfiConverterString.write(value.`iv`, buf)
             FfiConverterString.write(value.`ciphertext`, buf)
+    }
+}
+
+
+
+data class FfiOnDeviceMix (
+    var `id`: kotlin.String
+    , 
+    var `kind`: kotlin.String
+    , 
+    var `titleEn`: kotlin.String
+    , 
+    var `titleFa`: kotlin.String
+    , 
+    var `subtitleEn`: kotlin.String
+    , 
+    var `subtitleFa`: kotlin.String
+    , 
+    var `tracks`: List<FfiRecommendedTrack>
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeFfiOnDeviceMix: FfiConverterRustBuffer<FfiOnDeviceMix> {
+    override fun read(buf: ByteBuffer): FfiOnDeviceMix {
+        return FfiOnDeviceMix(
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterSequenceTypeFfiRecommendedTrack.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: FfiOnDeviceMix) = (
+            FfiConverterString.allocationSize(value.`id`) +
+            FfiConverterString.allocationSize(value.`kind`) +
+            FfiConverterString.allocationSize(value.`titleEn`) +
+            FfiConverterString.allocationSize(value.`titleFa`) +
+            FfiConverterString.allocationSize(value.`subtitleEn`) +
+            FfiConverterString.allocationSize(value.`subtitleFa`) +
+            FfiConverterSequenceTypeFfiRecommendedTrack.allocationSize(value.`tracks`)
+    )
+
+    override fun write(value: FfiOnDeviceMix, buf: ByteBuffer) {
+            FfiConverterString.write(value.`id`, buf)
+            FfiConverterString.write(value.`kind`, buf)
+            FfiConverterString.write(value.`titleEn`, buf)
+            FfiConverterString.write(value.`titleFa`, buf)
+            FfiConverterString.write(value.`subtitleEn`, buf)
+            FfiConverterString.write(value.`subtitleFa`, buf)
+            FfiConverterSequenceTypeFfiRecommendedTrack.write(value.`tracks`, buf)
     }
 }
 
@@ -3942,6 +4129,102 @@ public object FfiConverterTypeFfiProtectedMetadata: FfiConverterRustBuffer<FfiPr
             FfiConverterString.write(value.`mime`, buf)
             FfiConverterSequenceString.write(value.`tags`, buf)
             FfiConverterString.write(value.`description`, buf)
+    }
+}
+
+
+
+data class FfiPseudonymousTasteSignal (
+    var `fingerprintHex`: kotlin.String
+    , 
+    var `playWeight`: kotlin.UInt
+    , 
+    var `completionRatioBp`: kotlin.UShort
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeFfiPseudonymousTasteSignal: FfiConverterRustBuffer<FfiPseudonymousTasteSignal> {
+    override fun read(buf: ByteBuffer): FfiPseudonymousTasteSignal {
+        return FfiPseudonymousTasteSignal(
+            FfiConverterString.read(buf),
+            FfiConverterUInt.read(buf),
+            FfiConverterUShort.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: FfiPseudonymousTasteSignal) = (
+            FfiConverterString.allocationSize(value.`fingerprintHex`) +
+            FfiConverterUInt.allocationSize(value.`playWeight`) +
+            FfiConverterUShort.allocationSize(value.`completionRatioBp`)
+    )
+
+    override fun write(value: FfiPseudonymousTasteSignal, buf: ByteBuffer) {
+            FfiConverterString.write(value.`fingerprintHex`, buf)
+            FfiConverterUInt.write(value.`playWeight`, buf)
+            FfiConverterUShort.write(value.`completionRatioBp`, buf)
+    }
+}
+
+
+
+data class FfiRecommendedTrack (
+    var `itemId`: kotlin.String
+    , 
+    var `name`: kotlin.String
+    , 
+    var `artist`: kotlin.String?
+    , 
+    var `scoreBp`: kotlin.Long
+    , 
+    var `reasonCode`: kotlin.String
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeFfiRecommendedTrack: FfiConverterRustBuffer<FfiRecommendedTrack> {
+    override fun read(buf: ByteBuffer): FfiRecommendedTrack {
+        return FfiRecommendedTrack(
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterOptionalString.read(buf),
+            FfiConverterLong.read(buf),
+            FfiConverterString.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: FfiRecommendedTrack) = (
+            FfiConverterString.allocationSize(value.`itemId`) +
+            FfiConverterString.allocationSize(value.`name`) +
+            FfiConverterOptionalString.allocationSize(value.`artist`) +
+            FfiConverterLong.allocationSize(value.`scoreBp`) +
+            FfiConverterString.allocationSize(value.`reasonCode`)
+    )
+
+    override fun write(value: FfiRecommendedTrack, buf: ByteBuffer) {
+            FfiConverterString.write(value.`itemId`, buf)
+            FfiConverterString.write(value.`name`, buf)
+            FfiConverterOptionalString.write(value.`artist`, buf)
+            FfiConverterLong.write(value.`scoreBp`, buf)
+            FfiConverterString.write(value.`reasonCode`, buf)
     }
 }
 
@@ -5496,6 +5779,34 @@ public object FfiConverterSequenceTypeFfiItem: FfiConverterRustBuffer<List<FfiIt
 /**
  * @suppress
  */
+public object FfiConverterSequenceTypeFfiOnDeviceMix: FfiConverterRustBuffer<List<FfiOnDeviceMix>> {
+    override fun read(buf: ByteBuffer): List<FfiOnDeviceMix> {
+        val len = buf.getInt()
+        return List<FfiOnDeviceMix>(len) {
+            FfiConverterTypeFfiOnDeviceMix.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<FfiOnDeviceMix>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterTypeFfiOnDeviceMix.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<FfiOnDeviceMix>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterTypeFfiOnDeviceMix.write(it, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
 public object FfiConverterSequenceTypeFfiPlaylist: FfiConverterRustBuffer<List<FfiPlaylist>> {
     override fun read(buf: ByteBuffer): List<FfiPlaylist> {
         val len = buf.getInt()
@@ -5514,6 +5825,62 @@ public object FfiConverterSequenceTypeFfiPlaylist: FfiConverterRustBuffer<List<F
         buf.putInt(value.size)
         value.iterator().forEach {
             FfiConverterTypeFfiPlaylist.write(it, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterSequenceTypeFfiPseudonymousTasteSignal: FfiConverterRustBuffer<List<FfiPseudonymousTasteSignal>> {
+    override fun read(buf: ByteBuffer): List<FfiPseudonymousTasteSignal> {
+        val len = buf.getInt()
+        return List<FfiPseudonymousTasteSignal>(len) {
+            FfiConverterTypeFfiPseudonymousTasteSignal.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<FfiPseudonymousTasteSignal>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterTypeFfiPseudonymousTasteSignal.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<FfiPseudonymousTasteSignal>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterTypeFfiPseudonymousTasteSignal.write(it, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterSequenceTypeFfiRecommendedTrack: FfiConverterRustBuffer<List<FfiRecommendedTrack>> {
+    override fun read(buf: ByteBuffer): List<FfiRecommendedTrack> {
+        val len = buf.getInt()
+        return List<FfiRecommendedTrack>(len) {
+            FfiConverterTypeFfiRecommendedTrack.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<FfiRecommendedTrack>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterTypeFfiRecommendedTrack.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<FfiRecommendedTrack>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterTypeFfiRecommendedTrack.write(it, buf)
         }
     }
 }

@@ -577,7 +577,7 @@ Current domain action module count: `94` top-level / `97` total (excluding `mod.
 
 ## Mobile Mode B API v1 Parity, Sharing/Workspaces & Cross-Device Playback Sync — sharing, media (`ROXI-MOBILE.11–.13`, deployed `c56d176`)
 
-Current domain action module count: `95` top-level / `98` total (excluding `mod.rs`; 3 nested under `networking/actions/proxy_probe/`).
+Domain action module count at `c56d176`: `95` top-level / `98` total (excluding `mod.rs`; 3 nested under `networking/actions/proxy_probe/`).
 
 | Component / Action | Implementation |
 | --- | --- |
@@ -585,3 +585,13 @@ Current domain action module count: `95` top-level / `98` total (excluding `mod.
 | `sharing/http/handlers/api_v1.rs` | Bearer-scoped REST API v1 adapter (`#[validate(anyone)]` + `ValidRequest` + `require_api_scope`, zero adapter SQL) exposing incoming/outgoing share links, save-to-library, file requests, encrypted grants, protection devices/trusted recipients, and full workspace lifecycle under `sharing:{read,write}` & `workspaces:{read,write}` |
 | `media/http/handlers/api_v1.rs` | Bearer-scoped REST API v1 adapter (`media:{read,write}`, `sync:{read,write}`) exposing owned/collaborative playlists, public Discover, track mutation, follow/like, collaborator management, and `/api/v1/sync/playback` |
 | `identity/dto/api_tokens.rs` | Expands `ALLOWED_SCOPES` from `9` to `14` (`sharing:write`, `workspaces:write`, `media:read`, `media:write`, `sync:write`) |
+
+## Mobile music recommendations — identity and media (`ROXI-MOBILE.14`)
+
+The domain layout now contains 96 top-level action modules and 99 including nested modules, excluding `mod.rs`.
+
+| Component | Responsibility |
+| --- | --- |
+| `identity/actions/consent.rs` | `lock_music_taste_consent` serializes mobile and web writes with revocation. Consent Center totals include mobile fingerprints. Revocation erases both personal datasets and consent deletion cascades to mobile rows. |
+| `media/actions/recommendations.rs` and `media/dto/recommendations.rs` | `get_three_layer_recommendations` ranks eligible public playlists and relates public labels across at least three other consenting accounts. `submit_mobile_taste_signals` validates and atomically replaces a bounded snapshot. `withdraw_mobile_taste_signals` calls the existing account-wide withdrawal action. |
+| `media/http/handlers/api_v1.rs` | Scoped GET, POST and DELETE handlers for [recommendations and taste signals](API.md#mobile-music-recommendations-roxi-mobile14). No raw listening history or private track metadata in the response. |

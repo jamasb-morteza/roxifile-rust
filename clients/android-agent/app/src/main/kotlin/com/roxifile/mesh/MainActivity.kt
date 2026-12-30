@@ -225,6 +225,17 @@ class MainActivity : AppCompatActivity() {
                 onAddPlaylistCollaborator = { plId, email ->
                     viewModel.controller.upsertCloudPlaylistCollaborator(plId, email)
                 },
+                onRefreshOnDeviceMixes = { viewModel.controller.refreshOnDeviceMixes() },
+                onPlayRecommendedMix = { mix ->
+                    val current = viewModel.uiState.value
+                    val lookup = current.allAudioItems.filter { it.id in current.cachedItemIds }.associateBy { it.id }
+                    val items = mix.tracks.mapNotNull { lookup[it.itemId] }
+                    if (items.isNotEmpty()) {
+                        viewModel.playQueue(items, 0)
+                    }
+                },
+                onSyncTasteSignals = { viewModel.controller.syncOptInTasteSignals() },
+                onWithdrawTasteSignals = { viewModel.controller.withdrawOptInTasteSignals() },
                 onConsumeSnackbar = { viewModel.controller.consumeSnackbar() },
                 onLanStartReceive = { viewModel.startDirectLanReceive() },
                 onLanStopReceive = { viewModel.stopDirectLanReceive() },

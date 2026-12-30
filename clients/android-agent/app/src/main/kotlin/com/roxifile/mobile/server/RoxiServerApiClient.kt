@@ -550,6 +550,78 @@ object RoxiServerApiClient {
         Unit
     }
 
+    // ---- Three-Layer Recommendations (ROXI-MOBILE.14) ----
+
+    fun fetchMediaRecommendations(
+        serverUrl: String,
+        token: String,
+        limit: Int = 12,
+    ): Result<CloudRecommendationsResponse> = runCatching {
+        val obj = getJson(serverUrl, token, "/api/v1/media/recommendations?limit=$limit")
+        CloudRecommendationsResponse(
+            tasteConsentGranted = obj.optBoolean("taste_consent_granted", false),
+            tasteSignalCount = obj.optLong("taste_signal_count", 0L),
+            collaborativeClusters = parseArray(obj, "collaborative_clusters") { c ->
+                TasteClusterRecommendation(
+                    label = c.getString("label"),
+                    contributorCount = c.getInt("contributor_count"),
+                )
+            },
+            curatorPlaylists = parseArray(obj, "curator_playlists") { cp ->
+                val tagsArr = cp.optJSONArray("matched_tags")
+                val matched = if (tagsArr != null) {
+                    (0 until tagsArr.length()).map { tagsArr.optString(it) }
+                } else {
+                    emptyList()
+                }
+                CuratorPlaylistRecommendation(
+                    playlist = parseCloudPlaylist(cp.getJSONObject("playlist")),
+                    curatorName = cp.optString("curator_name"),
+                    matchScore = cp.optLong("match_score", 0L),
+                    matchedTags = matched,
+                    copyAuthorizedTracks = cp.optLong("copy_authorized_tracks", 0L),
+                )
+            },
+            privacyNotice = obj.optString("privacy_notice"),
+        )
+    }
+
+    fun submitTasteSignals(
+        serverUrl: String,
+        token: String,
+        signals: List<TasteSignalSubmission>,
+    ): Result<TasteSyncStatus> = runCatching {
+        val arr = JSONArray()
+        for (sig in signals) {
+            arr.put(
+                JSONObject().apply {
+                    put("fingerprint_hex", sig.fingerprintHex)
+                    put("play_weight", sig.playWeight)
+                    put("completion_ratio_bp", sig.completionRatioBp)
+                },
+            )
+        }
+        val obj = sendJson(
+            "POST",
+            serverUrl,
+            token,
+            "/api/v1/media/recommendations/taste-signals",
+            JSONObject().put("signals", arr),
+        )
+        TasteSyncStatus(
+            consentGranted = obj.getBoolean("consent_granted"),
+            signalCount = obj.getLong("signal_count"),
+        )
+    }
+
+    fun withdrawTasteSignals(serverUrl: String, token: String): Result<TasteSyncStatus> = runCatching {
+        val obj = sendJson("DELETE", serverUrl, token, "/api/v1/media/recommendations/taste-signals", null)
+        TasteSyncStatus(
+            consentGranted = obj.getBoolean("consent_granted"),
+            signalCount = obj.getLong("signal_count"),
+        )
+    }
+
     // ---- Cross-Device Sync ----
 
     fun fetchSyncDelta(
@@ -752,7 +824,7 @@ object RoxiServerApiClient {
         val validToken = validateTokenFormat(token).getOrThrow()
         val resp = httpRequest(method, "$baseUrl$path", validToken, body?.toString())
         if (resp.code == 401) error("Token rejected or revoked (HTTP 401).")
-        if (resp.code == 403) error("Token lacks required scope for $path (HTTP 403).")
+        if (resp.code == 403) error(extractErrorMessage(resp.body) ?: "Token lacks required scope for $path (HTTP 403).")
         if (resp.code == 409) throw ApiConflictException(extractErrorMessage(resp.body) ?: "Conflict (HTTP 409).")
         if (resp.code !in 200..299) {
             error(extractErrorMessage(resp.body) ?: "Server returned HTTP ${resp.code} for $path.")
@@ -781,6 +853,7 @@ object RoxiServerApiClient {
         val host = url.host.lowercase(Locale.US)
         val conn = (if (isLanOrLocalHost(host)) url.openConnection(Proxy.NO_PROXY) else url.openConnection()) as HttpURLConnection
         return try {
+            conn.instanceFollowRedirects = false
             conn.requestMethod = method
             conn.connectTimeout = CONNECT_TIMEOUT_MS
             conn.readTimeout = READ_TIMEOUT_MS

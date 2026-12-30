@@ -395,6 +395,26 @@ interface AppStrings {
     val syncDoneMessage: String
     val syncConflictMessage: String
 
+    // Three-Layer Music Recommendations (ROXI-MOBILE.14)
+    val recOnDeviceTitle: String
+    val recOnDeviceBadge: String
+    val recPlayMixAction: String
+    val recTasteGraphTitle: String
+    val recTasteConsentOn: String
+    val recTasteConsentOff: String
+    val recTasteUnknown: String
+    val recConsentRequired: String
+    val recNoSignals: String
+    val recTasteDisclosure: String
+    val recSyncTasteAction: String
+    val recWithdrawTasteAction: String
+    val recCuratedTitle: String
+    val recCuratorPrefix: String
+    val recMatchScorePrefix: String
+    val recTasteSyncedMsg: String
+    val recTasteWithdrawnMsg: String
+    val recNoLocalMixesHint: String
+
     // Feedback
     val msgImported: String
     val msgSafIndexed: String
@@ -762,6 +782,25 @@ object EnStrings : AppStrings {
     override val syncDoneMessage = "Cross-device sync complete"
     override val syncConflictMessage = "Playback revision conflict — pulled latest server state"
 
+    override val recOnDeviceTitle = "On-Device Mixes"
+    override val recOnDeviceBadge = "0 server bytes"
+    override val recPlayMixAction = "Play Mix"
+    override val recTasteGraphTitle = "Music preferences"
+    override val recTasteConsentOn = "Consent: ON"
+    override val recTasteConsentOff = "Consent: OFF"
+    override val recTasteUnknown = "Unavailable"
+    override val recConsentRequired = "Enable music taste insights in the web Consent Center first."
+    override val recNoSignals = "Play tracks with artist metadata or genre tags before syncing."
+    override val recTasteDisclosure = "Enable music taste insights in the web Consent Center. Sync sends artist and genre fingerprints, play counts and completion rates to this server for recommendations. Audio, protected tracks and Telegram IDs stay private. Withdraw to clear personal signals."
+    override val recSyncTasteAction = "Sync Taste"
+    override val recWithdrawTasteAction = "Withdraw"
+    override val recCuratedTitle = "Curated Public Playlists"
+    override val recCuratorPrefix = "Curator"
+    override val recMatchScorePrefix = "Match"
+    override val recTasteSyncedMsg = "Music preferences synced"
+    override val recTasteWithdrawnMsg = "Taste consent withdrawn and personal signals cleared"
+    override val recNoLocalMixesHint = "Add or play non-protected audio tracks to build private on-device mixes."
+
     override val msgImported = "File imported and verified in local cache"
     override val msgSafIndexed = "SAF folder indexed"
     override val msgDriveAdded = "Drive added"
@@ -1127,6 +1166,25 @@ object FaStrings : AppStrings {
     override val syncOpenSharingHub = "اشتراک و فضاهای کاری"
     override val syncDoneMessage = "همگام‌سازی بین دستگاه‌ها کامل شد"
     override val syncConflictMessage = "تعارض نسخهٔ پخش — آخرین وضعیت سرور دریافت شد"
+
+    override val recOnDeviceTitle = "میکس‌های محلی روی دستگاه"
+    override val recOnDeviceBadge = "۰ بایت سرور"
+    override val recPlayMixAction = "پخش میکس"
+    override val recTasteGraphTitle = "سلیقهٔ موسیقی"
+    override val recTasteConsentOn = "رضایت: فعال"
+    override val recTasteConsentOff = "رضایت: غیرفعال"
+    override val recTasteUnknown = "نامشخص"
+    override val recConsentRequired = "ابتدا در مرکز رضایت نسخهٔ وب، اشتراک‌گذاری سلیقهٔ موسیقی را فعال کنید."
+    override val recNoSignals = "برای همگام‌سازی، آهنگ‌هایی با نام هنرمند یا برچسب سبک پخش کنید."
+    override val recTasteDisclosure = "در مرکز رضایت نسخهٔ وب، اشتراک‌گذاری سلیقه را فعال کنید. با همگام‌سازی، اثرانگشت هنرمند و سبک، تعداد پخش و درصد تکمیل برای پیشنهاد موسیقی به سرور می‌رود. صدا، آثار محافظت‌شده و شناسهٔ تلگرام ارسال نمی‌شوند. لغو رضایت اطلاعات شخصی سلیقه را پاک می‌کند."
+    override val recSyncTasteAction = "همگام‌سازی سلیقه"
+    override val recWithdrawTasteAction = "لغو رضایت"
+    override val recCuratedTitle = "پلی‌لیست‌های عمومی برگزیده"
+    override val recCuratorPrefix = "کیوریتور"
+    override val recMatchScorePrefix = "تطبیق"
+    override val recTasteSyncedMsg = "سلیقهٔ موسیقی همگام شد"
+    override val recTasteWithdrawnMsg = "رضایت لغو شد و سیگنال‌های شخصی پاک گردیدند"
+    override val recNoLocalMixesHint = "برای ساخت میکس‌های خصوصی روی دستگاه، چند قطعهٔ صوتی عادی اضافه یا پخش کنید."
 
     override val msgImported = "فایل وارد و در کش محلی تأیید شد"
     override val msgSafIndexed = "پوشهٔ SAF فهرست شد"

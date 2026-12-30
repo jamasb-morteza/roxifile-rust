@@ -235,6 +235,17 @@ pub async fn openapi() -> laravel::Result<Response> {
             serde_json::json!({ "delete": { "summary": "Remove playlist collaborator (scope: media:write)" } }),
         ),
         (
+            "/media/recommendations",
+            serde_json::json!({ "get": { "summary": "Get public playlists and opt-in music recommendations (scope: media:read)" } }),
+        ),
+        (
+            "/media/recommendations/taste-signals",
+            serde_json::json!({
+                "post": { "summary": "Replace opt-in mobile music taste fingerprints (scope: media:write)" },
+                "delete": { "summary": "Withdraw music taste consent and clear signals (scope: media:write)" }
+            }),
+        ),
+        (
             "/sync/changes",
             serde_json::json!({ "get": { "summary": "Desktop sync delta cursor (scope: sync:read)" } }),
         ),

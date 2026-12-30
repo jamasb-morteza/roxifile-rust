@@ -139,6 +139,19 @@ pub fn routes(route: &mut Router) {
                     media_api::remove_collaborator,
                 )
                 .middleware(LimitBody::bytes(0));
+            route.get("/v1/media/recommendations", media_api::get_recommendations);
+            route
+                .post(
+                    "/v1/media/recommendations/taste-signals",
+                    media_api::submit_taste_signals,
+                )
+                .middleware(LimitBody::bytes(16384));
+            route
+                .delete(
+                    "/v1/media/recommendations/taste-signals",
+                    media_api::withdraw_taste_signals,
+                )
+                .middleware(LimitBody::bytes(0));
             route.get("/v1/sync/changes", api_v1::sync_changes);
             route.get("/v1/sync/playback", media_api::get_playback_sync);
             route

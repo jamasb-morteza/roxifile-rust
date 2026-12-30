@@ -1,6 +1,7 @@
 package com.roxifile.mobile.core
 
 import android.content.Context
+import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.provider.OpenableColumns
 import com.roxifile.mesh.SafStorageBridge
@@ -345,6 +346,59 @@ class UniFfiMobileCoreGateway(
         handle.markPlaybackRevision(revision, deviceLabel)
     }
 
+    override fun recordListeningEvent(
+        itemId: String,
+        listenedSecs: Long,
+        durationSecs: Long?,
+        hourOfDay: Int,
+    ): ListeningEventResultSummary =
+        handle.recordListeningEvent(
+            itemId = itemId,
+            listenedSecs = listenedSecs.coerceAtLeast(0L).toULong(),
+            durationSecs = durationSecs?.coerceAtLeast(0L)?.toULong(),
+            hourOfDay = hourOfDay.coerceIn(0, 23).toUByte(),
+        ).let {
+            ListeningEventResultSummary(
+                itemId = it.itemId,
+                completed = it.completed,
+                skippedEarly = it.skippedEarly,
+                totalPlays = it.totalPlays.toLong(),
+            )
+        }
+
+    override fun computeOnDeviceMixes(currentHour: Int, limitPerMix: Int): List<OnDeviceMixSummary> =
+        handle.computeOnDeviceMixes(
+            currentHour = currentHour.coerceIn(0, 23).toUByte(),
+            limitPerMix = limitPerMix.coerceIn(1, 50).toUInt(),
+        ).map { m ->
+            OnDeviceMixSummary(
+                id = m.id,
+                kind = m.kind,
+                titleEn = m.titleEn,
+                titleFa = m.titleFa,
+                subtitleEn = m.subtitleEn,
+                subtitleFa = m.subtitleFa,
+                tracks = m.tracks.map { t ->
+                    RecommendedTrackSummary(
+                        itemId = t.itemId,
+                        name = t.name,
+                        artist = t.artist,
+                        scoreBp = t.scoreBp,
+                        reasonCode = t.reasonCode,
+                    )
+                },
+            )
+        }
+
+    override fun buildPseudonymousTasteSignals(maxSignals: Int): List<PseudonymousTasteSignalSummary> =
+        handle.buildPseudonymousTasteSignals(maxSignals.coerceIn(1, 50).toUInt()).map { s ->
+            PseudonymousTasteSignalSummary(
+                fingerprintHex = s.fingerprintHex,
+                playWeight = s.playWeight.toInt(),
+                completionRatioBp = s.completionRatioBp.toInt(),
+            )
+        }
+
     override fun lanDetectIpHint(): String = ffiLanDetectIpHint()
 
     override fun startLanReceiver(inboxDir: File, bindPort: Int): LanReceiverSession {
@@ -584,6 +638,21 @@ class UniFfiMobileCoreGateway(
                 pinned = true,
                 sourcePath = tmpFile.absolutePath,
             )
+            val audio = if (kind == ItemKind.AUDIO && !displayName.endsWith(".roxif", ignoreCase = true) &&
+                !mimeType.startsWith("application/x-roxifile-encrypted", ignoreCase = true)
+            ) {
+                runCatching {
+                    val reader = MediaMetadataRetriever()
+                    try {
+                        reader.setDataSource(tmpFile.absolutePath)
+                        val artist = reader.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ARTIST)
+                        val durationMs = reader.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull()
+                        artist to durationMs?.div(1000L)
+                    } finally {
+                        reader.release()
+                    }
+                }.getOrNull()
+            } else null
             val item = ItemSummary(
                 id = itemId,
                 driveId = driveId,
@@ -597,8 +666,8 @@ class UniFfiMobileCoreGateway(
                 favorite = false,
                 rating = null,
                 playCount = 0L,
-                durationSecs = null,
-                artist = null,
+                durationSecs = audio?.second,
+                artist = audio?.first,
                 album = null,
                 createdAtUnix = now,
                 updatedAtUnix = now,

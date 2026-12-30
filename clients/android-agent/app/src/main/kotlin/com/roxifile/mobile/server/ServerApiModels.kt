@@ -228,3 +228,35 @@ data class RemotePlaybackSyncState(
 )
 
 class ApiConflictException(message: String) : IllegalStateException(message)
+
+data class TasteClusterRecommendation(
+    val label: String,
+    val contributorCount: Int,
+)
+
+data class CuratorPlaylistRecommendation(
+    val playlist: CloudPlaylistSummary,
+    val curatorName: String,
+    val matchScore: Long,
+    val matchedTags: List<String>,
+    val copyAuthorizedTracks: Long,
+)
+
+data class CloudRecommendationsResponse(
+    val tasteConsentGranted: Boolean,
+    val tasteSignalCount: Long,
+    val collaborativeClusters: List<TasteClusterRecommendation>,
+    val curatorPlaylists: List<CuratorPlaylistRecommendation>,
+    val privacyNotice: String,
+)
+
+data class TasteSignalSubmission(
+    val fingerprintHex: String,
+    val playWeight: Int,
+    val completionRatioBp: Int,
+)
+
+data class TasteSyncStatus(
+    val consentGranted: Boolean,
+    val signalCount: Long,
+)

@@ -2,5 +2,6 @@
 
 pub mod content_type;
 pub mod exif;
+pub mod music;
 pub mod range;
 pub mod storage_contracts;

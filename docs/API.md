@@ -51,6 +51,8 @@ Router: `src/routes/api.rs` (`Throttle::per_minute(60)` on `/v1/*` authenticated
 | `/api/v1/media/playlists/{id}/like` | `POST` | `media:write` | `media_api::toggle_like` |
 | `/api/v1/media/playlists/{id}/members` | `POST` | `media:write` | `media_api::upsert_collaborator` |
 | `/api/v1/media/playlists/{id}/members/{member_id}` | `DELETE` | `media:write` | `media_api::remove_collaborator` |
+| `/api/v1/media/recommendations` | `GET` | `media:read` | `media_api::get_recommendations` |
+| `/api/v1/media/recommendations/taste-signals` | `POST` / `DELETE` | `media:write` | `media_api::submit_taste_signals` / `media_api::withdraw_taste_signals` |
 | `/api/v1/sync/changes` | `GET` | `sync:read` | `api_v1::sync_changes` |
 | `/api/v1/sync/playback` | `GET` / `PUT` | `sync:read` / `sync:write` | `media_api::get_playback_sync` / `media_api::upsert_playback_sync` |
 | `/api/v1/webhooks` | `GET` | `webhooks:write` | `api_v1::list_webhooks` |
@@ -60,6 +62,16 @@ Router: `src/routes/api.rs` (`Throttle::per_minute(60)` on `/v1/*` authenticated
 | `/api/v1/webhooks/{id}` | `DELETE` | `webhooks:write` | `api_v1::delete_webhook` |
 
 Suspended users and revoked/expired Bearer tokens fail closed with `401`. Missing required scopes fail closed with `403`.
+
+## Mobile music recommendations (`ROXI-MOBILE.14`)
+
+Apply migration `2026_12_30_000002_create_mobile_music_taste_signals` before serving this version. All three operations require a scoped Bearer token and return private, non-cacheable JSON.
+
+- `GET /api/v1/media/recommendations?limit=12` accepts a limit from 1 to 30. The response includes `taste_consent_granted`, `taste_signal_count`, `collaborative_clusters`, `curator_playlists` and `privacy_notice`. Public recommendations work with consent off. Personal matching requires a current `music_taste_insights` grant and a mobile snapshot.
+- `POST /api/v1/media/recommendations/taste-signals` replaces the account's previous mobile snapshot. A request has a `signals` array of 1–50 distinct entries and a 16 KiB body limit. Each entry contains only `fingerprint_hex` (64 lowercase hexadecimal characters), `play_weight` (1–10,000) and `completion_ratio_bp` (0–10,000). The server locks and checks the current consent record before replacement. Missing consent returns `403` and invalid signals return `422`. The client checks consent before constructing the upload. A successful response contains `consent_granted` and `signal_count`.
+- `DELETE /api/v1/media/recommendations/taste-signals` takes no body. It revokes the account-wide music taste purpose in the Consent Center, clears personal mobile and web signals, and returns `{"consent_granted":false,"signal_count":0}`. Historical web aggregates follow the existing retention policy. Disconnecting a device only removes its local server link.
+
+The shared Rust function `roxifile_core::music::taste_fingerprint` normalizes whitespace and case and hashes a versioned artist or genre label. These fingerprints are pseudonymous. A server can match predictable labels and link the snapshot to the authorized account through its consent record. The mobile app sends no audio, titles, paths, raw labels, Telegram identifiers or per-track history. It excludes protected items before computing signals. The server cannot infer the source file of an arbitrary digest submitted by a third-party client.
 
 ## Signed Webhooks (`webhook_subscriptions`, `webhook_deliveries`)
 

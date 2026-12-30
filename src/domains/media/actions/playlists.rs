@@ -36,7 +36,7 @@ fn map_folder_model(folder: MediaPlaylistFolder) -> PlaylistFolderSummary {
     }
 }
 
-fn map_playlist_summary(row: &laravel::db::Row) -> laravel::Result<PlaylistSummary> {
+pub(super) fn map_playlist_summary(row: &laravel::db::Row) -> laravel::Result<PlaylistSummary> {
     let tags_json: String = row.try_get("tags")?;
     let tags: Vec<String> = serde_json::from_str(&tags_json)?;
     Ok(PlaylistSummary {

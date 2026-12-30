@@ -254,6 +254,37 @@ data class PlaybackSyncDecisionSummary(
     val revision: Long,
 )
 
+data class ListeningEventResultSummary(
+    val itemId: String,
+    val completed: Boolean,
+    val skippedEarly: Boolean,
+    val totalPlays: Long,
+)
+
+data class RecommendedTrackSummary(
+    val itemId: String,
+    val name: String,
+    val artist: String?,
+    val scoreBp: Long,
+    val reasonCode: String,
+)
+
+data class OnDeviceMixSummary(
+    val id: String,
+    val kind: String,
+    val titleEn: String,
+    val titleFa: String,
+    val subtitleEn: String,
+    val subtitleFa: String,
+    val tracks: List<RecommendedTrackSummary>,
+)
+
+data class PseudonymousTasteSignalSummary(
+    val fingerprintHex: String,
+    val playWeight: Int,
+    val completionRatioBp: Int,
+)
+
 interface LanReceiverSession {
     val info: LanReceiverInfoSummary
     fun stop()
@@ -327,6 +358,15 @@ interface MobileCoreGateway {
         remoteUpdatedAtUnix: Long,
     ): PlaybackSyncDecisionSummary
     fun markPlaybackRevision(revision: Long, deviceLabel: String)
+
+    fun recordListeningEvent(
+        itemId: String,
+        listenedSecs: Long,
+        durationSecs: Long?,
+        hourOfDay: Int,
+    ): ListeningEventResultSummary
+    fun computeOnDeviceMixes(currentHour: Int, limitPerMix: Int = 15): List<OnDeviceMixSummary>
+    fun buildPseudonymousTasteSignals(maxSignals: Int = 30): List<PseudonymousTasteSignalSummary>
 
     fun lanDetectIpHint(): String
     fun startLanReceiver(inboxDir: java.io.File, bindPort: Int = 0): LanReceiverSession

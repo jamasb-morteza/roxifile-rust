@@ -1,8 +1,11 @@
-use crate::domains::media::actions::{playback_sync as sync_actions, playlists as playlist_actions};
+use crate::domains::media::actions::{
+    playback_sync as sync_actions, playlists as playlist_actions, recommendations as rec_actions,
+};
 use crate::domains::media::dto::playback_sync::UpsertPlaybackSyncStateInput;
 use crate::domains::media::dto::playlists::{
     CreatePlaylistInput, MutatePlaylistTracksInput, PlaylistListQuery, SmartPlaylistRules, UpdatePlaylistInput,
 };
+use crate::domains::media::dto::recommendations::ClientTasteSignalInput;
 use crate::http::middleware::require_api_scope;
 use crate::models::User;
 use laravel::prelude::*;
@@ -158,6 +161,28 @@ pub struct ApiPlaybackSyncPayload {
     #[validate(max_length(120))]
     device_label: Option<String>,
     expected_revision: Option<i64>,
+}
+
+#[laravel::query]
+pub struct ApiRecommendationsQuery {
+    limit: Option<i64>,
+}
+
+#[laravel::input]
+pub struct ApiTasteSignalItemPayload {
+    #[validate(required, max_length(64))]
+    fingerprint_hex: String,
+    #[validate(required, min_value(1), max_value(10000))]
+    play_weight: i32,
+    #[validate(required, min_value(0), max_value(10000))]
+    completion_ratio_bp: i16,
+}
+
+#[laravel::input]
+#[validate(anyone)]
+pub struct ApiTasteSignalsPayload {
+    #[validate(required)]
+    signals: Vec<ApiTasteSignalItemPayload>,
 }
 
 pub async fn list_playlists(
@@ -369,4 +394,39 @@ pub async fn upsert_playback_sync(
     )
     .await?;
     json_api(serde_json::json!({ "state": state }), StatusCode::OK)
+}
+
+pub async fn get_recommendations(
+    user: Authenticated<User>,
+    Query(q): Query<ApiRecommendationsQuery>,
+    request: Request,
+) -> laravel::Result<Response> {
+    require_api_scope(&request, "media:read")?;
+    let res = rec_actions::get_three_layer_recommendations(&user, q.limit).await?;
+    json_api(res, StatusCode::OK)
+}
+
+pub async fn submit_taste_signals(
+    user: Authenticated<User>,
+    form: ValidRequest<ApiTasteSignalsPayload>,
+) -> laravel::Result<Response> {
+    let (input, request) = form.into_parts();
+    require_api_scope(&request, "media:write")?;
+    let mapped = input
+        .signals
+        .into_iter()
+        .map(|s| ClientTasteSignalInput {
+            fingerprint_hex: s.fingerprint_hex,
+            play_weight: s.play_weight,
+            completion_ratio_bp: s.completion_ratio_bp,
+        })
+        .collect();
+    let status = rec_actions::submit_mobile_taste_signals(&user, mapped).await?;
+    json_api(status, StatusCode::OK)
+}
+
+pub async fn withdraw_taste_signals(user: Authenticated<User>, request: Request) -> laravel::Result<Response> {
+    require_api_scope(&request, "media:write")?;
+    let status = rec_actions::withdraw_mobile_taste_signals(&user).await?;
+    json_api(status, StatusCode::OK)
 }

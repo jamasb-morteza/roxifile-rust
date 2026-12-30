@@ -23,6 +23,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.io.File
+import java.util.Calendar
 import kotlin.random.Random
 
 /**
@@ -33,7 +34,7 @@ class RoxiMusicController(
     context: Context,
     private val scope: CoroutineScope,
     private val resolveLocalPath: (String) -> String?,
-    private val onRecordPlay: (String) -> Unit,
+    private val onListen: (itemId: String, listenedSecs: Long, durationSecs: Long?, hour: Int) -> Unit,
     private val onPersistPlaybackState: (currentItemId: String?, positionMs: Long, queueIds: List<String>) -> Unit,
 ) {
     private val appContext = context.applicationContext
@@ -41,12 +42,27 @@ class RoxiMusicController(
     private var fallbackPlayer: ExoPlayer? = null
     private var progressJob: Job? = null
     private var lastPersistAtMs = 0L
+    private var listening: ListeningSession? = null
 
     private val _state = MutableStateFlow(MusicPlayerUiState())
     val state: StateFlow<MusicPlayerUiState> = _state.asStateFlow()
 
     private val playerListener = object : Player.Listener {
+        override fun onPositionDiscontinuity(oldPosition: Player.PositionInfo, newPosition: Player.PositionInfo, reason: Int) {
+            if (reason == Player.DISCONTINUITY_REASON_SEEK || reason == Player.DISCONTINUITY_REASON_SEEK_ADJUSTMENT) {
+                listening?.seek(oldPosition.positionMs, newPosition.positionMs)
+            }
+        }
+
         override fun onIsPlayingChanged(isPlaying: Boolean) {
+            activePlayer()?.let { player ->
+                if (isPlaying && listening == null) {
+                    player.currentMediaItem?.mediaId?.let { id ->
+                        listening = ListeningSession(id, Calendar.getInstance().get(Calendar.HOUR_OF_DAY))
+                    }
+                }
+                listening?.playingChanged(isPlaying, player.currentPosition)
+            }
             _state.update { it.copy(isPlaying = isPlaying, error = null) }
             if (isPlaying) {
                 startProgressLoop()
@@ -65,6 +81,7 @@ class RoxiMusicController(
         }
 
         override fun onPlayerError(error: PlaybackException) {
+            listening = null
             _state.update {
                 it.copy(
                     isPlaying = false,
@@ -326,6 +343,7 @@ class RoxiMusicController(
     }
 
     fun stop() {
+        finishListening()
         progressJob?.cancel()
         progressJob = null
         activePlayer()?.stop()
@@ -333,6 +351,7 @@ class RoxiMusicController(
     }
 
     fun release() {
+        finishListening()
         persistNow()
         progressJob?.cancel()
         progressJob = null
@@ -344,7 +363,17 @@ class RoxiMusicController(
         fallbackPlayer = null
     }
 
+    private fun finishListening() {
+        val session = listening ?: return
+        listening = null
+        val player = activePlayer() ?: return
+        val seconds = session.finish(player.currentPosition) ?: return
+        val duration = player.duration.takeIf { it > 0L }?.div(1000L)
+        onListen(session.itemId, seconds, duration, session.hourOfDay)
+    }
+
     private fun handleTrackEnded() {
+        finishListening()
         val cur = _state.value
         if (cur.repeatMode == RepeatMode.ONE && cur.currentItem != null) {
             seekTo(0L)
@@ -371,6 +400,7 @@ class RoxiMusicController(
     }
 
     private fun startItem(item: ItemSummary, filePath: String, seekMs: Long) {
+        finishListening()
         val player = ensurePlayer()
         val metadata = MediaMetadata.Builder()
             .setTitle(item.name)
@@ -389,7 +419,6 @@ class RoxiMusicController(
         player.setPlaybackSpeed(_state.value.playbackSpeed)
         player.prepare()
         player.play()
-        onRecordPlay(item.id)
         persistNow()
         startProgressLoop()
     }

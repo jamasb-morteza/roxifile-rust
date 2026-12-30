@@ -151,11 +151,14 @@ async fn load_music_taste_status(owner: i64) -> laravel::Result<MusicTasteStatus
         })
         .collect::<laravel::Result<Vec<_>>>()?;
 
-    let personal_signal_count =
-        db::query!("SELECT count(*)::bigint FROM music_taste_pseudonymous_signals WHERE user_id = {owner}")
-            .scalar::<i64>()
-            .await?
-            .unwrap_or(0);
+    let personal_signal_count = db::query!(
+        "SELECT (SELECT count(*) FROM music_taste_pseudonymous_signals WHERE user_id = {owner})
+                + (SELECT count(*) FROM mobile_music_taste_signals s
+                   JOIN consent_records c ON c.id = s.consent_id WHERE c.user_id = {owner})"
+    )
+    .scalar::<i64>()
+    .await?
+    .unwrap_or(0);
     let aggregate_bucket_count = db::query!("SELECT count(*)::bigint FROM music_taste_aggregates")
         .scalar::<i64>()
         .await?
@@ -361,6 +364,12 @@ pub(crate) async fn get_consent_center(user: &User) -> laravel::Result<ConsentCe
 async fn apply_withdrawal_side_effects_tx(owner: i64, purpose_key: &str) -> laravel::Result<()> {
     match purpose_key {
         PURPOSE_MUSIC_TASTE_INSIGHTS => {
+            db::query!(
+                "DELETE FROM mobile_music_taste_signals s USING consent_records c
+                 WHERE c.id = s.consent_id AND c.user_id = {owner} AND c.purpose_key = {purpose_key}"
+            )
+            .delete()
+            .await?;
             db::query!("DELETE FROM music_taste_pseudonymous_signals WHERE user_id = {owner}")
                 .delete()
                 .await?;
@@ -580,7 +589,10 @@ pub(crate) async fn sync_music_taste_signals(user: &User) -> laravel::Result<Mus
            AND mt.source_kind <> 'protected'
            AND lower(COALESCE(mt.mime_type, '')) <> 'application/x-roxifile-encrypted'
            AND lower(mt.title) NOT LIKE '%.roxif'
-           AND (mt.file_id IS NULL OR (f.id IS NOT NULL AND f.deleted_at IS NULL AND t.protected_header IS NULL AND t.protected_metadata IS NULL))
+           AND (mt.file_id IS NULL OR (f.id IS NOT NULL AND f.deleted_at IS NULL
+                AND t.protected_header IS NULL AND t.protected_metadata IS NULL
+                AND lower(f.name) NOT LIKE '%.roxif'
+                AND lower(COALESCE(o.mime_type, '')) <> 'application/x-roxifile-encrypted'))
            AND (length(btrim(COALESCE(mt.genre, ''))) > 0 OR length(btrim(COALESCE(mt.artist, ''))) > 0)
          GROUP BY lower(btrim(COALESCE(mt.genre, ''))), lower(btrim(COALESCE(mt.artist, '')))
          ORDER BY total_plays DESC
@@ -616,6 +628,7 @@ pub(crate) async fn sync_music_taste_signals(user: &User) -> laravel::Result<Mus
     }
 
     db::transaction(async |_| {
+        lock_music_taste_consent(owner).await?;
         let existing_rows = db::query!(
             "SELECT genre, artist_normalized, play_weight
              FROM music_taste_pseudonymous_signals
@@ -691,6 +704,20 @@ pub(crate) async fn sync_music_taste_signals(user: &User) -> laravel::Result<Mus
     .await?;
 
     load_music_taste_status(owner).await
+}
+
+pub(crate) async fn lock_music_taste_consent(owner: i64) -> laravel::Result<i64> {
+    let purpose = PURPOSE_MUSIC_TASTE_INSIGHTS;
+    let version = current_policy_version(purpose);
+    db::query!(
+        "SELECT id FROM consent_records
+         WHERE user_id = {owner} AND purpose_key = {purpose} AND policy_version = {version}
+           AND state = 'granted'
+         FOR UPDATE"
+    )
+    .scalar::<i64>()
+    .await?
+    .ok_or_else(|| laravel::abort_with(403, "Grant music taste insights consent before syncing signals."))
 }
 
 pub(crate) async fn withdraw_music_taste_signals(user: &User) -> laravel::Result<MusicTasteStatus> {

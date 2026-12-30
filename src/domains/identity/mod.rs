@@ -18,3 +18,5 @@ mod console;
 pub(crate) use actions::administrators::{is_administrator, record_audit_event};
 pub(crate) use actions::api_tokens::resolve_bearer_token;
 pub use actions::consent::is_purpose_granted_for_version;
+pub(crate) use actions::consent::{current_policy_version, lock_music_taste_consent, withdraw_music_taste_signals};
+pub(crate) use dto::consent::PURPOSE_MUSIC_TASTE_INSIGHTS;

@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -138,6 +139,20 @@ CREATE TABLE IF NOT EXISTS remote_catalog_mirror (
     trashed INTEGER NOT NULL DEFAULT 0,
     updated_at_unix INTEGER NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS local_listening_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    item_id TEXT NOT NULL REFERENCES local_items(id) ON DELETE CASCADE,
+    listened_secs INTEGER NOT NULL CHECK(listened_secs >= 0),
+    duration_secs INTEGER,
+    completed INTEGER NOT NULL DEFAULT 0,
+    skipped_early INTEGER NOT NULL DEFAULT 0,
+    hour_of_day INTEGER NOT NULL CHECK(hour_of_day BETWEEN 0 AND 23),
+    played_at_unix INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS local_listening_events_item_idx
+    ON local_listening_events(item_id, played_at_unix DESC);
 "#;
 
 pub(crate) fn now_unix() -> i64 {
@@ -365,6 +380,22 @@ pub struct PlaybackSyncDecision {
     pub revision: i64,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ListeningEventResult {
+    pub item_id: String,
+    pub completed: bool,
+    pub skipped_early: bool,
+    pub total_plays: u64,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct ItemListeningStats {
+    pub completed_count: u64,
+    pub early_skip_count: u64,
+    pub last_played_at_unix: Option<i64>,
+    pub hour_completed_counts: [u64; 4],
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum OfflineAssetKind {
@@ -461,6 +492,11 @@ const ITEM_COLUMNS: &str = "id, drive_id, folder_id, kind, name, mime_type, size
     is_protected, protected_header_b64, protected_metadata_json, remote_locator_json, \
     favorite, rating, play_count, duration_secs, artist, album, captured_at_unix, \
     created_at_unix, updated_at_unix, trashed_at_unix";
+
+const RECOMMENDABLE_AUDIO: &str = "kind = 'audio' AND is_protected = 0 AND trashed_at_unix IS NULL
+    AND protected_header_b64 IS NULL AND protected_metadata_json IS NULL
+    AND lower(trim(mime_type)) NOT LIKE 'application/x-roxifile-encrypted%'
+    AND lower(trim(name)) NOT LIKE '%.roxif'";
 
 pub struct MobileCatalog {
     conn: Connection,
@@ -1287,6 +1323,115 @@ impl MobileCatalog {
             params![revision, now_unix(), clean_label],
         )?;
         Ok(())
+    }
+
+    pub fn record_listening_event(
+        &self,
+        item_id: &str,
+        listened_secs: u64,
+        duration_secs: Option<u64>,
+        hour_of_day: u8,
+        played_at_unix: Option<i64>,
+    ) -> MobileResult<ListeningEventResult> {
+        validate_id(item_id, "item_id")?;
+        if hour_of_day > 23 {
+            return Err(MobileCoreError::InvalidInput(
+                "hour_of_day must be between 0 and 23".to_owned(),
+            ));
+        }
+        let completed = duration_secs.is_some_and(|d| d > 0 && u128::from(listened_secs) * 100 >= u128::from(d) * 85);
+        let skipped_early = listened_secs < 3 && !completed;
+        let ts = played_at_unix.unwrap_or_else(now_unix);
+        let listened_i64 = to_sql_i64(listened_secs, "listened_secs")?;
+        let duration_i64 = duration_secs.map(|d| to_sql_i64(d, "duration_secs")).transpose()?;
+
+        let tx = self.conn.unchecked_transaction()?;
+        let sql = format!(
+            "UPDATE local_items SET play_count = play_count + ?1, updated_at_unix = ?2
+             WHERE id = ?3 AND {RECOMMENDABLE_AUDIO} RETURNING play_count"
+        );
+        let total_plays: i64 = tx
+            .query_row(&sql, params![!skipped_early, ts, item_id], |r| r.get(0))
+            .optional()?
+            .ok_or_else(|| MobileCoreError::NotFound("No eligible audio item".to_owned()))?;
+        tx.execute(
+            "INSERT INTO local_listening_events (
+                item_id, listened_secs, duration_secs, completed, skipped_early, hour_of_day, played_at_unix
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![
+                item_id,
+                listened_i64,
+                duration_i64,
+                completed,
+                skipped_early,
+                hour_of_day,
+                ts
+            ],
+        )?;
+        tx.commit()?;
+
+        Ok(ListeningEventResult {
+            item_id: item_id.to_owned(),
+            completed,
+            skipped_early,
+            total_plays: total_plays as u64,
+        })
+    }
+
+    pub(crate) fn load_audio_listening_stats(&self) -> MobileResult<HashMap<String, ItemListeningStats>> {
+        let sql = format!(
+            "SELECT item_id, sum(completed), sum(skipped_early), max(played_at_unix),
+                    sum(completed AND hour_of_day BETWEEN 5 AND 11),
+                    sum(completed AND hour_of_day BETWEEN 12 AND 16),
+                    sum(completed AND hour_of_day BETWEEN 17 AND 21),
+                    sum(completed AND (hour_of_day < 5 OR hour_of_day > 21))
+             FROM local_listening_events
+             WHERE item_id IN (SELECT id FROM local_items WHERE {RECOMMENDABLE_AUDIO})
+             GROUP BY item_id"
+        );
+        let mut stmt = self.conn.prepare(&sql)?;
+        let rows = stmt.query_map([], |r| {
+            Ok((
+                r.get(0)?,
+                ItemListeningStats {
+                    completed_count: r.get::<_, i64>(1)? as u64,
+                    early_skip_count: r.get::<_, i64>(2)? as u64,
+                    last_played_at_unix: r.get(3)?,
+                    hour_completed_counts: [
+                        r.get::<_, i64>(4)? as u64,
+                        r.get::<_, i64>(5)? as u64,
+                        r.get::<_, i64>(6)? as u64,
+                        r.get::<_, i64>(7)? as u64,
+                    ],
+                },
+            ))
+        })?;
+        rows.collect::<Result<_, _>>().map_err(Into::into)
+    }
+
+    pub(crate) fn audio_tags(&self) -> MobileResult<HashMap<String, Vec<String>>> {
+        let sql = format!(
+            "SELECT item_id, tag FROM local_item_tags
+             WHERE item_id IN (SELECT id FROM local_items WHERE {RECOMMENDABLE_AUDIO})
+             ORDER BY item_id, tag"
+        );
+        let mut stmt = self.conn.prepare(&sql)?;
+        let mut rows = stmt.query([])?;
+        let mut tags = HashMap::<String, Vec<String>>::new();
+        while let Some(row) = rows.next()? {
+            tags.entry(row.get(0)?).or_default().push(row.get(1)?);
+        }
+        Ok(tags)
+    }
+
+    pub(crate) fn list_non_protected_audio_items(&self) -> MobileResult<Vec<LocalItemRecord>> {
+        let sql = format!(
+            "SELECT {ITEM_COLUMNS} FROM local_items WHERE {RECOMMENDABLE_AUDIO}
+             ORDER BY updated_at_unix DESC, id ASC"
+        );
+        let mut stmt = self.conn.prepare(&sql)?;
+        let rows = stmt.query_map([], map_item)?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
     }
 
     pub(crate) fn upsert_cache_entry(&self, entry: &OfflineCacheEntry) -> MobileResult<()> {

@@ -10,9 +10,9 @@ use roxifile_mesh_core::power::DevicePowerState;
 use crate::MobileCore;
 use crate::budget::{MobilePlatform, MobileWorkload};
 use crate::catalog::{
-    LocalDriveKind, LocalDriveRecord, LocalFolderRecord, LocalItemKind, LocalItemRecord, LocalPlaylistRecord,
-    OfflineAssetKind, OfflineCacheEntry, PlaybackStateRecord, PlaybackSyncAction, PlaybackSyncDecision,
-    RemoteSyncChange, ServerLinkRecord, SyncApplySummary, SyncCursorRecord,
+    ListeningEventResult, LocalDriveKind, LocalDriveRecord, LocalFolderRecord, LocalItemKind, LocalItemRecord,
+    LocalPlaylistRecord, OfflineAssetKind, OfflineCacheEntry, PlaybackStateRecord, PlaybackSyncAction,
+    PlaybackSyncDecision, RemoteSyncChange, ServerLinkRecord, SyncApplySummary, SyncCursorRecord, now_unix,
 };
 use crate::error::MobileCoreError;
 use crate::lan_p2p::{
@@ -20,6 +20,11 @@ use crate::lan_p2p::{
 };
 use crate::mtproto::{MOBILE_DEVICE_MODEL, MobileProxyRoute};
 use crate::offline_cache::{CacheUsage, ReconcileReport};
+use crate::recommendations::{
+    OnDeviceMix, PseudonymousTasteSignal, RecommendedTrack,
+    build_pseudonymous_taste_signals as core_build_pseudonymous_taste_signals,
+    compute_on_device_mixes as core_compute_on_device_mixes,
+};
 use crate::sharing::{
     ChannelReferenceTarget, ShareDeliveryContext, ShareDeliveryPath, ShareDeliveryPlan, SharePathOption,
     build_channel_reference_uri as core_build_channel_reference_uri,
@@ -1239,6 +1244,47 @@ impl MobileCoreHandle {
         Ok(())
     }
 
+    pub fn record_listening_event(
+        &self,
+        item_id: String,
+        listened_secs: u64,
+        duration_secs: Option<u64>,
+        hour_of_day: u8,
+    ) -> Result<FfiListeningEventResult, FfiError> {
+        let core = self.lock()?;
+        Ok(core
+            .catalog
+            .record_listening_event(&item_id, listened_secs, duration_secs, hour_of_day, None)?
+            .into())
+    }
+
+    pub fn compute_on_device_mixes(
+        &self,
+        current_hour: u8,
+        limit_per_mix: u32,
+    ) -> Result<Vec<FfiOnDeviceMix>, FfiError> {
+        let core = self.lock()?;
+        Ok(
+            core_compute_on_device_mixes(&core.catalog, current_hour, now_unix(), limit_per_mix as usize)?
+                .into_iter()
+                .map(Into::into)
+                .collect(),
+        )
+    }
+
+    pub fn build_pseudonymous_taste_signals(
+        &self,
+        max_signals: u32,
+    ) -> Result<Vec<FfiPseudonymousTasteSignal>, FfiError> {
+        let core = self.lock()?;
+        Ok(
+            core_build_pseudonymous_taste_signals(&core.catalog, max_signals as usize)?
+                .into_iter()
+                .map(Into::into)
+                .collect(),
+        )
+    }
+
     pub fn check_workload(&self, workload: FfiWorkload, state: FfiPowerState) -> Result<(), FfiError> {
         let core = self.lock()?;
         core.budget
@@ -1632,4 +1678,86 @@ pub fn build_channel_reference_uri(peer: String, message_id: i64, title: Option<
 #[uniffi::export]
 pub fn parse_channel_reference_uri(uri: String) -> Result<FfiChannelReferenceTarget, FfiError> {
     Ok(core_parse_channel_reference_uri(&uri)?.into())
+}
+
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct FfiListeningEventResult {
+    pub item_id: String,
+    pub completed: bool,
+    pub skipped_early: bool,
+    pub total_plays: u64,
+}
+
+impl From<ListeningEventResult> for FfiListeningEventResult {
+    fn from(r: ListeningEventResult) -> Self {
+        Self {
+            item_id: r.item_id,
+            completed: r.completed,
+            skipped_early: r.skipped_early,
+            total_plays: r.total_plays,
+        }
+    }
+}
+
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct FfiRecommendedTrack {
+    pub item_id: String,
+    pub name: String,
+    pub artist: Option<String>,
+    pub score_bp: i64,
+    pub reason_code: String,
+}
+
+impl From<RecommendedTrack> for FfiRecommendedTrack {
+    fn from(t: RecommendedTrack) -> Self {
+        Self {
+            item_id: t.item_id,
+            name: t.name,
+            artist: t.artist,
+            score_bp: t.score_bp,
+            reason_code: t.reason_code,
+        }
+    }
+}
+
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct FfiOnDeviceMix {
+    pub id: String,
+    pub kind: String,
+    pub title_en: String,
+    pub title_fa: String,
+    pub subtitle_en: String,
+    pub subtitle_fa: String,
+    pub tracks: Vec<FfiRecommendedTrack>,
+}
+
+impl From<OnDeviceMix> for FfiOnDeviceMix {
+    fn from(m: OnDeviceMix) -> Self {
+        Self {
+            id: m.id,
+            kind: m.kind,
+            title_en: m.title_en,
+            title_fa: m.title_fa,
+            subtitle_en: m.subtitle_en,
+            subtitle_fa: m.subtitle_fa,
+            tracks: m.tracks.into_iter().map(Into::into).collect(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct FfiPseudonymousTasteSignal {
+    pub fingerprint_hex: String,
+    pub play_weight: u32,
+    pub completion_ratio_bp: u16,
+}
+
+impl From<PseudonymousTasteSignal> for FfiPseudonymousTasteSignal {
+    fn from(s: PseudonymousTasteSignal) -> Self {
+        Self {
+            fingerprint_hex: s.fingerprint_hex,
+            play_weight: s.play_weight,
+            completion_ratio_bp: s.completion_ratio_bp,
+        }
+    }
 }

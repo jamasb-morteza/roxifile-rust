@@ -7,6 +7,7 @@ pub mod ffi;
 pub mod lan_p2p;
 pub mod mtproto;
 pub mod offline_cache;
+pub mod recommendations;
 pub mod sharing;
 pub mod vault;
 

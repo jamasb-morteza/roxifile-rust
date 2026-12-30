@@ -46,6 +46,7 @@ import com.roxifile.mobile.core.DriveKind
 import com.roxifile.mobile.core.DriveSummary
 import com.roxifile.mobile.core.FolderSummary
 import com.roxifile.mobile.core.ItemSummary
+import com.roxifile.mobile.core.OnDeviceMixSummary
 import com.roxifile.mobile.core.PlaylistSummary
 import com.roxifile.mobile.core.ProxyCheckResult
 import com.roxifile.mobile.gallery.CameraBackupPolicy
@@ -165,6 +166,10 @@ fun RoxiFileApp(
     onToggleFollowPlaylist: (String) -> Unit,
     onToggleLikePlaylist: (String) -> Unit,
     onAddPlaylistCollaborator: (String, String) -> Unit,
+    onRefreshOnDeviceMixes: () -> Unit,
+    onPlayRecommendedMix: (OnDeviceMixSummary) -> Unit,
+    onSyncTasteSignals: () -> Unit,
+    onWithdrawTasteSignals: () -> Unit,
     onConsumeSnackbar: () -> Unit,
     onLanStartReceive: () -> Unit,
     onLanStopReceive: () -> Unit,
@@ -388,6 +393,10 @@ fun RoxiFileApp(
                             onToggleFollowPlaylist = onToggleFollowPlaylist,
                             onToggleLikePlaylist = onToggleLikePlaylist,
                             onAddPlaylistCollaborator = onAddPlaylistCollaborator,
+                            onRefreshOnDeviceMixes = onRefreshOnDeviceMixes,
+                            onPlayRecommendedMix = onPlayRecommendedMix,
+                            onSyncTasteSignals = onSyncTasteSignals,
+                            onWithdrawTasteSignals = onWithdrawTasteSignals,
                         )
                         AppDestination.GALLERY -> GalleryScreen(
                             state = state,

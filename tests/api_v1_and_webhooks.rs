@@ -878,6 +878,23 @@ async fn bearer_api_v1_sharing_workspaces_playlists_and_playback_sync_end_to_end
         .await
         .assert_ok();
 
+    // A public playlist stops being eligible for recommendations if a protected track is added.
+    app.get("/api/v1/media/recommendations")
+        .header("authorization", &peer_bearer)
+        .await
+        .assert_ok()
+        .assert_json_count_at("curator_playlists", 1);
+    app.post(format!("/api/v1/media/playlists/{pl_id}/tracks"))
+        .header("authorization", &owner_bearer)
+        .json(json!({"op":"add","track_ids":[protected_track_id]}))
+        .await
+        .assert_ok();
+    app.get("/api/v1/media/recommendations")
+        .header("authorization", &peer_bearer)
+        .await
+        .assert_ok()
+        .assert_json_count_at("curator_playlists", 0);
+
     // Cross-device playback-resume sync: empty -> rev 1 -> rev 2 -> stale rev 1 (409) -> protected track (422).
     let pb0 = app
         .get("/api/v1/sync/playback")
@@ -935,5 +952,213 @@ async fn bearer_api_v1_sharing_workspaces_playlists_and_playback_sync_end_to_end
         .await
         .assert_status(422);
 
+    Ok(())
+}
+
+#[laravel::test]
+async fn bearer_api_v1_three_layer_music_recommendations_enforce_consent_and_protect_roxif001(
+    app: Application,
+) -> laravel::Result<()> {
+    let listener = User::factory().create().await?;
+    let curator = User::factory().create().await?;
+
+    let l_tok = app
+        .post("/account/api-tokens")
+        .acting_as(&listener)
+        .json(json!({ "name": "Rec Token", "scopes": ["media:read", "media:write"] }))
+        .await;
+    l_tok.assert_created();
+    let listener_bearer = format!("Bearer {}", l_tok.json()["plain_text_token"].as_str().unwrap());
+
+    let ro_tok = app
+        .post("/account/api-tokens")
+        .acting_as(&listener)
+        .json(json!({ "name": "Rec RO", "scopes": ["media:read"] }))
+        .await;
+    ro_tok.assert_created();
+    let ro_bearer = format!("Bearer {}", ro_tok.json()["plain_text_token"].as_str().unwrap());
+
+    // Seed public curator playlist (Layer 3 must work even with taste consent OFF — zero privacy penalty).
+    let pl = app
+        .post("/media/playlists")
+        .acting_as(&curator)
+        .json(json!({
+            "name": "Ambient Horizons",
+            "description": "Public ambient curation",
+            "visibility": "public",
+            "collaborative": false,
+            "allow_contributor_copy": true
+        }))
+        .await;
+    pl.assert_created();
+
+    // Verify OpenAPI advertises the recommendation routes.
+    let spec = app.get("/api/v1/openapi.json").await;
+    spec.assert_ok();
+    assert!(spec.json()["paths"].get("/media/recommendations").is_some());
+    assert!(
+        spec.json()["paths"]
+            .get("/media/recommendations/taste-signals")
+            .is_some()
+    );
+
+    let read = "/api/v1/media/recommendations";
+    let write = "/api/v1/media/recommendations/taste-signals";
+    let consent = "/account/consent-center/purposes/music_taste_insights";
+    let signal = |label: &str| {
+        json!({
+            "fingerprint_hex": roxifile_core::music::taste_fingerprint(label),
+            "play_weight": 5, "completion_ratio_bp": 9500
+        })
+    };
+    let payload = json!({"signals": [signal("ambient")]});
+    app.get(read).await.assert_status(401);
+    app.post(write).json(&payload).await.assert_status(401);
+    app.delete(write).await.assert_status(401);
+    app.post(write)
+        .header("authorization", &ro_bearer)
+        .json(&payload)
+        .await
+        .assert_status(403);
+    app.delete(write)
+        .header("authorization", &ro_bearer)
+        .await
+        .assert_status(403);
+    app.post("/media/playlists")
+        .acting_as(&curator)
+        .json(json!({"name":"Private collection","visibility":"private"}))
+        .await
+        .assert_created();
+    let off = app.get(read).header("authorization", &listener_bearer).await;
+    off.assert_ok()
+        .assert_json_count_at("collaborative_clusters", 0)
+        .assert_json_count_at("curator_playlists", 1);
+    assert_eq!(off.json()["taste_consent_granted"], false);
+    assert_eq!(off.json()["curator_playlists"][0]["match_score"], 0);
+    app.post(write)
+        .header("authorization", &listener_bearer)
+        .json(&payload)
+        .await
+        .assert_status(403);
+    app.put(consent)
+        .acting_as(&listener)
+        .json(json!({"granted":true,"policy_version":1}))
+        .await
+        .assert_ok();
+
+    for bad in [
+        json!([]),
+        json!([{"fingerprint_hex":"secret.roxif","play_weight":1,"completion_ratio_bp":1000}]),
+        json!([{"genre":"private tag","artist_normalized":"private@example.org","play_weight":1,"completion_ratio_bp":0}]),
+        json!([signal("ambient"), signal("ambient")]),
+        json!([{"fingerprint_hex":"a".repeat(64),"play_weight":0,"completion_ratio_bp":1}]),
+        json!([{"fingerprint_hex":"a".repeat(64),"play_weight":1,"completion_ratio_bp":10001}]),
+    ] {
+        app.post(write)
+            .header("authorization", &listener_bearer)
+            .json(json!({"signals":bad}))
+            .await
+            .assert_status(422);
+    }
+
+    for _ in 0..2 {
+        let synced = app
+            .post(write)
+            .header("authorization", &listener_bearer)
+            .json(&payload)
+            .await;
+        synced.assert_ok();
+        assert_eq!(synced.json(), json!({"consent_granted":true,"signal_count":1}));
+    }
+    let mine = app.get(read).header("authorization", &ro_bearer).await;
+    mine.assert_ok().assert_json_count_at("collaborative_clusters", 0);
+    assert_eq!(mine.json()["taste_signal_count"], 1);
+    assert_eq!(mine.json()["curator_playlists"][0]["match_score"], 50);
+    assert!(!mine.text().contains("fingerprint_hex"));
+
+    let withdrawn = app.delete(write).header("authorization", &listener_bearer).await;
+    withdrawn.assert_ok();
+    assert_eq!(withdrawn.json(), json!({"consent_granted":false,"signal_count":0}));
+    app.post(write)
+        .header("authorization", &listener_bearer)
+        .json(&payload)
+        .await
+        .assert_status(403);
+    let after = app.get(read).header("authorization", &listener_bearer).await;
+    after.assert_ok().assert_json_count_at("curator_playlists", 1);
+    assert_eq!(after.json()["taste_consent_granted"], false);
+    assert_eq!(after.json()["curator_playlists"][0]["match_score"], 0);
+    app.assert_database_count("mobile_music_taste_signals", 0).await;
+    Ok(())
+}
+
+#[laravel::test]
+async fn mobile_music_matches_only_public_interests_shared_by_three_active_peers(
+    app: Application,
+) -> laravel::Result<()> {
+    let path = "/api/v1/media/recommendations";
+    let consent = "/account/consent-center/purposes/music_taste_insights";
+    let mut listeners = Vec::new();
+    for index in 0..4 {
+        let user = User::factory().create().await?;
+        app.put(consent)
+            .acting_as(&user)
+            .json(json!({"granted":true}))
+            .await
+            .assert_ok();
+        let token = app
+            .post("/account/api-tokens")
+            .acting_as(&user)
+            .json(json!({"name":"Mobile", "scopes":["media:read","media:write"]}))
+            .await;
+        token.assert_created();
+        let bearer = format!("Bearer {}", token.json()["plain_text_token"].as_str().unwrap());
+        let mut labels = vec!["ambient", "house"];
+        if index != 0 {
+            labels.extend(["jazz", "private label"]);
+        }
+        let signals: Vec<_> = labels
+            .iter()
+            .map(|label| {
+                json!({
+                    "fingerprint_hex":roxifile_core::music::taste_fingerprint(label),
+                    "play_weight":2, "completion_ratio_bp":0
+                })
+            })
+            .collect();
+        app.post(format!("{path}/taste-signals"))
+            .header("authorization", &bearer)
+            .json(json!({"signals":signals}))
+            .await
+            .assert_ok();
+        listeners.push((user, bearer));
+    }
+    let (listener, bearer) = &listeners[0];
+    app.post("/media/playlists")
+        .acting_as(listener)
+        .json(json!({"name":"Jazz club","visibility":"public"}))
+        .await
+        .assert_created();
+    let response = app.get(path).header("authorization", bearer).await;
+    response.assert_ok().assert_json_count_at("collaborative_clusters", 1);
+    assert_eq!(
+        response.json()["collaborative_clusters"][0],
+        json!({"label":"Jazz","contributor_count":3})
+    );
+    assert_eq!(response.json()["curator_playlists"][0]["match_score"], 25);
+    for (peer, _) in &listeners[1..] {
+        assert!(!response.text().contains(&peer.email));
+        assert!(!response.text().contains(&peer.name));
+    }
+    app.put(consent)
+        .acting_as(&listeners[1].0)
+        .json(json!({"granted":false}))
+        .await
+        .assert_ok();
+    let after = app.get(path).header("authorization", bearer).await;
+    after.assert_ok().assert_json_count_at("collaborative_clusters", 0);
+    assert_eq!(after.json()["taste_signal_count"], 2);
+    assert_eq!(after.json()["curator_playlists"][0]["match_score"], 0);
+    app.assert_database_count("mobile_music_taste_signals", 10).await;
     Ok(())
 }

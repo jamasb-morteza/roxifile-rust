@@ -850,3 +850,139 @@ fn cross_device_sync_delta_playback_reconcile_and_clean_disconnect() {
     assert_eq!(handle.load_sync_cursor().expect("cursor after").catalog_cursor_unix, 0);
     assert_eq!(handle.list_drives().expect("local drives intact").len(), 1);
 }
+
+#[test]
+fn three_layer_on_device_mixes_and_pseudonymous_taste_signals_exclude_protected() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let handle = MobileCoreHandle::open(
+        dir.path().to_string_lossy().into_owned(),
+        64 * 1024 * 1024,
+        FfiPlatform::Android,
+    )
+    .expect("open core");
+
+    handle
+        .upsert_drive(FfiDrive {
+            id: "drv_music".to_owned(),
+            kind: FfiDriveKind::LocalFolder,
+            label: "Music".to_owned(),
+            session_label: "RoxiFile Mobile".to_owned(),
+            keystore_alias: "alias_music".to_owned(),
+            telegram_peer_id: None,
+            proxy_url: None,
+            enabled: true,
+            created_at_unix: 100,
+            updated_at_unix: 100,
+        })
+        .expect("drive");
+
+    let mk_audio = |id: &str, name: &str, artist: &str, fav: bool, rating: Option<u8>, prot: bool| FfiItem {
+        id: id.to_owned(),
+        drive_id: "drv_music".to_owned(),
+        folder_id: None,
+        kind: FfiItemKind::Audio,
+        name: name.to_owned(),
+        mime_type: if prot {
+            "application/x-roxifile-encrypted".to_owned()
+        } else {
+            "audio/mpeg".to_owned()
+        },
+        size_bytes: 1_024,
+        sha256_hex: "aa".repeat(32),
+        is_protected: prot,
+        protected_header_b64: None,
+        protected_metadata_json: None,
+        remote_locator_json: None,
+        favorite: fav,
+        rating,
+        play_count: 0,
+        duration_secs: Some(200),
+        artist: Some(artist.to_owned()),
+        album: None,
+        captured_at_unix: None,
+        created_at_unix: 100,
+        updated_at_unix: 100,
+        trashed_at_unix: None,
+    };
+
+    handle
+        .upsert_item(mk_audio("t_fav", "Amber.mp3", "Tycho", true, Some(5), false))
+        .expect("fav");
+    handle
+        .upsert_item(mk_audio("t_skip", "Noise.mp3", "Random", false, Some(2), false))
+        .expect("skip");
+    handle
+        .upsert_item(mk_audio("t_prot", "secret.roxif", "Hidden", true, Some(5), true))
+        .expect("prot");
+    handle
+        .set_item_tags("t_fav".to_owned(), vec!["Ambient".to_owned()])
+        .expect("tag fav");
+    handle
+        .set_item_tags("t_prot".to_owned(), vec!["SecretTag".to_owned()])
+        .expect("tag prot");
+
+    for (id, name, mime, header, meta) in [
+        ("hidden_header", "normal.mp3", "audio/mpeg", Some("header"), None),
+        ("hidden_meta", "normal.mp3", "audio/mpeg", None, Some("{}")),
+        ("hidden_ext", "audio.ROXIF", "audio/mpeg", None, None),
+        (
+            "hidden_mime",
+            "normal.mp3",
+            "application/x-roxifile-encrypted",
+            None,
+            None,
+        ),
+    ] {
+        let mut item = mk_audio(id, name, "Private", true, Some(5), false);
+        item.protected_header_b64 = header.map(String::from);
+        item.protected_metadata_json = meta.map(String::from);
+        item.mime_type = mime.to_owned();
+        item.play_count = 10;
+        handle.upsert_item(item).expect("register protected variant");
+        assert!(handle.record_listening_event(id.into(), 200, Some(200), 12).is_err());
+    }
+    handle
+        .upsert_item(mk_audio("unplayed", "Other.mp3", "Unplayed", false, None, false))
+        .unwrap();
+    handle
+        .set_item_tags("t_fav".into(), vec!["Ambient".into(), "Private label".into()])
+        .unwrap();
+    assert!(handle.build_pseudonymous_taste_signals(20).unwrap().is_empty());
+    let ev_done = handle
+        .record_listening_event("t_fav".to_owned(), 170, Some(200), 21)
+        .expect("done");
+    assert!(ev_done.completed);
+    assert!(!ev_done.skipped_early);
+
+    let ev_skip = handle
+        .record_listening_event("t_skip".to_owned(), 1, Some(200), 21)
+        .expect("skip");
+    assert!(!ev_skip.completed);
+    assert!(ev_skip.skipped_early);
+
+    let mixes = handle.compute_on_device_mixes(21, 10).expect("mixes");
+    assert!(mixes.len() >= 2);
+    let roxi_mix = mixes.iter().find(|m| m.kind == "roxi_mix").expect("roxi mix");
+    assert_eq!(roxi_mix.tracks[0].item_id, "t_fav");
+    assert!(!roxi_mix.tracks.iter().any(|t| t.item_id == "t_prot"));
+
+    let signals = handle.build_pseudonymous_taste_signals(20).expect("signals");
+    assert_eq!(signals.len(), 2);
+    assert_eq!(ev_skip.total_plays, 0);
+    assert_eq!(ev_done.total_plays, 1);
+    assert_eq!(roxi_mix.tracks.len(), 3);
+    assert_eq!(mixes[1].tracks[0].reason_code, "time_bucket_match");
+    for label in ["Ambient", "Tycho"] {
+        let key = roxifile_core::music::taste_fingerprint(label);
+        let signal = signals.iter().find(|s| s.fingerprint_hex == key).unwrap();
+        assert_eq!(signal.completion_ratio_bp, 10_000);
+        assert_eq!(signal.play_weight, 1);
+    }
+    let partial = handle.record_listening_event("t_fav".into(), 3, Some(200), 22).unwrap();
+    assert!(!partial.completed && !partial.skipped_early);
+    assert_eq!(partial.total_plays, 2);
+    assert_eq!(
+        handle.build_pseudonymous_taste_signals(1).unwrap()[0].completion_ratio_bp,
+        5000
+    );
+}

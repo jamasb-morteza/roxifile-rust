@@ -49,6 +49,15 @@ This Android project pairs a native **Kotlin + Jetpack Compose + Material 3 + Me
    file requests, workspaces (roles/invites/comments/unread), and E2EE grants. `MusicScreen` adds
    `Discover`, cloud collaborative playlists, follow/like toggles, and `Copy OK` indicators;
    `SettingsScreen` adds revision-fenced cross-device catalog & playback-resume sync.
+9. **Music recommendations (`ROXI-MOBILE.14`):** Music → Discover computes Roxi Mix, time-of-day
+   picks and forgotten favorites on the device. Playback records completions at 85% and early
+   skips below three seconds. Seeking and resuming do not credit the skipped time.
+   A linked account can browse public playlists with sharing off. To opt in, enable music taste
+   insights in the web Consent Center and tap Sync Taste. Each manual sync replaces the account's
+   mobile snapshot with up to 30 artist and recognized genre fingerprints plus play counts and
+   completion rates. Fingerprints can be matched against known labels. Withdraw revokes consent
+   for the account and clears personal signals. Disconnect keeps local mixes and does not revoke
+   consent. See the [API contract](../../docs/API.md#mobile-music-recommendations-roxi-mobile14).
 
 ## Building APKs & Running Tests
 

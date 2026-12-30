@@ -4,6 +4,7 @@ import com.roxifile.mobile.core.CacheSummary
 import com.roxifile.mobile.core.DriveSummary
 import com.roxifile.mobile.core.FolderSummary
 import com.roxifile.mobile.core.ItemSummary
+import com.roxifile.mobile.core.OnDeviceMixSummary
 import com.roxifile.mobile.core.PlaylistSummary
 import com.roxifile.mobile.core.ServerLinkSummary
 import com.roxifile.mobile.core.ShareDeliveryPlanSummary
@@ -12,6 +13,7 @@ import com.roxifile.mobile.i18n.AppLanguage
 import com.roxifile.mobile.i18n.AppThemeMode
 import com.roxifile.mobile.media.MusicPlayerUiState
 import com.roxifile.mobile.server.CloudPlaylistSummary
+import com.roxifile.mobile.server.CloudRecommendationsResponse
 import com.roxifile.mobile.server.EncryptedGrantLists
 import com.roxifile.mobile.server.FileRequestSummary
 import com.roxifile.mobile.server.IncomingShareSummary
@@ -146,6 +148,14 @@ data class CrossDeviceSyncUiState(
     val lastStatus: String? = null,
 )
 
+data class RecommendationsUiState(
+    val loading: Boolean = false,
+    val syncingTaste: Boolean = false,
+    val onDeviceMixes: List<OnDeviceMixSummary> = emptyList(),
+    val cloudRecommendations: CloudRecommendationsResponse? = null,
+    val lastStatus: String? = null,
+)
+
 data class RoxiAppUiState(
     val initialized: Boolean = false,
     val busy: Boolean = false,
@@ -181,6 +191,7 @@ data class RoxiAppUiState(
     val sharingHub: SharingHubUiState = SharingHubUiState(),
     val cloudMusic: CloudMusicUiState = CloudMusicUiState(),
     val crossDeviceSync: CrossDeviceSyncUiState = CrossDeviceSyncUiState(),
+    val recommendations: RecommendationsUiState = RecommendationsUiState(),
     val musicPlayer: MusicPlayerUiState = MusicPlayerUiState(),
     val cameraBackup: CameraBackupPolicy = CameraBackupPolicy(),
     val vault: VaultUiState = VaultUiState(),

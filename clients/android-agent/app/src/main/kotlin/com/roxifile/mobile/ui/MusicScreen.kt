@@ -58,6 +58,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.roxifile.mobile.core.ItemSummary
+import com.roxifile.mobile.core.OnDeviceMixSummary
 import com.roxifile.mobile.core.PlaylistSummary
 import com.roxifile.mobile.i18n.AppLanguage
 import com.roxifile.mobile.i18n.AppStrings
@@ -92,8 +93,13 @@ fun MusicScreen(
     onToggleFollowPlaylist: (String) -> Unit,
     onToggleLikePlaylist: (String) -> Unit,
     onAddPlaylistCollaborator: (String, String) -> Unit,
+    onRefreshOnDeviceMixes: () -> Unit,
+    onPlayRecommendedMix: (OnDeviceMixSummary) -> Unit,
+    onSyncTasteSignals: () -> Unit,
+    onWithdrawTasteSignals: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val semantic = LocalRoxiSemanticColors.current
     var subTab by remember { mutableStateOf(MusicSubTab.TRACKS) }
     var showCreatePlaylistDialog by remember { mutableStateOf(false) }
     var saveQueueAsPlaylist by remember { mutableStateOf(false) }
@@ -145,6 +151,7 @@ fun MusicScreen(
                     selected = subTab == MusicSubTab.DISCOVER,
                     onClick = {
                         subTab = MusicSubTab.DISCOVER
+                        onRefreshOnDeviceMixes()
                         if (state.serverLink != null) onRefreshCloudMusic()
                     },
                     shape = SegmentedButtonDefaults.itemShape(2, 4),
@@ -283,7 +290,6 @@ fun MusicScreen(
                         var cloudVis by remember { mutableStateOf("public") }
                         var cloudCollab by remember { mutableStateOf(true) }
                         var collabEmail by remember { mutableStateOf("") }
-                        val semantic = LocalRoxiSemanticColors.current
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             HorizontalDivider()
                             Row(
@@ -376,6 +382,68 @@ fun MusicScreen(
             }
 
             MusicSubTab.DISCOVER -> {
+                val mixes = state.recommendations.onDeviceMixes
+                item {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Row(
+                            modifier = Modifier.weight(1f),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(strings.recOnDeviceTitle, modifier = Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+                            StatusPill(strings.recOnDeviceBadge, semantic.okBg, semantic.okFg)
+                        }
+                        IconButton(onClick = onRefreshOnDeviceMixes) {
+                            Icon(Icons.Outlined.Refresh, contentDescription = strings.settingsRefreshSnapshot)
+                        }
+                    }
+                }
+                if (mixes.isEmpty()) {
+                    item {
+                        Text(
+                            text = strings.recNoLocalMixesHint,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                } else {
+                    items(mixes, key = { "mix_${it.id}" }) { mix ->
+                        val title = if (state.language == AppLanguage.FA) mix.titleFa else mix.titleEn
+                        val subtitle = if (state.language == AppLanguage.FA) mix.subtitleFa else mix.subtitleEn
+                        RoxiCard {
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(title, modifier = Modifier.weight(1f), style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Button(onClick = { onPlayRecommendedMix(mix) }, enabled = mix.tracks.any { it.itemId in state.cachedItemIds }) {
+                                        Icon(Icons.Outlined.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(modifier = Modifier.size(4.dp))
+                                        Text(strings.recPlayMixAction)
+                                    }
+                                }
+                                Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                if (mix.tracks.none { it.itemId in state.cachedItemIds }) {
+                                    Text(strings.msgAudioNotCached, style = MaterialTheme.typography.labelSmall)
+                                }
+                                Text(
+                                    text = "${mix.tracks.size} · ${mix.tracks.take(3).joinToString(", ") { it.name }}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    }
+                }
+
                 if (state.serverLink == null) {
                     item {
                         EmptyStatePanel(
@@ -385,6 +453,111 @@ fun MusicScreen(
                         )
                     }
                 } else {
+                    val cloudRec = state.recommendations.cloudRecommendations
+                    item {
+                        RoxiCard {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(strings.recTasteGraphTitle, modifier = Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
+                                    StatusPill(
+                                        label = when (cloudRec?.tasteConsentGranted) {
+                                            true -> strings.recTasteConsentOn
+                                            false -> strings.recTasteConsentOff
+                                            null -> strings.recTasteUnknown
+                                        },
+                                        backgroundColor = if (cloudRec?.tasteConsentGranted == true) semantic.okBg else semantic.warnBg,
+                                        contentColor = if (cloudRec?.tasteConsentGranted == true) semantic.okFg else semantic.warnFg,
+                                    )
+                                }
+                                Text(
+                                    text = strings.recTasteDisclosure,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    val busy = state.recommendations.loading || state.recommendations.syncingTaste
+                                    if (cloudRec?.tasteConsentGranted == true) {
+                                        OutlinedButton(
+                                            onClick = onSyncTasteSignals,
+                                            enabled = !busy,
+                                            modifier = Modifier.weight(1f),
+                                        ) { Text(strings.recSyncTasteAction, maxLines = 1) }
+                                        OutlinedButton(
+                                            onClick = onWithdrawTasteSignals,
+                                            enabled = !busy,
+                                            modifier = Modifier.weight(1f),
+                                        ) { Text(strings.recWithdrawTasteAction, maxLines = 1) }
+                                    } else {
+                                        OutlinedButton(onClick = onRefreshCloudMusic, enabled = !busy) {
+                                            Icon(Icons.Outlined.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                                            Spacer(modifier = Modifier.size(4.dp))
+                                            Text(strings.settingsRefreshSnapshot)
+                                        }
+                                    }
+                                }
+                                state.recommendations.lastStatus?.let { status ->
+                                    Text(status, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                                if (cloudRec?.tasteConsentGranted == true && cloudRec.collaborativeClusters.isNotEmpty()) {
+                                    Text(
+                                        text = cloudRec.collaborativeClusters.take(4).joinToString(" · ") {
+                                            "${it.label} (${it.contributorCount})"
+                                        },
+                                        style = MaterialTheme.typography.bodySmall,
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    if (cloudRec != null && cloudRec.curatorPlaylists.isNotEmpty()) {
+                        item {
+                            Text(strings.recCuratedTitle, style = MaterialTheme.typography.titleMedium)
+                        }
+                        items(cloudRec.curatorPlaylists, key = { "cur_${it.playlist.id}" }) { cur ->
+                            val pl = cur.playlist
+                            val followed = pl.id in state.cloudMusic.followedIds
+                            val liked = pl.id in state.cloudMusic.likedIds
+                            RoxiCard {
+                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Text(pl.name, modifier = Modifier.weight(1f), style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        StatusPill("${strings.recMatchScorePrefix}: ${cur.matchScore}", semantic.okBg, semantic.okFg)
+                                    }
+                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        Text(
+                                            text = "${strings.recCuratorPrefix}: ${cur.curatorName}",
+                                            modifier = Modifier.weight(1f),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                        if (pl.trackCount > 0 && cur.copyAuthorizedTracks == pl.trackCount && pl.allowContributorCopy) {
+                                            StatusPill(strings.musicCopyAuthorizedBadge, semantic.okBg, semantic.okFg)
+                                        }
+                                    }
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        OutlinedButton(onClick = { onToggleFollowPlaylist(pl.id) }, modifier = Modifier.weight(1f)) {
+                                            Text("${if (followed) strings.musicUnfollowAction else strings.musicFollowAction} (${pl.followerCount})", maxLines = 1)
+                                        }
+                                        OutlinedButton(onClick = { onToggleLikePlaylist(pl.id) }, modifier = Modifier.weight(1f)) {
+                                            Text("${if (liked) strings.musicUnlikeAction else strings.musicLikeAction} (${pl.likeCount})", maxLines = 1)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
                     item {
                         var queryDraft by remember(state.cloudMusic.discoverQuery) { mutableStateOf(state.cloudMusic.discoverQuery) }
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -410,7 +583,6 @@ fun MusicScreen(
                         }
                     } else {
                         items(state.cloudMusic.discoveredPlaylists, key = { "disc_${it.id}" }) { pl ->
-                            val semantic = LocalRoxiSemanticColors.current
                             val followed = pl.id in state.cloudMusic.followedIds
                             val liked = pl.id in state.cloudMusic.likedIds
                             RoxiCard {

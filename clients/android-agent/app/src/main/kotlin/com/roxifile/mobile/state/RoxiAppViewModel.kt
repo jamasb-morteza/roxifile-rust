@@ -23,6 +23,7 @@ import com.roxifile.mobile.core.ItemKind
 import com.roxifile.mobile.core.ItemSummary
 import com.roxifile.mobile.core.LanReceiverSession
 import com.roxifile.mobile.core.MobileCoreGateway
+import com.roxifile.mobile.core.OnDeviceMixSummary
 import com.roxifile.mobile.core.PlaybackSyncDecisionAction
 import com.roxifile.mobile.core.PlaylistSummary
 import com.roxifile.mobile.core.ProxyCheckResult
@@ -45,11 +46,14 @@ import com.roxifile.mobile.server.ApiConflictException
 import com.roxifile.mobile.server.EncryptedGrantLists
 import com.roxifile.mobile.server.RoxiServerApiClient
 import com.roxifile.mobile.server.ServerCloudSnapshot
+import com.roxifile.mobile.server.TasteSignalSubmission
 import com.roxifile.mobile.vault.LocalVaultStore
 import com.roxifile.mobile.vault.VaultUnlockedSession
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -81,6 +85,7 @@ class RoxiAppController(
     initialThemeMode: AppThemeMode = AppThemeMode.SYSTEM,
     initialOnboardingCompleted: Boolean = false,
 ) {
+    private var recommendationJob: Job? = null
     private val _uiState = MutableStateFlow(
         RoxiAppUiState(
             language = initialLanguage,
@@ -119,10 +124,13 @@ class RoxiAppController(
                     gateway.searchItems("", null, ItemKind.VIDEO) +
                     protectedMedia
                 val playback = gateway.loadPlaybackState()
+                val mixes = runCatching {
+                    gateway.computeOnDeviceMixes(java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY), 15)
+                }.getOrDefault(emptyList())
                 val doneOnboarding = _uiState.value.onboardingCompleted || drives.isNotEmpty()
                 BootstrapData(
                     model, drives, secrets, usage, link, playlists, playlistCounts, wakeSecs,
-                    selectedId, folders, items, audio, cachedIds, media, playback, doneOnboarding,
+                    selectedId, folders, items, audio, cachedIds, media, playback, doneOnboarding, mixes,
                 )
             }
             val wasDone = _uiState.value.onboardingCompleted
@@ -144,6 +152,7 @@ class RoxiAppController(
                     allAudioItems = loaded.audio,
                     cachedItemIds = loaded.cachedIds,
                     allMediaItems = loaded.media,
+                    recommendations = it.recommendations.copy(onDeviceMixes = loaded.onDeviceMixes),
                     onboardingCompleted = loaded.onboardingCompleted,
                 )
             }
@@ -544,6 +553,7 @@ class RoxiAppController(
         snapshot: ServerCloudSnapshot,
     ) {
         val strings = stringsFor(_uiState.value.language)
+        recommendationJob?.cancel()
         scope.launch {
             withContext(ioDispatcher) {
                 try {
@@ -555,6 +565,7 @@ class RoxiAppController(
             }
             _uiState.update {
                 it.copy(
+                    recommendations = RecommendationsUiState(onDeviceMixes = it.recommendations.onDeviceMixes),
                     serverCloud = ServerCloudUiState(connecting = false, snapshot = snapshot, errorMessage = null),
                     snackbarMessage = strings.settingsConnectedSuccess,
                 )
@@ -564,6 +575,7 @@ class RoxiAppController(
     }
 
     fun disconnectServerLink() {
+        recommendationJob?.cancel()
         val strings = stringsFor(_uiState.value.language)
         scope.launch {
             withContext(ioDispatcher) {
@@ -580,6 +592,7 @@ class RoxiAppController(
                     sharingHub = SharingHubUiState(),
                     cloudMusic = CloudMusicUiState(),
                     crossDeviceSync = CrossDeviceSyncUiState(),
+                    recommendations = RecommendationsUiState(onDeviceMixes = it.recommendations.onDeviceMixes),
                     snackbarMessage = strings.settingsDisconnectSuccess,
                 )
             }
@@ -648,9 +661,9 @@ class RoxiAppController(
 
     // --- Mode B Sharing & Workspaces Hub (ROXI-MOBILE.12) ---
 
-    private fun withModeBToken(block: suspend (serverUrl: String, token: String) -> Unit) {
-        val link = _uiState.value.serverLink ?: return
-        scope.launch {
+    private fun withModeBToken(block: suspend (serverUrl: String, token: String) -> Unit): Job? {
+        val link = _uiState.value.serverLink ?: return null
+        return scope.launch {
             val tokenBytes = withContext(ioDispatcher) { readSecret(link.tokenKeystoreAlias) }
             if (tokenBytes == null) {
                 _uiState.update {
@@ -665,7 +678,7 @@ class RoxiAppController(
             }
             val token = String(tokenBytes, Charsets.UTF_8)
             tokenBytes.fill(0)
-            block(link.serverUrl, token)
+            if (link == _uiState.value.serverLink) block(link.serverUrl, token)
         }
     }
 
@@ -956,6 +969,7 @@ class RoxiAppController(
     // --- Cloud/Collaborative Playlists & Discover (ROXI-MOBILE.13) ---
 
     fun refreshCloudMusic() {
+        refreshCloudRecommendations()
         withModeBToken { serverUrl, token ->
             _uiState.update { it.copy(cloudMusic = it.cloudMusic.copy(busy = true, errorMessage = null)) }
             val res = withContext(ioDispatcher) {
@@ -971,6 +985,85 @@ class RoxiAppController(
                         discoveredPlaylists = res.second,
                     ),
                 )
+            }
+        }
+    }
+
+    // --- Three-Layer Music Recommendations (ROXI-MOBILE.14) ---
+
+    fun refreshOnDeviceMixes(hourOfDay: Int = java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY)) {
+        scope.launch {
+            val mixes = withContext(ioDispatcher) {
+                runCatching { gateway.computeOnDeviceMixes(hourOfDay, 15) }.getOrDefault(emptyList())
+            }
+            _uiState.update { it.copy(recommendations = it.recommendations.copy(onDeviceMixes = mixes)) }
+        }
+    }
+
+    fun refreshCloudRecommendations() {
+        if (_uiState.value.recommendations.syncingTaste) return
+        recommendationJob?.cancel()
+        recommendationJob = withModeBToken { serverUrl, token ->
+            _uiState.update { it.copy(recommendations = it.recommendations.copy(loading = true, lastStatus = null)) }
+            val result = withContext(ioDispatcher) { RoxiServerApiClient.fetchMediaRecommendations(serverUrl, token) }
+            _uiState.update {
+                it.copy(
+                    recommendations = it.recommendations.copy(
+                        loading = false,
+                        cloudRecommendations = result.getOrNull(),
+                        lastStatus = result.exceptionOrNull()?.message,
+                    ),
+                )
+            }
+        }
+    }
+
+    fun syncOptInTasteSignals() = updateTasteSignals(withdraw = false)
+
+    fun withdrawOptInTasteSignals() = updateTasteSignals(withdraw = true)
+
+    private fun updateTasteSignals(withdraw: Boolean) {
+        val strings = stringsFor(_uiState.value.language)
+        if (_uiState.value.recommendations.syncingTaste) return
+        recommendationJob?.cancel()
+        recommendationJob = withModeBToken { serverUrl, token ->
+            _uiState.update {
+                it.copy(recommendations = it.recommendations.copy(loading = false, syncingTaste = true, lastStatus = null))
+            }
+            val result = withContext(ioDispatcher) {
+                runCatching {
+                    if (withdraw) {
+                        val status = RoxiServerApiClient.withdrawTasteSignals(serverUrl, token).getOrThrow()
+                        check(!status.consentGranted && status.signalCount == 0L)
+                    } else {
+                        // A cached grant may already have been revoked on another device.
+                        val current = RoxiServerApiClient.fetchMediaRecommendations(serverUrl, token, 1).getOrThrow()
+                        check(current.tasteConsentGranted) { strings.recConsentRequired }
+                        ensureActive()
+                        val signals = gateway.buildPseudonymousTasteSignals(30).map {
+                            TasteSignalSubmission(it.fingerprintHex, it.playWeight, it.completionRatioBp)
+                        }
+                        check(signals.isNotEmpty()) { strings.recNoSignals }
+                        ensureActive()
+                        val status = RoxiServerApiClient.submitTasteSignals(serverUrl, token, signals).getOrThrow()
+                        check(status.consentGranted && status.signalCount == signals.size.toLong())
+                    }
+                }
+            }
+            val message = if (withdraw) strings.recTasteWithdrawnMsg else strings.recTasteSyncedMsg
+            _uiState.update {
+                it.copy(
+                    recommendations = it.recommendations.copy(
+                        syncingTaste = false,
+                        cloudRecommendations = null,
+                        lastStatus = result.exceptionOrNull()?.message ?: message,
+                    ),
+                    snackbarMessage = if (result.isSuccess) message else it.snackbarMessage,
+                )
+            }
+            if (result.isSuccess) {
+                recommendationJob = null
+                refreshCloudRecommendations()
             }
         }
     }
@@ -1310,6 +1403,7 @@ class RoxiAppController(
         val media: List<ItemSummary>,
         val playback: com.roxifile.mobile.core.PlaybackStateSummary?,
         val onboardingCompleted: Boolean,
+        val onDeviceMixes: List<OnDeviceMixSummary>,
     )
 
     private data class RefreshData(
@@ -1352,10 +1446,13 @@ class RoxiAppViewModel(application: Application) : AndroidViewModel(application)
         context = appContext,
         scope = viewModelScope,
         resolveLocalPath = { itemId -> gateway.verifyOfflineFile(UniFfiMobileCoreGateway.OFFLINE_SCOPE_LOCAL, itemId) },
-        onRecordPlay = { itemId ->
+        onListen = { itemId, seconds, duration, hour ->
             viewModelScope.launch(Dispatchers.IO) {
-                runCatching { gateway.recordItemPlay(itemId) }
-                controller.refreshCatalogState()
+                runCatching { gateway.recordListeningEvent(itemId, seconds, duration, hour) }
+                    .onSuccess {
+                        controller.refreshCatalogState()
+                        controller.refreshOnDeviceMixes()
+                    }
             }
         },
         onPersistPlaybackState = { itemId, posMs, queueIds ->
