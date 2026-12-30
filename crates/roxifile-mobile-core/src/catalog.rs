@@ -565,6 +565,13 @@ impl MobileCatalog {
         Ok(out)
     }
 
+    pub fn delete_folder(&self, folder_id: &str) -> MobileResult<bool> {
+        let affected = self
+            .conn
+            .execute("DELETE FROM local_folders WHERE id = ?1", params![folder_id])?;
+        Ok(affected > 0)
+    }
+
     pub fn upsert_item(&self, item: &LocalItemRecord) -> MobileResult<()> {
         validate_id(&item.id, "item.id")?;
         validate_id(&item.drive_id, "item.drive_id")?;
@@ -737,6 +744,43 @@ impl MobileCatalog {
             return Err(MobileCoreError::NotFound(format!("item {item_id}")));
         }
         Ok(())
+    }
+
+    pub fn rename_item(&self, item_id: &str, new_name: &str) -> MobileResult<()> {
+        let trimmed = new_name.trim();
+        if trimmed.is_empty() || trimmed.len() > 255 {
+            return Err(MobileCoreError::InvalidInput(
+                "item name must be between 1 and 255 bytes".to_owned(),
+            ));
+        }
+        let affected = self.conn.execute(
+            "UPDATE local_items SET name = ?1, updated_at_unix = ?2 WHERE id = ?3",
+            params![trimmed, now_unix(), item_id],
+        )?;
+        if affected == 0 {
+            return Err(MobileCoreError::NotFound(format!("item {item_id}")));
+        }
+        Ok(())
+    }
+
+    pub fn set_item_trashed(&self, item_id: &str, trashed: bool) -> MobileResult<()> {
+        let ts = now_unix();
+        let trashed_at = if trashed { Some(ts) } else { None };
+        let affected = self.conn.execute(
+            "UPDATE local_items SET trashed_at_unix = ?1, updated_at_unix = ?2 WHERE id = ?3",
+            params![trashed_at, ts, item_id],
+        )?;
+        if affected == 0 {
+            return Err(MobileCoreError::NotFound(format!("item {item_id}")));
+        }
+        Ok(())
+    }
+
+    pub fn delete_item(&self, item_id: &str) -> MobileResult<bool> {
+        let affected = self
+            .conn
+            .execute("DELETE FROM local_items WHERE id = ?1", params![item_id])?;
+        Ok(affected > 0)
     }
 
     pub fn set_item_rating(&self, item_id: &str, rating: Option<u8>) -> MobileResult<()> {

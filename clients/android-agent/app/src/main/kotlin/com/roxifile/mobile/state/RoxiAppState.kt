@@ -1,0 +1,95 @@
+package com.roxifile.mobile.state
+
+import com.roxifile.mobile.core.CacheSummary
+import com.roxifile.mobile.core.DriveSummary
+import com.roxifile.mobile.core.FolderSummary
+import com.roxifile.mobile.core.ItemSummary
+import com.roxifile.mobile.core.MiniPlayerState
+import com.roxifile.mobile.core.PlaylistSummary
+import com.roxifile.mobile.core.ServerLinkSummary
+import com.roxifile.mobile.i18n.AppLanguage
+import com.roxifile.mobile.i18n.AppThemeMode
+
+enum class AppDestination {
+    FILES,
+    MUSIC,
+    GALLERY,
+    DRIVES,
+    SETTINGS,
+}
+
+enum class DrivesSubTab {
+    DIRECT,
+    MESH,
+}
+
+enum class MeshBadgeTone {
+    OK,
+    WARN,
+    ERR,
+}
+
+data class MeshUiState(
+    val connected: Boolean = false,
+    val deviceName: String = "",
+    val serverUrl: String = "",
+    val serverInput: String = "",
+    val pairingCodeInput: String = "",
+    val deviceNameInput: String = "",
+    val showManualSetup: Boolean = false,
+    val showConnectCard: Boolean = true,
+    val wifiOnly: Boolean = true,
+    val sharedTreeUri: String? = null,
+    val sharedFolderLabel: String = "",
+    val onWifi: Boolean = false,
+    val batteryPercent: Int = 100,
+    val charging: Boolean = false,
+    val badgeText: String = "",
+    val badgeTone: MeshBadgeTone = MeshBadgeTone.WARN,
+    val bannerMessage: String? = null,
+    val logs: List<String> = emptyList(),
+    val logExpanded: Boolean = false,
+    val busy: Boolean = false,
+)
+
+data class FolderCrumb(
+    val id: String,
+    val name: String,
+)
+
+data class RoxiAppUiState(
+    val initialized: Boolean = false,
+    val busy: Boolean = false,
+    val language: AppLanguage = AppLanguage.EN,
+    val themeMode: AppThemeMode = AppThemeMode.SYSTEM,
+    val onboardingCompleted: Boolean = false,
+    val activeTab: AppDestination = AppDestination.FILES,
+    val drivesSubTab: DrivesSubTab = DrivesSubTab.DIRECT,
+    val openAddDriveOnEntry: Boolean = false,
+    val drives: List<DriveSummary> = emptyList(),
+    val secretSavedDriveIds: Set<String> = emptySet(),
+    val selectedDriveId: String? = null,
+    val folderStack: List<FolderCrumb> = emptyList(),
+    val folders: List<FolderSummary> = emptyList(),
+    val items: List<ItemSummary> = emptyList(),
+    val allAudioItems: List<ItemSummary> = emptyList(),
+    val allMediaItems: List<ItemSummary> = emptyList(),
+    val playlists: List<PlaylistSummary> = emptyList(),
+    val itemTags: Map<String, List<String>> = emptyMap(),
+    val searchQuery: String = "",
+    val searchResults: List<ItemSummary> = emptyList(),
+    val showTrash: Boolean = false,
+    val cacheUsage: CacheSummary = CacheSummary(0L, 0L, 256L * 1024L * 1024L, 0L),
+    val serverLink: ServerLinkSummary? = null,
+    val deviceModel: String = "RoxiFile Mobile",
+    val recommendedWakeSecs: Long = 180L,
+    val mesh: MeshUiState = MeshUiState(),
+    val miniPlayer: MiniPlayerState = MiniPlayerState(),
+    val snackbarMessage: String? = null,
+) {
+    val currentFolderId: String?
+        get() = folderStack.lastOrNull()?.id
+
+    val selectedDrive: DriveSummary?
+        get() = drives.firstOrNull { it.id == selectedDriveId }
+}

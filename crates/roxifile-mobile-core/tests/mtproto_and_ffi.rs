@@ -323,6 +323,72 @@ fn uniffi_mobile_core_handle_and_vault_exports_work_end_to_end() {
     );
     assert_eq!(handle.record_item_play("i1".to_owned()).expect("play"), 1);
 
+    // Rename, trash/restore, delete item, and delete folder.
+    handle
+        .rename_item("i1".to_owned(), "  Sunrise Renamed.mp3  ".to_owned())
+        .expect("rename");
+    assert_eq!(
+        handle
+            .get_item("i1".to_owned())
+            .expect("get renamed")
+            .expect("item")
+            .name,
+        "Sunrise Renamed.mp3"
+    );
+    assert!(handle.rename_item("i1".to_owned(), "   ".to_owned()).is_err());
+
+    handle.set_item_trashed("i1".to_owned(), true).expect("trash");
+    assert!(
+        handle
+            .list_items("d1".to_owned(), Some("f1".to_owned()), false)
+            .expect("list excluding trashed")
+            .is_empty()
+    );
+    assert!(
+        handle
+            .search_items("sunrise".to_owned(), None, None)
+            .expect("search excluding trashed")
+            .is_empty()
+    );
+    assert_eq!(
+        handle
+            .list_items("d1".to_owned(), Some("f1".to_owned()), true)
+            .expect("list including trashed")
+            .len(),
+        1
+    );
+    handle.set_item_trashed("i1".to_owned(), false).expect("restore");
+    assert_eq!(
+        handle
+            .list_items("d1".to_owned(), Some("f1".to_owned()), false)
+            .expect("list restored")
+            .len(),
+        1
+    );
+
+    assert!(handle.delete_item("i2".to_owned()).expect("delete protected item"));
+    assert!(
+        handle
+            .list_protected_items("d1".to_owned())
+            .expect("no protected")
+            .is_empty()
+    );
+    assert!(handle.delete_folder("f1".to_owned()).expect("delete folder"));
+    assert!(
+        handle
+            .list_folders("d1".to_owned(), None)
+            .expect("folders empty")
+            .is_empty()
+    );
+    assert!(
+        handle
+            .get_item("i1".to_owned())
+            .expect("get after folder delete")
+            .expect("item kept with null folder")
+            .folder_id
+            .is_none()
+    );
+
     let pl = handle
         .create_playlist("p1".to_owned(), "Morning".to_owned(), "".to_owned())
         .expect("playlist");

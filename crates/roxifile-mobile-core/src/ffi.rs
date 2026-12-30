@@ -20,27 +20,27 @@ use crate::vault::{
 
 #[derive(Debug, thiserror::Error, uniffi::Error)]
 pub enum FfiError {
-    #[error("{message}")]
-    Crypto { message: String },
-    #[error("{message}")]
-    InvalidInput { message: String },
+    #[error("{detail}")]
+    Crypto { detail: String },
+    #[error("{detail}")]
+    InvalidInput { detail: String },
     #[error("cache budget exceeded: need {required_bytes}, available {available_bytes}")]
     BudgetExceeded { required_bytes: u64, available_bytes: u64 },
-    #[error("{message}")]
-    PowerPolicyBlocked { message: String },
+    #[error("{detail}")]
+    PowerPolicyBlocked { detail: String },
     #[error("integrity mismatch: expected {expected}, got {actual}")]
     IntegrityMismatch { expected: String, actual: String },
-    #[error("{message}")]
-    NotFound { message: String },
-    #[error("{message}")]
-    Storage { message: String },
+    #[error("{detail}")]
+    NotFound { detail: String },
+    #[error("{detail}")]
+    Storage { detail: String },
 }
 
 impl From<MobileCoreError> for FfiError {
     fn from(err: MobileCoreError) -> Self {
         match err {
-            MobileCoreError::Crypto(message) => Self::Crypto { message },
-            MobileCoreError::InvalidInput(message) => Self::InvalidInput { message },
+            MobileCoreError::Crypto(detail) => Self::Crypto { detail },
+            MobileCoreError::InvalidInput(detail) => Self::InvalidInput { detail },
             MobileCoreError::BudgetExceeded {
                 required_bytes,
                 available_bytes,
@@ -48,11 +48,11 @@ impl From<MobileCoreError> for FfiError {
                 required_bytes,
                 available_bytes,
             },
-            MobileCoreError::PowerPolicyBlocked(message) => Self::PowerPolicyBlocked { message },
+            MobileCoreError::PowerPolicyBlocked(detail) => Self::PowerPolicyBlocked { detail },
             MobileCoreError::IntegrityMismatch { expected, actual } => Self::IntegrityMismatch { expected, actual },
-            MobileCoreError::NotFound(message) => Self::NotFound { message },
+            MobileCoreError::NotFound(detail) => Self::NotFound { detail },
             other => Self::Storage {
-                message: other.to_string(),
+                detail: other.to_string(),
             },
         }
     }
@@ -724,7 +724,7 @@ pub fn validate_proxy_route(raw_url: String) -> Result<FfiValidatedProxy, FfiErr
             has_auth: username.is_some() || password.is_some(),
         }),
         MobileProxyRoute::DirectOrSystemVpn => Err(FfiError::InvalidInput {
-            message: "Direct route rejected for proxy validation.".to_owned(),
+            detail: "Direct route rejected for proxy validation.".to_owned(),
         }),
     }
 }
@@ -854,7 +854,7 @@ pub struct MobileCoreHandle {
 impl MobileCoreHandle {
     fn lock(&self) -> Result<std::sync::MutexGuard<'_, MobileCore>, FfiError> {
         self.inner.lock().map_err(|_| FfiError::Storage {
-            message: "mobile core lock poisoned".to_owned(),
+            detail: "mobile core lock poisoned".to_owned(),
         })
     }
 }
@@ -899,6 +899,11 @@ impl MobileCoreHandle {
             .into_iter()
             .map(Into::into)
             .collect())
+    }
+
+    pub fn delete_folder(&self, folder_id: String) -> Result<bool, FfiError> {
+        let core = self.lock()?;
+        Ok(core.catalog.delete_folder(&folder_id)?)
     }
 
     pub fn upsert_item(&self, item: FfiItem) -> Result<(), FfiError> {
@@ -956,6 +961,23 @@ impl MobileCoreHandle {
         let core = self.lock()?;
         core.catalog.set_item_favorite(&item_id, favorite)?;
         Ok(())
+    }
+
+    pub fn rename_item(&self, item_id: String, new_name: String) -> Result<(), FfiError> {
+        let core = self.lock()?;
+        core.catalog.rename_item(&item_id, &new_name)?;
+        Ok(())
+    }
+
+    pub fn set_item_trashed(&self, item_id: String, trashed: bool) -> Result<(), FfiError> {
+        let core = self.lock()?;
+        core.catalog.set_item_trashed(&item_id, trashed)?;
+        Ok(())
+    }
+
+    pub fn delete_item(&self, item_id: String) -> Result<bool, FfiError> {
+        let core = self.lock()?;
+        Ok(core.catalog.delete_item(&item_id)?)
     }
 
     pub fn set_item_rating(&self, item_id: String, rating: Option<u8>) -> Result<(), FfiError> {
@@ -1075,7 +1097,7 @@ impl MobileCoreHandle {
     ) -> Result<FfiCacheEntry, FfiError> {
         let core = self.lock()?;
         let mut file = File::open(&source_path).map_err(|err| FfiError::Storage {
-            message: format!("failed to open offline source file: {err}"),
+            detail: format!("failed to open offline source file: {err}"),
         })?;
         let entry = core.cache.store_from_reader(
             &core.catalog,

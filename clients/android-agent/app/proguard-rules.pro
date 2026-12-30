@@ -2,4 +2,7 @@
 -keep class * implements com.sun.jna.** { *; }
 -keep class com.roxifile.mesh.NativeMeshBridge { *; }
 -keep interface com.roxifile.mesh.NativeMeshBridge$** { *; }
+-keep class uniffi.roxifile_mobile_core.** { *; }
+-keep interface uniffi.roxifile_mobile_core.** { *; }
+-keep class androidx.media3.** { *; }
 -dontwarn com.sun.jna.**

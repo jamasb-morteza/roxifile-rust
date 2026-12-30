@@ -1,26 +1,50 @@
-# RoxiFile Low-Power Native Android Storage Agent (`ROXI-21B.16`)
+# RoxiFile Standalone Local-First Android App & Mesh Agent (`ROXI-MOBILE` / `ROXI-21B.16`)
 
-This Android project pairs a thin Kotlin shell with the native Rust `cdylib` core in
-[`crates/roxifile-mesh-android`](../../crates/roxifile-mesh-android) over JNA C-ABI bindings, backed by
-[`crates/roxifile-mesh-core`](../../crates/roxifile-mesh-core).
+This Android project pairs a native **Kotlin + Jetpack Compose + Material 3 + Media3** shell
+(zero WebView, full EN/FA & RTL/LTR) with two native Rust `cdylib` cores:
 
-## Architecture & Battery Guarantees
+- [`crates/roxifile-mobile-core`](../../crates/roxifile-mobile-core) via typed `uniffi 0.33.0`
+  Kotlin bindings (`uniffi/roxifile_mobile_core/roxifile_mobile_core.kt`) — local SQLite catalog,
+  unified incremental SHA-256 offline cache, `ROXIF001` Vault, battery/Doze budgets, proxy route
+  validation, and on-device `grammers-client` MTProto (`RoxiFile Mobile`).
+- [`crates/roxifile-mesh-android`](../../crates/roxifile-mesh-android) over JNA C-ABI bindings,
+  backed by [`crates/roxifile-mesh-core`](../../crates/roxifile-mesh-core) — low-power LAN/Wi-Fi
+  P2P transfers without central server payload relay.
 
-1. **Zero busy-polling:** `MeshPowerWorker.kt` uses Android `WorkManager` with
-   `NetworkType.UNMETERED` and `setRequiresBatteryNotLow(true)` plus Doze-safe sleep intervals
-   enforced in Rust (`roxifile_mesh_doze_sleep_secs`).
-2. **Real Hardware Telemetry:** `DevicePowerReader.kt` checks `ConnectivityManager` unmetered Wi-Fi
-   status and `BatteryManager` live percentage and charging state.
-3. **Scoped Foreground Service:** `MeshTransferForegroundService.kt` launches **only** when
-   `roxifile_mesh_sync_cycle` returns `active_transfers > 0`, and stops itself immediately once idle.
-4. **Confined Storage Access Framework (SAF):** `MainActivity.kt` uses `OpenDocumentTree` and
-   `takePersistableUriPermission` so users explicitly choose shared folders without granting
-   `MANAGE_EXTERNAL_STORAGE`.
-5. **Deep-link Pairing (`roxifile://pair?server=...&code=...`):** Supported directly from the Web UI.
+## Architecture & Privacy Guarantees
 
-## Building APK
+1. **Zero-account standalone mode (Mode A):** Onboarding, local folders, Files browser, Direct
+   Telegram Drive records, Media3 audio playback, and offline cache reconciliation operate locally
+   with zero RoxiFile Web dependency. Optional server link disconnect returns to standalone mode
+   without wiping local drives.
+2. **Hardware-backed secret sealing:** `AndroidSecretKeystore.kt` uses Android Keystore
+   (`AES/GCM/NoPadding`) to seal per-drive credentials inside `noBackupFilesDir` with
+   `android:allowBackup="false"`. Raw secrets are never stored in SQLite, SharedPreferences, or logs.
+3. **Plaintext search isolation:** Catalog search strictly excludes `is_protected` (`ROXIF001`) rows.
+4. **Zero busy-polling (Mesh P2P):** `MeshPowerWorker.kt` uses Android `WorkManager` with
+   `NetworkType.UNMETERED` and `setRequiresBatteryNotLow(true)` plus Doze-safe intervals enforced in
+   Rust (`roxifile_mesh_doze_sleep_secs`).
+5. **Real Hardware Telemetry & Scoped Foreground Service:** `DevicePowerReader.kt` reads live
+   `ConnectivityManager` and `BatteryManager` state; `MeshTransferForegroundService.kt` runs only
+   when `active_transfers > 0`.
+6. **Confined SAF & Deep-link Pairing:** Uses `OpenDocument` / `OpenDocumentTree` with
+   `takePersistableUriPermission` (no `MANAGE_EXTERNAL_STORAGE`), and handles
+   `roxifile://pair?server=...&code=...` deep links directly inside the Mesh tab.
+
+## Building APKs & Running Tests
+
+Build native Rust libraries (`arm64-v8a` & `armeabi-v7a`) for both crates, regenerate UniFFI Kotlin
+bindings, and assemble APKs (`build-apk.sh` auto-selects `/usr/lib/jvm/java-21-openjdk` if
+`JAVA_HOME` is unset and forwards `HTTPS_PROXY` to Gradle):
 
 ```bash
 chmod +x build-apk.sh
-./build-apk.sh
+./build-apk.sh             # debug APKs under app/build/outputs/apk/debug/
+./build-apk.sh --release   # release APKs copied + checksummed under ../../dist/
+```
+
+Run JVM & real JNA/UniFFI unit tests (after `cargo build --locked -p roxifile-mobile-core`):
+
+```bash
+JAVA_HOME=/usr/lib/jvm/java-21-openjdk gradle testDebugUnitTest --no-daemon
 ```

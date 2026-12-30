@@ -29,6 +29,10 @@ if [[ -z "${ANDROID_NDK_HOME:-}" ]]; then
   export ANDROID_NDK_HOME="$ndk_dir"
 fi
 
+if [[ -z "${JAVA_HOME:-}" && -d "/usr/lib/jvm/java-21-openjdk" ]]; then
+  export JAVA_HOME="/usr/lib/jvm/java-21-openjdk"
+fi
+
 mkdir -p app/src/main/jniLibs
 cargo ndk \
   -t arm64-v8a \
@@ -36,8 +40,30 @@ cargo ndk \
   -o app/src/main/jniLibs \
   build --manifest-path ../../Cargo.toml -p roxifile-mesh-android --release
 
+cargo ndk \
+  -t arm64-v8a \
+  -t armeabi-v7a \
+  -o app/src/main/jniLibs \
+  build --manifest-path ../../Cargo.toml -p roxifile-mobile-core --release
+
+cargo run --locked --manifest-path ../../Cargo.toml \
+  -p roxifile-mobile-core --features bindgen-cli --bin uniffi-bindgen -- \
+  generate --library app/src/main/jniLibs/arm64-v8a/libroxifile_mobile_core.so \
+  --language kotlin \
+  --out-dir app/src/main/kotlin
+
+gradle_proxy_args=()
+if [[ -n "${HTTPS_PROXY:-${https_proxy:-}}" ]]; then
+  hp="${HTTPS_PROXY:-$https_proxy}"
+  hp="${hp#http://}"; hp="${hp#https://}"; hp="${hp%%/*}"
+  host="${hp%%:*}"; port="${hp##*:}"
+  if [[ -n "$host" && -n "$port" && "$host" != "$port" ]]; then
+    gradle_proxy_args+=("-Dhttp.proxyHost=$host" "-Dhttp.proxyPort=$port" "-Dhttps.proxyHost=$host" "-Dhttps.proxyPort=$port")
+  fi
+fi
+
 if [[ "$mode" == "release" ]]; then
-  gradle assembleRelease --no-daemon
+  gradle "${gradle_proxy_args[@]}" assembleRelease --no-daemon
   mkdir -p ../../dist
   cp -f app/build/outputs/apk/release/*.apk ../../dist/
   apksigner_bin="$(find "$ANDROID_HOME/build-tools" -name apksigner 2>/dev/null | sort -V | tail -n 1 || true)"
@@ -53,6 +79,6 @@ if [[ "$mode" == "release" ]]; then
   )
   echo "Release APKs copied and checksummed under ../../dist/"
 else
-  gradle assembleDebug --no-daemon
+  gradle "${gradle_proxy_args[@]}" assembleDebug --no-daemon
   echo "APK built under app/build/outputs/apk/debug/"
 fi
