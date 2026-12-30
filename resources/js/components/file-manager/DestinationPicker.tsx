@@ -1,8 +1,8 @@
-import { buttonVariants } from '@/components/ui/button';
+import { Button } from '@/components/ui/button';
+import { Spinner } from '@/components/ui/spinner';
+import { ChevronRight, Folder as FolderIcon, FolderOpen, Home } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { empty, errorLabel, json, url, type Folder, type Crumb, type Locale, type Page } from '../../lib/catalog-ui';
-
-const button = buttonVariants({ variant: 'outline', size: 'sm' });
 
 type Props = {
     initial: string | null;
@@ -67,38 +67,63 @@ export default function DestinationPicker({
     }
     return (
         <div className="space-y-3">
-            <nav aria-label={t('Destination path', 'مسیر مقصد')} className="flex flex-wrap gap-2 text-sm">
-                <button type="button" className={button} disabled={loading || busy} onClick={() => go(-1)}>
+            <nav
+                aria-label={t('Destination path', 'مسیر مقصد')}
+                className="flex flex-wrap items-center gap-1 rounded-xl border border-border/70 bg-muted/30 px-2 py-1.5 text-xs"
+            >
+                <Button
+                    type="button"
+                    size="sm"
+                    variant={path.length === 0 ? 'secondary' : 'ghost'}
+                    className="h-7 px-2 text-xs"
+                    disabled={loading || busy}
+                    onClick={() => go(-1)}
+                >
+                    <Home className="size-3.5" aria-hidden="true" />
                     {t('My files', 'فایل‌های من')}
-                </button>
+                </Button>
                 {path.map((c, i) => (
-                    <button
-                        type="button"
-                        className={button}
-                        key={c.id}
-                        disabled={loading || busy}
-                        onClick={() => go(i)}
-                    >
-                        {c.name}
-                    </button>
+                    <span key={c.id} className="inline-flex items-center gap-1">
+                        <ChevronRight
+                            className="size-3.5 shrink-0 text-muted-foreground rtl:rotate-180"
+                            aria-hidden="true"
+                        />
+                        <Button
+                            type="button"
+                            size="sm"
+                            variant={i === path.length - 1 ? 'secondary' : 'ghost'}
+                            className="h-7 max-w-[12rem] truncate px-2 text-xs"
+                            disabled={loading || busy}
+                            onClick={() => go(i)}
+                        >
+                            {c.name}
+                        </Button>
+                    </span>
                 ))}
             </nav>
             {error && (
-                <div role="alert" className="text-sm text-danger-text">
-                    {error}{' '}
-                    <button type="button" className={button} onClick={() => setRevision((n) => n + 1)}>
+                <div
+                    role="alert"
+                    className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-destructive/35 bg-destructive/10 px-3 py-2 text-sm text-danger-text"
+                >
+                    <span>{error}</span>
+                    <Button type="button" size="sm" variant="outline" onClick={() => setRevision((n) => n + 1)}>
                         {t('Retry', 'تلاش دوباره')}
-                    </button>
+                    </Button>
                 </div>
             )}
-            <div className="max-h-64 overflow-auto rounded-md border border-border p-2 ">
+            <div className="max-h-64 space-y-0.5 overflow-auto rounded-xl border border-border/75 bg-muted/20 p-1.5">
                 {loading ? (
-                    <p role="status">{t('Loading…', 'در حال بارگذاری…')}</p>
+                    <p role="status" className="flex items-center gap-2 p-3 text-sm text-muted-foreground">
+                        <Spinner className="size-4 shrink-0" aria-hidden="true" />
+                        <span>{t('Loading…', 'در حال بارگذاری…')}</span>
+                    </p>
                 ) : (
                     page.data.length === 0 && (
-                        <p className="p-3 text-sm text-muted-foreground">
-                            {t('No subfolders', 'زیرپوشه‌ای وجود ندارد')}
-                        </p>
+                        <div className="flex flex-col items-center gap-1.5 py-6 text-center text-sm text-muted-foreground">
+                            <FolderOpen className="size-6 opacity-50" aria-hidden="true" />
+                            <p>{t('No subfolders', 'زیرپوشه‌ای وجود ندارد')}</p>
+                        </div>
                     )
                 )}
                 {page.data.map((f) => (
@@ -106,33 +131,47 @@ export default function DestinationPicker({
                         key={f.id}
                         type="button"
                         disabled={loading || busy || blocked || forbidden.has(f.id)}
-                        className="block w-full rounded-md p-2 text-start hover:bg-muted disabled:opacity-40 dark:hover:bg-zinc-800"
+                        className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-start text-sm hover:bg-accent/70 disabled:opacity-40"
                         onClick={() => {
                             setPath([...path, f]);
                             setParent(f.id);
                         }}
                     >
-                        📁 {f.name}
+                        <FolderIcon className="size-4 shrink-0 text-amber-500" aria-hidden="true" />
+                        <span className="min-w-0 flex-1 truncate">{f.name}</span>
+                        <ChevronRight
+                            className="size-3.5 shrink-0 text-muted-foreground rtl:rotate-180"
+                            aria-hidden="true"
+                        />
                     </button>
                 ))}
                 {page.next_cursor && (
-                    <button className={button} type="button" disabled={loading || busy} onClick={() => void more()}>
-                        {t('More folders', 'پوشه‌های بیشتر')}
-                    </button>
+                    <div className="pt-1.5">
+                        <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            className="w-full"
+                            disabled={loading || busy}
+                            onClick={() => void more()}
+                        >
+                            {t('More folders', 'پوشه‌های بیشتر')}
+                        </Button>
+                    </div>
                 )}
             </div>
-            <div className="flex flex-wrap gap-2">
-                <button
-                    className={button}
+            <div className="flex flex-wrap items-center justify-end gap-2 border-t border-border/60 pt-3">
+                <Button type="button" size="sm" variant="outline" disabled={busy} onClick={onCancel}>
+                    {t('Cancel', 'انصراف')}
+                </Button>
+                <Button
                     type="button"
+                    size="sm"
                     disabled={busy || loading || !!error || blocked || invalidName}
                     onClick={() => onChoose(parent, path.at(-1)?.name ?? t('My files', 'فایل‌های من'))}
                 >
                     {t('Choose this folder', 'انتخاب این پوشه')}
-                </button>
-                <button className={button} type="button" disabled={busy} onClick={onCancel}>
-                    {t('Cancel', 'انصراف')}
-                </button>
+                </Button>
             </div>
         </div>
     );

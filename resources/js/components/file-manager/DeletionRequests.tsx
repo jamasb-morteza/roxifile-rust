@@ -1,8 +1,20 @@
-import { buttonVariants } from '@/components/ui/button';
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import { Spinner } from '@/components/ui/spinner';
+import { ChevronDown, RefreshCw, Trash2 } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { parseByteCount } from '../../lib/byte-units';
+import { storageSize } from '../../lib/storage-usage';
 import { empty, errorLabel, json, type Locale, type Page } from '../../lib/catalog-ui';
 
-const button = buttonVariants({ variant: 'outline', size: 'sm' });
+function safeHumanSize(raw: string): string | null {
+    try {
+        return storageSize(parseByteCount(raw));
+    } catch {
+        return null;
+    }
+}
+
 type Receipt = {
     object_id: string;
     size_bytes: string;
@@ -59,61 +71,112 @@ export default function DeletionRequests({ locale, revision }: { locale: Locale;
             verified: t('Provider absence verified', 'نبودن پیام تأیید شد'),
             reclaimed: t('Local storage reclaimed', 'فضای محلی آزاد شد'),
         })[state] ?? t('Unknown', 'نامشخص');
+    const badgeClass = (state: Receipt['state']) =>
+        ({
+            pending_provider_deletion: 'border-amber-500/35 bg-amber-500/12 text-amber-800 dark:text-amber-200',
+            needs_review: 'border-destructive/35 bg-destructive/12 text-danger-text',
+            verified: 'border-emerald-500/35 bg-emerald-500/12 text-emerald-700 dark:text-emerald-300',
+            reclaimed: 'border-emerald-500/35 bg-emerald-500/12 text-emerald-700 dark:text-emerald-300',
+        })[state] ?? 'text-muted-foreground';
     return (
-        <section className="mt-4 rounded-lg border border-border bg-card p-3  ">
+        <section className="mt-4 rounded-xl border border-border/75 bg-card p-3.5 shadow-2xs">
             <div className="flex flex-wrap items-center justify-between gap-2">
-                <button className={button} aria-expanded={open} onClick={() => setOpen((v) => !v)}>
+                <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    aria-expanded={open}
+                    onClick={() => setOpen((v) => !v)}
+                >
+                    <Trash2 className="size-3.5 text-muted-foreground" aria-hidden="true" />
                     {t('Deletion requests', 'درخواست‌های حذف')}
-                </button>
+                    <ChevronDown
+                        className={`size-3.5 text-muted-foreground transition-transform ${open ? 'rotate-180' : ''}`}
+                        aria-hidden="true"
+                    />
+                </Button>
                 {open && (
-                    <button className={button} disabled={loading} onClick={() => setReload((n) => n + 1)}>
+                    <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        disabled={loading}
+                        onClick={() => setReload((n) => n + 1)}
+                    >
+                        <RefreshCw className={`size-3.5 ${loading ? 'animate-spin' : ''}`} aria-hidden="true" />
                         {t('Refresh status', 'تازه‌سازی وضعیت')}
-                    </button>
+                    </Button>
                 )}
             </div>
             {open && (
-                <div className="mt-3 space-y-2">
-                    <p className="text-xs text-muted-foreground">
+                <div className="mt-3 space-y-2.5">
+                    <p className="rounded-lg border border-border/60 bg-muted/30 px-3 py-2 text-xs leading-relaxed text-muted-foreground">
                         {t(
                             'All folders · Read-only provider deletion history. Message absence does not guarantee physical erasure.',
                             'همه پوشه‌ها؛ تاریخچه حذف فقط خواندنی است. نبودن پیام تضمین پاک‌سازی فیزیکی نیست.',
                         )}
                     </p>
                     {error && (
-                        <p role="alert" className="text-sm text-danger-text">
+                        <p
+                            role="alert"
+                            className="rounded-lg border border-destructive/35 bg-destructive/10 px-3 py-2 text-sm text-danger-text"
+                        >
                             {error}
                         </p>
                     )}
                     {loading && (
-                        <p role="status" className="text-sm">
-                            {t('Loading…', 'در حال بارگذاری…')}
+                        <p
+                            role="status"
+                            className="flex items-center gap-2 rounded-lg border border-border/60 bg-muted/25 px-3 py-2 text-sm text-muted-foreground"
+                        >
+                            <Spinner className="size-3.5 shrink-0" aria-hidden="true" />
+                            <span>{t('Loading…', 'در حال بارگذاری…')}</span>
                         </p>
                     )}
                     {!loading && !error && !page.data.length && (
-                        <p className="text-sm text-muted-foreground">
+                        <p className="rounded-lg border border-dashed border-border/75 py-4 text-center text-sm text-muted-foreground">
                             {t('No deletion requests', 'درخواستی وجود ندارد')}
                         </p>
                     )}
-                    {page.data.map((r) => (
-                        <div
-                            key={r.object_id}
-                            className="flex flex-wrap justify-between gap-2 border-t border-border pt-2 text-sm "
-                        >
-                            <span dir="ltr">#{r.object_id}</span>
-                            <span>{status(r.state)}</span>
-                            <span dir="ltr" className="break-all text-xs tabular-nums text-muted-foreground">
-                                {r.size_bytes} B
-                            </span>
+                    {page.data.length > 0 && (
+                        <div className="space-y-1.5">
+                            {page.data.map((r) => {
+                                const humanSize = safeHumanSize(r.size_bytes);
+                                return (
+                                    <div
+                                        key={r.object_id}
+                                        className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border/65 bg-muted/20 px-3 py-2 text-sm"
+                                    >
+                                        <span dir="ltr" className="font-mono text-xs font-medium text-foreground">
+                                            #{r.object_id}
+                                        </span>
+                                        <Badge variant="outline" className={badgeClass(r.state)}>
+                                            {status(r.state)}
+                                        </Badge>
+                                        <span
+                                            dir="ltr"
+                                            className="flex items-center gap-1.5 break-all text-xs tabular-nums text-muted-foreground"
+                                        >
+                                            {humanSize && (
+                                                <span className="font-medium text-foreground/85">{humanSize}</span>
+                                            )}
+                                            <span className="font-mono">{r.size_bytes} B</span>
+                                        </span>
+                                    </div>
+                                );
+                            })}
                         </div>
-                    ))}
+                    )}
                     {page.next_cursor && (
-                        <button
-                            className={button}
+                        <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
                             disabled={loading}
                             onClick={() => void load(page.next_cursor ?? undefined)}
                         >
                             {t('More requests', 'درخواست‌های بیشتر')}
-                        </button>
+                        </Button>
                     )}
                 </div>
             )}

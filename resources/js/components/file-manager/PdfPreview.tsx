@@ -1,10 +1,10 @@
-import { buttonVariants } from '@/components/ui/button';
+import { Button } from '@/components/ui/button';
+import { Spinner } from '@/components/ui/spinner';
+import { ChevronLeft, ChevronRight, ZoomIn, ZoomOut } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { AnnotationMode, getDocument, PDFWorker, type PDFDocumentProxy, type RenderTask } from 'pdfjs-dist';
 import workerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 import { type Locale } from '../../lib/catalog-ui';
-
-const button = buttonVariants({ variant: 'outline', size: 'sm' });
 
 const MAX_BYTES = 32 * 1024 * 1024;
 const MAX_PIXELS = 4_000_000;
@@ -192,46 +192,97 @@ export default function PdfPreview({
     }, [doc, page, zoom, failed]);
 
     return (
-        <section className="space-y-2">
+        <section className="space-y-2.5">
             {failed && (
-                <p role="alert">
+                <p
+                    role="alert"
+                    className="rounded-lg border border-destructive/35 bg-destructive/10 px-3 py-2 text-sm text-danger-text"
+                >
                     {t(
                         'PDF cannot be displayed safely. Download the original.',
                         'نمایش امن PDF ممکن نیست. فایل اصلی را دانلود کنید.',
                     )}
                 </p>
             )}
-            {loading && !failed && <p role="status">{t('Rendering PDF…', 'در حال نمایش PDF…')}</p>}
+            {loading && !failed && (
+                <p
+                    role="status"
+                    className="flex items-center gap-2 rounded-lg border border-border/60 bg-muted/25 px-3 py-2 text-xs text-muted-foreground"
+                >
+                    <Spinner className="size-3.5 shrink-0" aria-hidden="true" />
+                    <span>{t('Rendering PDF…', 'در حال نمایش PDF…')}</span>
+                </p>
+            )}
             {doc && !failed && (
-                <div className="flex flex-wrap items-center gap-2">
-                    <button className={button} disabled={loading || page === 1} onClick={() => setPage((p) => p - 1)}>
-                        {t('Previous page', 'صفحه قبل')}
-                    </button>
-                    <span dir="ltr" aria-live="polite">
-                        {page} / {doc.numPages}
-                    </span>
-                    <button
-                        className={button}
-                        disabled={loading || page === doc.numPages}
-                        onClick={() => setPage((p) => p + 1)}
-                    >
-                        {t('Next page', 'صفحه بعد')}
-                    </button>
-                    <button
-                        className={button}
-                        disabled={loading || zoom <= 0.5}
-                        onClick={() => setZoom((z) => z - 0.25)}
-                    >
-                        {t('Zoom out', 'کوچک‌نمایی')}
-                    </button>
-                    <span dir="ltr">{Math.round(zoom * 100)}%</span>
-                    <button className={button} disabled={loading || zoom >= 2} onClick={() => setZoom((z) => z + 0.25)}>
-                        {t('Zoom in', 'بزرگ‌نمایی')}
-                    </button>
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border/70 bg-muted/35 px-2.5 py-1.5">
+                    <div className="flex items-center gap-1.5">
+                        <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            disabled={loading || page === 1}
+                            onClick={() => setPage((p) => p - 1)}
+                        >
+                            <ChevronLeft className="size-3.5 rtl:rotate-180" aria-hidden="true" />
+                            {t('Previous page', 'صفحه قبل')}
+                        </Button>
+                        <span
+                            dir="ltr"
+                            aria-live="polite"
+                            className="rounded-md border border-border/60 bg-background px-2.5 py-1 font-mono text-xs font-medium tabular-nums"
+                        >
+                            {page} / {doc.numPages}
+                        </span>
+                        <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            disabled={loading || page === doc.numPages}
+                            onClick={() => setPage((p) => p + 1)}
+                        >
+                            {t('Next page', 'صفحه بعد')}
+                            <ChevronRight className="size-3.5 rtl:rotate-180" aria-hidden="true" />
+                        </Button>
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                        <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            disabled={loading || zoom <= 0.5}
+                            onClick={() => setZoom((z) => z - 0.25)}
+                        >
+                            <ZoomOut className="size-3.5" aria-hidden="true" />
+                            {t('Zoom out', 'کوچک‌نمایی')}
+                        </Button>
+                        <span
+                            dir="ltr"
+                            className="rounded-md border border-border/60 bg-background px-2 py-1 font-mono text-xs font-medium tabular-nums"
+                        >
+                            {Math.round(zoom * 100)}%
+                        </span>
+                        <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            disabled={loading || zoom >= 2}
+                            onClick={() => setZoom((z) => z + 0.25)}
+                        >
+                            <ZoomIn className="size-3.5" aria-hidden="true" />
+                            {t('Zoom in', 'بزرگ‌نمایی')}
+                        </Button>
+                    </div>
                 </div>
             )}
-            <div className="max-h-[55vh] overflow-auto" hidden={failed || loading}>
-                <canvas ref={canvas} aria-label={t('PDF page', 'صفحه PDF')} className="mx-auto bg-card" />
+            <div
+                className="max-h-[55vh] overflow-auto rounded-xl border border-border/75 bg-muted/20 p-2"
+                hidden={failed || loading}
+            >
+                <canvas
+                    ref={canvas}
+                    aria-label={t('PDF page', 'صفحه PDF')}
+                    className="mx-auto rounded bg-card shadow-sm"
+                />
             </div>
         </section>
     );

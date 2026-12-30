@@ -521,14 +521,14 @@ try {
         await button('Copy');
         await input('dialog input', 'Independent browser copy.bin');
         await button('My files', 'document.querySelector("dialog")');
-        await button('📁 Browser destination', 'document.querySelector("dialog")');
+        await button('Browser destination', 'document.querySelector("dialog")');
         await button('Choose this folder', 'document.querySelector("dialog")');
         await ready();
         await wait('!!' + row(original));
         await selectOnly(original);
         await button('Move');
         await button('My files', 'document.querySelector("dialog")');
-        await button('📁 Browser destination', 'document.querySelector("dialog")');
+        await button('Browser destination', 'document.querySelector("dialog")');
         await button('Choose this folder', 'document.querySelector("dialog")');
         await wait('!' + row(original) + ' && !document.querySelector("dialog[open]")');
         await navigate('/files?directory=' + b.split(':')[1]);

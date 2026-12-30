@@ -1,8 +1,22 @@
-import { buttonVariants } from '@/components/ui/button';
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
+import { Spinner } from '@/components/ui/spinner';
+import { Check, Copy, LockKeyhole, Plus, RefreshCw, Shield, X } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
+import CatalogIcon from './CatalogIcon';
+import { parseByteCount } from '../../lib/byte-units';
+import { storageSize } from '../../lib/storage-usage';
 import { errorLabel, json, mutate, type Locale } from '../../lib/catalog-ui';
 
-const button = buttonVariants({ variant: 'outline', size: 'sm' });
+function safeHumanSize(raw: string): string | null {
+    try {
+        return storageSize(parseByteCount(raw));
+    } catch {
+        return null;
+    }
+}
+
 type Properties = {
     id: string;
     name: string;
@@ -28,7 +42,8 @@ type Properties = {
 };
 type Entry = { key: string; value: string; localId: number; reserved?: boolean };
 const reserved = (key: string) => key === 'description' || key === 'tags';
-const field = 'w-full min-w-0 rounded-md border border-border bg-transparent p-2 text-sm ';
+const field =
+    'mt-1 w-full min-w-0 rounded-md border border-input bg-background px-2.5 py-2 text-sm shadow-2xs outline-none focus-visible:border-ring focus-visible:ring-ring/50 focus-visible:ring-[3px] disabled:opacity-50';
 function validText(value: string): boolean {
     for (const c of value) {
         const n = c.codePointAt(0) ?? 0;
@@ -59,6 +74,7 @@ export default function FileProperties({
     const [notice, setNotice] = useState('');
     const [reload, setReload] = useState(0);
     const [loading, setLoading] = useState(true);
+    const [copiedSha, setCopiedSha] = useState(false);
     const locked = useRef(false);
     const serial = useRef(0);
     const alive = useRef(true);
@@ -184,49 +200,145 @@ export default function FileProperties({
               [t('Verified', 'تأیید محتوا'), date(data.verified_at_unix)],
           ]
         : [];
+    const copySha = async (sha: string) => {
+        try {
+            await navigator.clipboard.writeText(sha);
+            if (alive.current) {
+                setCopiedSha(true);
+                window.setTimeout(() => {
+                    if (alive.current) setCopiedSha(false);
+                }, 1500);
+            }
+        } catch {
+            /* Clipboard unavailable in restricted contexts. */
+        }
+    };
+    const humanSize = data ? safeHumanSize(data.size_bytes) : null;
+    const isProtected = data?.encryption_status === 'protected';
+    const providerLabel =
+        data?.provider === 's3'
+            ? t('S3-compatible', 'S3 سازگار')
+            : data?.provider === 'local'
+              ? t('Local', 'محلی')
+              : 'Telegram';
     return (
         <div className="space-y-4">
             {error && (
-                <p role="alert" className="text-sm text-danger-text">
+                <p
+                    role="alert"
+                    className="rounded-lg border border-destructive/35 bg-destructive/10 px-3 py-2 text-sm text-danger-text"
+                >
                     {error}
                 </p>
             )}
             {notice && (
-                <p role="status" className="text-sm">
+                <p
+                    role="status"
+                    className="rounded-lg border border-emerald-500/35 bg-emerald-500/10 px-3 py-2 text-sm text-emerald-800 dark:text-emerald-200"
+                >
                     {notice}
                 </p>
             )}
             {loading ? (
-                <p role="status">{t('Loading properties…', 'در حال بارگذاری مشخصات…')}</p>
+                <p
+                    role="status"
+                    className="flex items-center gap-2 rounded-lg border border-border/60 bg-muted/25 px-3 py-3 text-sm text-muted-foreground"
+                >
+                    <Spinner className="size-4 shrink-0" aria-hidden="true" />
+                    <span>{t('Loading properties…', 'در حال بارگذاری مشخصات…')}</span>
+                </p>
             ) : (
                 data && (
                     <>
-                        <dl className="grid grid-cols-[minmax(0,1fr)_minmax(0,2fr)] gap-x-3 gap-y-2 text-sm">
-                            {rows.map(([label, value]) => (
-                                <div key={label} className="contents">
-                                    <dt className="text-muted-foreground">{label}</dt>
-                                    <dd dir="auto" className="min-w-0 wrap-anywhere">
-                                        {value}
-                                    </dd>
+                        <div className="flex items-start gap-3 rounded-xl border border-border/75 bg-muted/25 p-3">
+                            <CatalogIcon kind="file" mime={data.mime_type} size="md" encrypted={isProtected} />
+                            <div className="min-w-0 flex-1 space-y-1.5">
+                                <p dir="auto" className="break-all text-sm font-semibold leading-snug text-foreground">
+                                    {data.name}
+                                </p>
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                    {humanSize && (
+                                        <Badge variant="outline" className="font-mono tabular-nums">
+                                            {humanSize}
+                                        </Badge>
+                                    )}
+                                    <Badge variant="secondary">{providerLabel}</Badge>
+                                    <Badge
+                                        variant="outline"
+                                        className={
+                                            isProtected
+                                                ? 'border-emerald-500/35 bg-emerald-500/12 text-emerald-700 dark:text-emerald-300'
+                                                : 'text-muted-foreground'
+                                        }
+                                    >
+                                        {isProtected ? (
+                                            <LockKeyhole className="size-3" aria-hidden="true" />
+                                        ) : (
+                                            <Shield className="size-3" aria-hidden="true" />
+                                        )}
+                                        {isProtected
+                                            ? t('Protected (E2EE)', 'محافظت‌شده (E2EE)')
+                                            : t('Standard', 'معمولی')}
+                                    </Badge>
                                 </div>
-                            ))}
-                        </dl>
-                        <p className="text-xs text-muted-foreground">
-                            {t(
-                                'Encryption status describes RoxiFile-managed encryption only; it does not inspect arbitrary encrypted input files.',
-                                'وضعیت رمزنگاری فقط مربوط به رمزنگاری تحت مدیریت RoxiFile است؛ محتوای فایل رمزنگاری‌شده توسط ابزارهای دیگر بررسی نمی‌شود.',
-                            )}
-                        </p>
-                        <section className="border-t border-border pt-3 ">
-                            <h3 className="font-medium">{t('Custom metadata', 'فراداده سفارشی')}</h3>
-                            <p className="my-2 text-xs text-muted-foreground">
+                            </div>
+                        </div>
+                        <div className="space-y-3 rounded-xl border border-border/75 bg-muted/20 p-3.5">
+                            <dl className="grid grid-cols-[minmax(0,1fr)_minmax(0,2fr)] gap-x-3 gap-y-2 text-xs">
+                                {rows.map(([label, value]) => (
+                                    <div key={label} className="contents">
+                                        <dt className="self-center text-muted-foreground">{label}</dt>
+                                        <dd
+                                            dir={label === 'SHA-256' ? 'ltr' : 'auto'}
+                                            className={
+                                                label === 'SHA-256'
+                                                    ? 'flex min-w-0 items-start justify-between gap-2 font-mono text-[11px] wrap-anywhere'
+                                                    : 'min-w-0 wrap-anywhere text-foreground'
+                                            }
+                                        >
+                                            <span className="min-w-0">{value}</span>
+                                            {label === 'SHA-256' && (
+                                                <Button
+                                                    type="button"
+                                                    variant="ghost"
+                                                    size="icon"
+                                                    className="size-6 shrink-0"
+                                                    aria-label={t('Copy SHA-256', 'کپی SHA-256')}
+                                                    onClick={() => void copySha(value)}
+                                                >
+                                                    {copiedSha ? (
+                                                        <Check
+                                                            className="size-3.5 text-emerald-600 dark:text-emerald-400"
+                                                            aria-hidden="true"
+                                                        />
+                                                    ) : (
+                                                        <Copy className="size-3.5" aria-hidden="true" />
+                                                    )}
+                                                </Button>
+                                            )}
+                                        </dd>
+                                    </div>
+                                ))}
+                            </dl>
+                            <p className="border-t border-border/60 pt-2.5 text-[11px] leading-relaxed text-muted-foreground">
                                 {t(
-                                    'Up to 16 text fields. Do not store passwords or secrets. Copies receive an independent snapshot.',
-                                    'حداکثر ۱۶ فیلد متنی. رمز عبور یا اطلاعات محرمانه وارد نکنید. کپی‌ها فراداده مستقل دارند.',
+                                    'Encryption status describes RoxiFile-managed encryption only; it does not inspect arbitrary encrypted input files.',
+                                    'وضعیت رمزنگاری فقط مربوط به رمزنگاری تحت مدیریت RoxiFile است؛ محتوای فایل رمزنگاری‌شده توسط ابزارهای دیگر بررسی نمی‌شود.',
                                 )}
                             </p>
-                            <label className="mb-3 block text-sm">
-                                {t('Description', 'توضیحات')}
+                        </div>
+                        <section className="space-y-3 rounded-xl border border-border/75 bg-card p-3.5">
+                            <div className="space-y-0.5">
+                                <h3 className="text-sm font-semibold">{t('Custom metadata', 'فراداده سفارشی')}</h3>
+                                <p className="text-xs text-muted-foreground">
+                                    {t(
+                                        'Up to 16 text fields. Do not store passwords or secrets. Copies receive an independent snapshot.',
+                                        'حداکثر ۱۶ فیلد متنی. رمز عبور یا اطلاعات محرمانه وارد نکنید. کپی‌ها فراداده مستقل دارند.',
+                                    )}
+                                </p>
+                            </div>
+                            <label className="block text-sm font-medium">
+                                <span>{t('Description', 'توضیحات')}</span>
                                 <textarea
                                     className={field}
                                     rows={2}
@@ -236,24 +348,24 @@ export default function FileProperties({
                                     value={description?.value ?? ''}
                                     onChange={(e) => changeReserved('description', e.target.value)}
                                 />
-                                <span className="text-xs text-muted-foreground">
+                                <span className="mt-1 block text-xs font-normal text-muted-foreground">
                                     {t(
                                         'Single-line description, up to 256 UTF-8 bytes; searchable.',
                                         'توضیح تک‌خطی تا ۲۵۶ بایت UTF-8؛ قابل جست‌وجو.',
                                     )}
                                 </span>
                             </label>
-                            <label className="mb-3 block text-sm">
-                                {t('Tags (labels)', 'برچسب‌ها')}
-                                <input
-                                    className={field}
+                            <label className="block text-sm font-medium">
+                                <span>{t('Tags (labels)', 'برچسب‌ها')}</span>
+                                <Input
+                                    className="mt-1"
                                     maxLength={256}
                                     dir="auto"
                                     disabled={busy || data.trashed || (!tags && entries.length >= 16)}
                                     value={tags?.value ?? ''}
                                     onChange={(e) => changeReserved('tags', e.target.value)}
                                 />
-                                <span className="text-xs text-muted-foreground">
+                                <span className="mt-1 block text-xs font-normal text-muted-foreground">
                                     {t(
                                         'Comma-separated labels, 256 UTF-8 bytes total. Dedicated tag filters are not yet available.',
                                         'برچسب‌های جداشده با ویرگول، حداکثر ۲۵۶ بایت UTF-8. فیلتر اختصاصی هنوز آماده نیست.',
@@ -266,13 +378,15 @@ export default function FileProperties({
                                     .map((entry, i) => (
                                         <div
                                             key={entry.localId}
-                                            className="grid grid-cols-[minmax(0,1fr)_minmax(0,2fr)_auto] items-end gap-2"
+                                            className="grid grid-cols-[minmax(0,1fr)_minmax(0,2fr)_auto] items-end gap-2 rounded-lg border border-border/60 bg-muted/20 p-2.5"
                                         >
-                                            <label className="text-xs">
-                                                {t('Key', 'کلید')} {i + 1}
-                                                <input
+                                            <label className="space-y-1 text-xs font-medium">
+                                                <span>
+                                                    {t('Key', 'کلید')} {i + 1}
+                                                </span>
+                                                <Input
                                                     dir="ltr"
-                                                    className={field}
+                                                    className="h-8 text-xs"
                                                     disabled={busy || data.trashed}
                                                     value={entry.key}
                                                     maxLength={64}
@@ -290,10 +404,12 @@ export default function FileProperties({
                                                     }
                                                 />
                                             </label>
-                                            <label className="text-xs">
-                                                {t('Value', 'مقدار')} {i + 1}
-                                                <input
-                                                    className={field}
+                                            <label className="space-y-1 text-xs font-medium">
+                                                <span>
+                                                    {t('Value', 'مقدار')} {i + 1}
+                                                </span>
+                                                <Input
+                                                    className="h-8 text-xs"
                                                     disabled={busy || data.trashed}
                                                     value={entry.value}
                                                     maxLength={256}
@@ -309,8 +425,11 @@ export default function FileProperties({
                                                 />
                                             </label>
                                             {!data.trashed && (
-                                                <button
-                                                    className={button}
+                                                <Button
+                                                    type="button"
+                                                    variant="ghost"
+                                                    size="icon"
+                                                    className="size-8 shrink-0 text-muted-foreground hover:text-danger-text"
                                                     aria-label={t('Remove field ', 'حذف فیلد ') + (i + 1)}
                                                     disabled={busy}
                                                     onClick={() =>
@@ -319,14 +438,17 @@ export default function FileProperties({
                                                         )
                                                     }
                                                 >
-                                                    ×
-                                                </button>
+                                                    <X className="size-3.5" aria-hidden="true" />
+                                                </Button>
                                             )}
                                         </div>
                                     ))}
                             </div>
                             {!valid && (
-                                <p role="alert" className="mt-2 text-xs text-danger-text">
+                                <p
+                                    role="alert"
+                                    className="rounded-lg border border-destructive/35 bg-destructive/10 px-3 py-2 text-xs text-danger-text"
+                                >
                                     {t(
                                         'Use unique ASCII keys starting with a letter, excluding description and tags; values up to 256 UTF-8 bytes and 4096 encoded bytes total.',
                                         'کلیدهای یکتا با حرف انگلیسی آغاز شوند و description و tags نباشند؛ مقدار حداکثر ۲۵۶ بایت و مجموع ۴۰۹۶ بایت.',
@@ -334,9 +456,11 @@ export default function FileProperties({
                                 </p>
                             )}
                             {!data.trashed && (
-                                <div className="mt-3 flex flex-wrap gap-2">
-                                    <button
-                                        className={button}
+                                <div className="flex flex-wrap gap-2 pt-1">
+                                    <Button
+                                        type="button"
+                                        size="sm"
+                                        variant="outline"
                                         disabled={busy || entries.length >= 16}
                                         onClick={() =>
                                             setEntries((old) => [
@@ -345,24 +469,37 @@ export default function FileProperties({
                                             ])
                                         }
                                     >
+                                        <Plus className="size-3.5" aria-hidden="true" />
                                         {t('Add field', 'افزودن فیلد')}
-                                    </button>
-                                    <button className={button} disabled={busy || !valid} onClick={() => void save()}>
+                                    </Button>
+                                    <Button
+                                        type="button"
+                                        size="sm"
+                                        disabled={busy || !valid}
+                                        onClick={() => void save()}
+                                    >
                                         {t('Save metadata', 'ذخیره فراداده')}
-                                    </button>
+                                    </Button>
                                 </div>
                             )}
                         </section>
                     </>
                 )
             )}
-            <div className="flex flex-wrap gap-2">
-                <button className={button} disabled={busy || loading} onClick={() => setReload((n) => n + 1)}>
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/60 pt-3">
+                <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    disabled={busy || loading}
+                    onClick={() => setReload((n) => n + 1)}
+                >
+                    <RefreshCw className="size-3.5" aria-hidden="true" />
                     {t('Reload properties', 'بارگذاری مجدد مشخصات')}
-                </button>
-                <button className={button} disabled={busy} onClick={onClose}>
+                </Button>
+                <Button type="button" size="sm" variant="outline" disabled={busy} onClick={onClose}>
                     {t('Close', 'بستن')}
-                </button>
+                </Button>
             </div>
         </div>
     );

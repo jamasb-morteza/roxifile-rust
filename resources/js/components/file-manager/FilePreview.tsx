@@ -1,8 +1,14 @@
-import { buttonVariants } from '@/components/ui/button';
+import { Badge } from '@/components/ui/badge';
+import { Button, buttonVariants } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
+import { AppSelect } from '@/components/ui/select';
+import { Spinner } from '@/components/ui/spinner';
 import { Link } from '@inertiajs/react';
-import { LockKeyhole, Play } from 'lucide-react';
+import { Download, LockKeyhole, Play, RefreshCw } from 'lucide-react';
 import { lazy, Suspense, useEffect, useRef, useState } from 'react';
+import CatalogIcon from './CatalogIcon';
+import { parseByteCount } from '../../lib/byte-units';
+import { storageSize } from '../../lib/storage-usage';
 import { watchPlayback } from '../../lib/playback-feedback';
 const PdfPreview = lazy(() => import('./PdfPreview'));
 const DocumentPreview = lazy(() => import('./DocumentPreview'));
@@ -65,6 +71,41 @@ function sniffDecryptedMime(bytes: Uint8Array, name: string): string {
     if (lower.endsWith('.wav')) return 'audio/wav';
     if (lower.endsWith('.mp4')) return 'video/mp4';
     return 'application/octet-stream';
+}
+
+function safeHumanSize(raw: string): string | null {
+    try {
+        return storageSize(parseByteCount(raw));
+    } catch {
+        return null;
+    }
+}
+
+function statusBadgeClass(state: DownloadStatus['state']): string {
+    switch (state) {
+        case 'local':
+        case 'ready':
+            return 'border-emerald-500/35 bg-emerald-500/12 text-emerald-700 dark:text-emerald-300';
+        case 'queued':
+        case 'retry_waiting':
+            return 'border-amber-500/35 bg-amber-500/12 text-amber-700 dark:text-amber-300';
+        case 'failed':
+        case 'removing':
+            return 'border-destructive/35 bg-destructive/12 text-danger-text';
+        default:
+            return 'border-border/80 bg-muted/50 text-muted-foreground';
+    }
+}
+
+function statusProgressPercent(status: DownloadStatus): number | null {
+    try {
+        const total = parseByteCount(status.total_bytes);
+        const confirmed = parseByteCount(status.confirmed_bytes);
+        if (total <= 0n || confirmed >= total) return null;
+        return Number((confirmed * 100n) / total);
+    } catch {
+        return null;
+    }
 }
 
 export default function FilePreview({
@@ -371,14 +412,36 @@ export default function FilePreview({
               removing: t('Removing cache', 'در حال حذف کش'),
           }[status.state]
         : null;
+    const humanSize = safeHumanSize(file.size_bytes);
+    const progressPercent = status ? statusProgressPercent(status) : null;
     return (
-        <div className="space-y-3">
-            <p className="break-all font-medium">{file.name}</p>
-            <p dir="ltr" className="text-xs text-muted-foreground">
-                {file.mime_type} · {file.size_bytes} B
-            </p>
+        <div className="space-y-3.5">
+            <div className="flex items-start gap-3 rounded-xl border border-border/75 bg-muted/25 p-3">
+                <CatalogIcon kind="file" mime={file.mime_type} size="md" encrypted={mode === 'encrypted'} />
+                <div className="min-w-0 flex-1 space-y-1">
+                    <div className="flex flex-wrap items-start justify-between gap-2">
+                        <p dir="auto" className="min-w-0 break-all text-sm font-semibold leading-snug text-foreground">
+                            {file.name}
+                        </p>
+                        {statusLabel && status && (
+                            <Badge variant="outline" className={statusBadgeClass(status.state)}>
+                                {statusLabel}
+                            </Badge>
+                        )}
+                    </div>
+                    <p
+                        dir="ltr"
+                        className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-muted-foreground"
+                    >
+                        {humanSize && <span className="font-medium text-foreground/85 tabular-nums">{humanSize}</span>}
+                        <span className="font-mono tabular-nums">{file.size_bytes} B</span>
+                        <span aria-hidden="true">·</span>
+                        <span className="truncate">{file.mime_type}</span>
+                    </p>
+                </div>
+            </div>
             {mode === 'unsupported' && (
-                <p className="text-sm">
+                <p className="rounded-xl border border-border/70 bg-muted/30 px-3.5 py-2.5 text-sm text-muted-foreground">
                     {t(
                         'This format or size is not supported for preview. Download the original file.',
                         'پیش‌نمایش این نوع یا حجم فایل پشتیبانی نمی‌شود. فایل اصلی را دانلود کنید.',
@@ -386,28 +449,47 @@ export default function FilePreview({
                 </p>
             )}
             {error && (
-                <p role="alert" className="text-sm text-danger-text">
+                <p
+                    role="alert"
+                    className="rounded-lg border border-destructive/35 bg-destructive/10 px-3 py-2 text-sm text-danger-text"
+                >
                     {error}
                 </p>
             )}
             {(loading || checking) && (
-                <p role="status">{t('Checking verified source…', 'در حال بررسی منبع تأییدشده…')}</p>
-            )}
-            {statusLabel && (
-                <p role="status" className="text-sm">
-                    {statusLabel} ·{' '}
-                    <span dir="ltr">
-                        {status?.confirmed_bytes} / {status?.total_bytes} B
-                    </span>
+                <p
+                    role="status"
+                    className="flex items-center gap-2 rounded-lg border border-border/60 bg-muted/25 px-3 py-2 text-sm text-muted-foreground"
+                >
+                    <Spinner className="size-3.5 shrink-0" aria-hidden="true" />
+                    <span>{t('Checking verified source…', 'در حال بررسی منبع تأییدشده…')}</span>
                 </p>
             )}
+            {statusLabel && status && (
+                <div className="space-y-2 rounded-xl border border-border/70 bg-muted/20 px-3 py-2.5">
+                    <p role="status" className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                        <span className="font-medium text-foreground">{statusLabel}</span>
+                        <span dir="ltr" className="font-mono tabular-nums text-muted-foreground">
+                            {status.confirmed_bytes} / {status.total_bytes} B
+                        </span>
+                    </p>
+                    {progressPercent !== null && (
+                        <div className="h-1.5 w-full overflow-hidden rounded-full bg-muted">
+                            <div
+                                className="h-full rounded-full bg-primary transition-[width]"
+                                style={{ width: `${Math.max(2, Math.min(100, progressPercent))}%` }}
+                            />
+                        </div>
+                    )}
+                </div>
+            )}
             {!available && status && ['missing', 'failed'].includes(status.state) && (
-                <button className={button} disabled={busy || loading || checking} onClick={() => void prepare()}>
+                <Button type="button" size="sm" disabled={busy || loading || checking} onClick={() => void prepare()}>
                     {t('Prepare preview', 'آماده‌سازی پیش‌نمایش')}
-                </button>
+                </Button>
             )}
             {status?.state === 'paused' && (
-                <p className="text-sm">
+                <p className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-800 dark:text-amber-200">
                     {t(
                         'Resume the cache from the file manager download controls.',
                         'کش را از کنترل‌های دانلود مدیریت فایل ادامه دهید.',
@@ -418,35 +500,37 @@ export default function FilePreview({
                 <form
                     data-preview-vault-unlock
                     onSubmit={(e) => void handleUnlockEncrypted(e)}
-                    className="space-y-2.5 rounded-lg border border-border bg-muted/20 p-3"
+                    className="space-y-3 rounded-xl border border-emerald-500/35 bg-emerald-500/[0.06] p-3.5"
                 >
-                    <p className="flex items-center gap-1.5 text-xs font-medium">
-                        <LockKeyhole className="size-3.5 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
-                        {t(
-                            'Unlock your Private Vault to decrypt and preview this file in your browser.',
-                            'برای رمزگشایی و پیش‌نمایش این فایل در مرورگر، Vault خصوصی را باز کنید.',
-                        )}
+                    <p className="flex items-center gap-2 text-xs font-medium text-emerald-800 dark:text-emerald-200">
+                        <LockKeyhole
+                            className="size-4 shrink-0 text-emerald-600 dark:text-emerald-400"
+                            aria-hidden="true"
+                        />
+                        <span>
+                            {t(
+                                'Unlock your Private Vault to decrypt and preview this file in your browser.',
+                                'برای رمزگشایی و پیش‌نمایش این فایل در مرورگر، Vault خصوصی را باز کنید.',
+                            )}
+                        </span>
                     </p>
                     {encryptedVaultCandidates.length > 1 && (
-                        <select
+                        <AppSelect
                             aria-label={t('Select Private Vault', 'انتخاب Vault خصوصی')}
                             value={selectedVaultKey}
-                            onChange={(e) => setSelectedVaultKey(e.target.value)}
-                            className="h-8 w-full rounded-md border border-input bg-background px-2 text-xs"
-                        >
-                            {encryptedVaultCandidates.map((c) => {
+                            onValueChange={setSelectedVaultKey}
+                            options={encryptedVaultCandidates.map((c) => {
                                 const k = `${c.context.scope ?? 'connection'}:${c.context.connectionId}`;
-                                return (
-                                    <option key={k} value={k}>
-                                        {c.vault.label} (
-                                        {c.context.scope === 'managed_drive'
+                                return {
+                                    value: k,
+                                    label: `${c.vault.label} (${
+                                        c.context.scope === 'managed_drive'
                                             ? t('Managed', 'مدیریت‌شده')
-                                            : t('Personal', 'شخصی')}
-                                        )
-                                    </option>
-                                );
+                                            : t('Personal', 'شخصی')
+                                    })`,
+                                };
                             })}
-                        </select>
+                        />
                     )}
                     <div className="flex flex-wrap items-center gap-2">
                         <Input
@@ -457,21 +541,24 @@ export default function FilePreview({
                             onChange={(e) => setVaultPassword(e.target.value)}
                             className="h-8 min-w-[160px] flex-1 text-xs"
                         />
-                        <button type="submit" className={button} disabled={unlocking || !vaultPassword}>
+                        <Button type="submit" size="sm" disabled={unlocking || !vaultPassword}>
                             {unlocking
                                 ? t('Decrypting…', 'در حال رمزگشایی…')
                                 : t('Unlock & decrypt', 'باز کردن و رمزگشایی')}
-                        </button>
-                        <Link href="/account?section=vault" className="text-xs underline underline-offset-2">
+                        </Button>
+                        <Link
+                            href="/account?section=vault"
+                            className="text-xs font-medium text-emerald-700 underline underline-offset-2 dark:text-emerald-300"
+                        >
                             {t('Vault settings', 'تنظیمات Vault')}
                         </Link>
                     </div>
                 </form>
             )}
             {ready && available && (
-                <div className="rounded-lg border border-border p-2 ">
+                <div className="space-y-2.5">
                     {mode === 'encrypted' && decryptedUrl && (
-                        <div className="space-y-2.5">
+                        <div className="space-y-2.5 rounded-xl border border-emerald-500/35 bg-emerald-500/[0.04] p-3">
                             <p className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
                                 <span className="inline-flex items-center gap-1.5 font-medium text-emerald-700 dark:text-emerald-300">
                                     <LockKeyhole className="size-3.5" aria-hidden="true" />
@@ -484,30 +571,43 @@ export default function FilePreview({
                                     href={decryptedUrl}
                                     download={decryptedName}
                                 >
+                                    <Download className="size-3.5" aria-hidden="true" />
                                     {t('Download decrypted file', 'دانلود فایل رمزگشایی‌شده')}
                                 </a>
                             </p>
                             {text !== null ? (
                                 <pre
                                     dir="auto"
-                                    className="max-h-[50vh] overflow-auto whitespace-pre-wrap wrap-anywhere rounded border border-border/60 bg-background p-2 text-sm"
+                                    className="max-h-[50vh] overflow-auto whitespace-pre-wrap wrap-anywhere rounded-lg border border-border/60 bg-background p-3 font-mono text-xs leading-relaxed"
                                 >
                                     {text}
                                 </pre>
                             ) : decryptedMime.startsWith('image/') ? (
-                                <img
-                                    src={decryptedUrl}
-                                    alt={decryptedName}
-                                    className="mx-auto max-h-[55vh] max-w-full object-contain"
-                                />
+                                <div className="rounded-lg bg-zinc-950/95 p-2">
+                                    <img
+                                        src={decryptedUrl}
+                                        alt={decryptedName}
+                                        className="mx-auto max-h-[55vh] max-w-full rounded object-contain"
+                                    />
+                                </div>
                             ) : decryptedMime.startsWith('audio/') ? (
-                                <audio controls src={decryptedUrl} className="w-full" />
+                                <div className="rounded-lg border border-border/60 bg-background p-3">
+                                    <audio controls src={decryptedUrl} className="w-full" />
+                                </div>
                             ) : decryptedMime === 'video/mp4' ? (
-                                <video controls src={decryptedUrl} className="max-h-[55vh] w-full" />
+                                <div className="rounded-lg bg-zinc-950/95 p-2">
+                                    <video controls src={decryptedUrl} className="max-h-[55vh] w-full rounded" />
+                                </div>
                             ) : decryptedMime === 'application/pdf' ? (
                                 <Suspense
                                     fallback={
-                                        <p role="status">{t('Loading PDF viewer…', 'در حال بارگذاری نمایشگر PDF…')}</p>
+                                        <p
+                                            role="status"
+                                            className="flex items-center gap-2 text-xs text-muted-foreground"
+                                        >
+                                            <Spinner className="size-3.5" aria-hidden="true" />
+                                            {t('Loading PDF viewer…', 'در حال بارگذاری نمایشگر PDF…')}
+                                        </p>
                                     }
                                 >
                                     <PdfPreview
@@ -521,35 +621,46 @@ export default function FilePreview({
                         </div>
                     )}
                     {mode === 'image' && (
-                        <img
-                            src={base + '/preview' + pin}
-                            alt={file.name}
-                            className="mx-auto max-h-[60vh] max-w-full object-contain"
-                            onError={fail}
-                        />
+                        <div className="overflow-hidden rounded-xl border border-border/75 bg-zinc-950/95 p-2.5">
+                            <img
+                                src={base + '/preview' + pin}
+                                alt={file.name}
+                                className="mx-auto max-h-[60vh] max-w-full rounded object-contain"
+                                onError={fail}
+                            />
+                        </div>
                     )}
                     {mode === 'audio' && (
-                        <audio
-                            ref={audio}
-                            controls
-                            preload="metadata"
-                            src={base + '/preview' + pin}
-                            className="w-full"
-                            onError={fail}
-                        />
+                        <div className="rounded-xl border border-border/75 bg-muted/25 p-4">
+                            <audio
+                                ref={audio}
+                                controls
+                                preload="metadata"
+                                src={base + '/preview' + pin}
+                                className="w-full"
+                                onError={fail}
+                            />
+                        </div>
                     )}
                     {mode === 'video' && (
-                        <video
-                            controls
-                            preload="metadata"
-                            src={base + '/preview' + pin}
-                            className="max-h-[60vh] w-full"
-                            onError={fail}
-                        />
+                        <div className="overflow-hidden rounded-xl border border-border/75 bg-zinc-950/95 p-2.5">
+                            <video
+                                controls
+                                preload="metadata"
+                                src={base + '/preview' + pin}
+                                className="max-h-[60vh] w-full rounded"
+                                onError={fail}
+                            />
+                        </div>
                     )}
                     {mode === 'pdf' && (
                         <Suspense
-                            fallback={<p role="status">{t('Loading PDF viewer…', 'در حال بارگذاری نمایشگر PDF…')}</p>}
+                            fallback={
+                                <p role="status" className="flex items-center gap-2 text-xs text-muted-foreground">
+                                    <Spinner className="size-3.5" aria-hidden="true" />
+                                    {t('Loading PDF viewer…', 'در حال بارگذاری نمایشگر PDF…')}
+                                </p>
+                            }
                         >
                             <PdfPreview
                                 key={base + ':' + reload}
@@ -562,7 +673,10 @@ export default function FilePreview({
                     {mode === 'document' && (
                         <Suspense
                             fallback={
-                                <p role="status">{t('Loading document viewer…', 'در حال بارگذاری نمایشگر سند…')}</p>
+                                <p role="status" className="flex items-center gap-2 text-xs text-muted-foreground">
+                                    <Spinner className="size-3.5" aria-hidden="true" />
+                                    {t('Loading document viewer…', 'در حال بارگذاری نمایشگر سند…')}
+                                </p>
                             }
                         >
                             <DocumentPreview
@@ -575,50 +689,58 @@ export default function FilePreview({
                         </Suspense>
                     )}
                     {mode === 'text' && (
-                        <pre
-                            dir="auto"
-                            className="max-h-[55vh] overflow-auto whitespace-pre-wrap wrap-anywhere text-sm"
-                        >
-                            {text}
-                        </pre>
+                        <div className="rounded-xl border border-border/75 bg-muted/20 p-3">
+                            <pre
+                                dir="auto"
+                                className="max-h-[55vh] overflow-auto whitespace-pre-wrap wrap-anywhere font-mono text-xs leading-relaxed"
+                            >
+                                {text}
+                            </pre>
+                        </div>
                     )}
                 </div>
             )}
-            <p className="text-xs text-muted-foreground">
+            <p className="text-[11px] leading-relaxed text-muted-foreground">
                 {t(
                     'Preview uses the verified local source or download cache. Preparing it may transfer the full file; closing the dialog does not cancel the cache job.',
                     'پیش‌نمایش از منبع محلی تأییدشده یا کش دانلود استفاده می‌کند؛ آماده‌سازی ممکن است کل فایل را دریافت کند و بستن پنجره کش را لغو نمی‌کند.',
                 )}
             </p>
-            <div className="flex flex-wrap gap-2">
-                {mode === 'audio' && available && onPlayInPlayer && (
-                    <button
-                        type="button"
-                        className={buttonVariants({ variant: 'default', size: 'sm' })}
-                        onClick={() => {
-                            onPlayInPlayer();
-                            onClose();
-                        }}
-                    >
-                        <Play className="size-3.5 fill-current" aria-hidden="true" />
-                        {t('Open in Media Player', 'پخش در موزیک‌پلیر')}
-                    </button>
-                )}
-                {mode !== 'unsupported' && (
-                    <button
-                        className={button}
-                        disabled={busy || loading || checking}
-                        onClick={() => setReload((n) => n + 1)}
-                    >
-                        {t('Retry / refresh', 'تلاش دوباره / تازه‌سازی')}
-                    </button>
-                )}
-                <a className={button} href={base + '/download' + pin} download={file.name}>
-                    {t('Download original', 'دانلود فایل اصلی')}
-                </a>
-                <button className={button} disabled={busy} onClick={onClose}>
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/60 pt-3">
+                <div className="flex flex-wrap items-center gap-2">
+                    {mode === 'audio' && available && onPlayInPlayer && (
+                        <Button
+                            type="button"
+                            size="sm"
+                            onClick={() => {
+                                onPlayInPlayer();
+                                onClose();
+                            }}
+                        >
+                            <Play className="size-3.5 fill-current" aria-hidden="true" />
+                            {t('Open in Media Player', 'پخش در موزیک‌پلیر')}
+                        </Button>
+                    )}
+                    {mode !== 'unsupported' && (
+                        <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            disabled={busy || loading || checking}
+                            onClick={() => setReload((n) => n + 1)}
+                        >
+                            <RefreshCw className="size-3.5" aria-hidden="true" />
+                            {t('Retry / refresh', 'تلاش دوباره / تازه‌سازی')}
+                        </Button>
+                    )}
+                    <a className={button} href={base + '/download' + pin} download={file.name}>
+                        <Download className="size-3.5" aria-hidden="true" />
+                        {t('Download original', 'دانلود فایل اصلی')}
+                    </a>
+                </div>
+                <Button type="button" size="sm" variant="outline" disabled={busy} onClick={onClose}>
                     {t('Close', 'بستن')}
-                </button>
+                </Button>
             </div>
         </div>
     );

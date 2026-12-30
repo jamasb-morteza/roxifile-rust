@@ -4643,11 +4643,11 @@ try {
     );
     assert.equal(
         await evaluate(
-            'Array.from(document.querySelectorAll("dialog button")).find(b=>b.textContent.trim()==="📁 Projects").disabled',
+            'Array.from(document.querySelectorAll("dialog button")).find(b=>b.textContent.trim()==="Projects").disabled',
         ),
         true,
     );
-    await button('📁 Archive', 'document.querySelector("dialog")');
+    await button('Archive', 'document.querySelector("dialog")');
     await wait('document.querySelector("dialog").innerText.includes("No subfolders")');
     await button('Choose this folder', 'document.querySelector("dialog")');
     await wait(
@@ -4673,7 +4673,7 @@ try {
         '!!document.querySelector("dialog input") && document.querySelector("dialog").innerText.includes("Archive")',
     );
     await input('dialog input', 'Named copy.txt');
-    await button('📁 Archive', 'document.querySelector("dialog")');
+    await button('Archive', 'document.querySelector("dialog")');
     await wait(
         'Array.from(document.querySelectorAll("dialog button")).some(b=>b.textContent.trim()==="Choose this folder"&&!b.disabled)',
     );
@@ -4699,7 +4699,7 @@ try {
     await wait(
         '!!document.querySelector("dialog[open]") && document.querySelector("dialog").innerText.includes("Archive")',
     );
-    await button('📁 Archive', 'document.querySelector("dialog")');
+    await button('Archive', 'document.querySelector("dialog")');
     await wait(
         'Array.from(document.querySelectorAll("dialog button")).some(b=>b.textContent.trim()==="Choose this folder"&&!b.disabled)',
     );

@@ -211,51 +211,45 @@ function BulkMetadataForm({
     const valid =
         /^[A-Za-z][A-Za-z0-9_.-]{0,63}$/.test(key) && (remove || new TextEncoder().encode(value).length <= 256);
     return (
-        <div className="space-y-3">
-            <p className="text-sm">
+        <div className="space-y-4">
+            <p className="rounded-lg border border-border/70 bg-muted/35 p-3 text-xs leading-relaxed text-muted-foreground">
                 {t(
                     'Set or remove one metadata field on every selected file. Other fields are preserved. Stale selections are rejected atomically; close and refresh before retrying.',
                     'یک فیلد فراداده را در فایل‌های انتخابی تنظیم یا حذف کنید. سایر فیلدها حفظ می‌شوند؛ در صورت تغییر همزمان، عملیات کامل رد می‌شود.',
                 )}
             </p>
-            <label className="block text-sm">
-                {t('Key', 'کلید')}
-                <input
-                    className="mt-1 block w-full rounded border p-2"
-                    dir="ltr"
-                    value={key}
-                    maxLength={64}
-                    disabled={busy}
-                    onChange={(e) => setKey(e.target.value)}
-                />
+            <label className="block space-y-1.5 text-sm font-medium">
+                <span>{t('Key', 'کلید')}</span>
+                <Input dir="ltr" value={key} maxLength={64} disabled={busy} onChange={(e) => setKey(e.target.value)} />
             </label>
-            <label className="flex items-center gap-2 text-sm">
-                <input type="checkbox" checked={remove} disabled={busy} onChange={(e) => setRemove(e.target.checked)} />
-                {t('Remove field', 'حذف فیلد')}
+            <label className="flex cursor-pointer items-center gap-2.5 rounded-lg border border-border/70 bg-muted/20 px-3 py-2 text-sm">
+                <input
+                    type="checkbox"
+                    className="size-4 accent-primary"
+                    checked={remove}
+                    disabled={busy}
+                    onChange={(e) => setRemove(e.target.checked)}
+                />
+                <span>{t('Remove field', 'حذف فیلد')}</span>
             </label>
             {!remove && (
-                <label className="block text-sm">
-                    {t('Value', 'مقدار')}
-                    <input
-                        className="mt-1 block w-full rounded border p-2"
-                        value={value}
-                        maxLength={256}
-                        disabled={busy}
-                        onChange={(e) => setValue(e.target.value)}
-                    />
+                <label className="block space-y-1.5 text-sm font-medium">
+                    <span>{t('Value', 'مقدار')}</span>
+                    <Input value={value} maxLength={256} disabled={busy} onChange={(e) => setValue(e.target.value)} />
                 </label>
             )}
-            <div className="flex flex-wrap gap-2">
-                <button
-                    className={button}
+            <div className="flex flex-wrap items-center justify-end gap-2 border-t border-border/60 pt-3">
+                <Button type="button" size="sm" variant="outline" disabled={busy} onClick={onClose}>
+                    {t('Cancel', 'لغو')}
+                </Button>
+                <Button
+                    type="button"
+                    size="sm"
                     disabled={busy || !valid}
                     onClick={() => onSubmit(key, remove ? null : value)}
                 >
                     {t('Apply metadata', 'اعمال فراداده')}
-                </button>
-                <button className={button} disabled={busy} onClick={onClose}>
-                    {t('Cancel', 'لغو')}
-                </button>
+                </Button>
             </div>
         </div>
     );
@@ -265,15 +259,21 @@ function Modal({
     children,
     title,
     busy,
+    locale,
+    size = 'md',
     onClose,
 }: {
     children: ReactNode;
     title: string;
     busy: boolean;
+    locale: Locale;
+    size?: 'sm' | 'md' | 'lg';
     onClose: () => void;
 }) {
     const ref = useRef<HTMLDialogElement>(null);
     const titleId = useId();
+    const widthClass =
+        size === 'lg' ? 'w-[min(94vw,48rem)]' : size === 'sm' ? 'w-[min(94vw,32rem)]' : 'w-[min(94vw,38rem)]';
     useEffect(() => {
         const dialog = ref.current;
         const previous = document.activeElement;
@@ -292,11 +292,24 @@ function Modal({
                 e.preventDefault();
                 if (!busy) onClose();
             }}
-            className="m-auto max-h-[85dvh] w-[min(94vw,34rem)] overflow-auto rounded-xl border border-border/80 bg-background p-5 text-foreground shadow-xl backdrop:bg-black/45"
+            className={`m-auto max-h-[88dvh] ${widthClass} overflow-auto rounded-2xl border border-border/80 bg-card p-5 text-foreground shadow-xl backdrop:bg-black/50 backdrop:backdrop-blur-[2px]`}
         >
-            <h2 id={titleId} className="mb-3 text-base font-semibold tracking-tight">
-                {title}
-            </h2>
+            <div className="mb-4 flex items-center justify-between gap-3 border-b border-border/70 pb-3">
+                <h2 id={titleId} className="min-w-0 truncate text-base font-semibold tracking-tight">
+                    {title}
+                </h2>
+                <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon"
+                    className="size-8 shrink-0 text-muted-foreground"
+                    aria-label={locale === 'fa' ? 'بستن پنجره' : 'Dismiss dialog'}
+                    disabled={busy}
+                    onClick={onClose}
+                >
+                    <X className="size-4" aria-hidden="true" />
+                </Button>
+            </div>
             {children}
         </dialog>
     );
@@ -3035,14 +3048,29 @@ function FileManager({
                 </div>
             )}
             {action && (
-                <Modal title={label(action.kind)} busy={busy} onClose={() => setAction(null)}>
+                <Modal
+                    title={label(action.kind)}
+                    busy={busy}
+                    locale={locale}
+                    size={
+                        action.kind === 'preview'
+                            ? 'lg'
+                            : action.kind === 'properties' || action.kind === 'versions' || action.kind === 'offline'
+                              ? 'md'
+                              : 'sm'
+                    }
+                    onClose={() => setAction(null)}
+                >
                     {error && (
-                        <p role="alert" className="mb-3 text-sm text-danger-text">
+                        <p
+                            role="alert"
+                            className="mb-3 rounded-lg border border-destructive/35 bg-destructive/10 px-3 py-2 text-sm text-danger-text"
+                        >
                             {error}
                         </p>
                     )}
                     {'items' in action && (
-                        <p className="mb-3 text-sm text-muted-foreground">
+                        <p className="mb-3 text-xs font-medium text-muted-foreground">
                             {action.items.length} {t('selected entries', 'آیتم انتخابی')}
                         </p>
                     )}
@@ -3198,22 +3226,23 @@ function FileManager({
                                 </p>
                             )}
                             {action.kind === 'purge' && (
-                                <div className="space-y-3">
-                                    <p className="text-sm text-danger-text">
+                                <div className="space-y-3 rounded-xl border border-destructive/35 bg-destructive/8 p-3.5">
+                                    <p className="text-sm leading-relaxed text-danger-text">
                                         {t(
                                             'This permanently deletes catalog entries, including descendants. The last reference queues provider deletion. This cannot be undone. Telegram deletion is not yet confirmed.',
                                             'رکوردهای انتخابی و زیرمجموعه‌های آن‌ها برای همیشه حذف می‌شوند. آخرین Reference درخواست حذف از فضای ذخیره‌سازی ایجاد می‌کند. این عملیات قابل بازگشت نیست؛ حذف از تلگرام هنوز تأیید نشده است.',
                                         )}
                                     </p>
-                                    <label className="block text-sm">
-                                        {t(
-                                            'Type PERMANENTLY_DELETE to confirm',
-                                            'برای تأیید عبارت PERMANENTLY_DELETE را وارد کنید',
-                                        )}
+                                    <label className="block space-y-1.5 text-sm font-medium">
+                                        <span>
+                                            {t(
+                                                'Type PERMANENTLY_DELETE to confirm',
+                                                'برای تأیید عبارت PERMANENTLY_DELETE را وارد کنید',
+                                            )}
+                                        </span>
                                         <Input
                                             dir="ltr"
                                             autoComplete="off"
-                                            className="mt-1"
                                             value={value}
                                             disabled={busy}
                                             onChange={(e) => setValue(e.target.value)}
@@ -3221,19 +3250,7 @@ function FileManager({
                                     </label>
                                 </div>
                             )}
-                            <div className="mt-4 flex flex-wrap gap-2">
-                                <Button
-                                    type="button"
-                                    size="sm"
-                                    loading={busy}
-                                    disabled={
-                                        ((action.kind === 'rename' || action.kind === 'create') && !value.trim()) ||
-                                        (action.kind === 'purge' && value !== 'PERMANENTLY_DELETE')
-                                    }
-                                    onClick={() => void apply()}
-                                >
-                                    {busy ? t('Saving…', 'در حال ذخیره…') : t('Confirm', 'تأیید')}
-                                </Button>
+                            <div className="mt-4 flex flex-wrap items-center justify-end gap-2 border-t border-border/60 pt-3">
                                 <Button
                                     type="button"
                                     size="sm"
@@ -3242,6 +3259,19 @@ function FileManager({
                                     onClick={() => setAction(null)}
                                 >
                                     {t('Cancel', 'انصراف')}
+                                </Button>
+                                <Button
+                                    type="button"
+                                    size="sm"
+                                    variant={action.kind === 'purge' ? 'destructive' : 'default'}
+                                    loading={busy}
+                                    disabled={
+                                        ((action.kind === 'rename' || action.kind === 'create') && !value.trim()) ||
+                                        (action.kind === 'purge' && value !== 'PERMANENTLY_DELETE')
+                                    }
+                                    onClick={() => void apply()}
+                                >
+                                    {busy ? t('Saving…', 'در حال ذخیره…') : t('Confirm', 'تأیید')}
                                 </Button>
                             </div>
                         </>
