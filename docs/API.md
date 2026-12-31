@@ -92,7 +92,7 @@ Apply migration `2026_12_31_000001_create_billing_entitlements` (native `tx.sche
 
 ## Branded PLG pages & Listening Wrapped (`ROXI-MOBILE.17`)
 
-Uncommitted local implementation above `fbc9d2c`; zero new PostgreSQL migrations. All endpoints remain free and ungated under `ROXI-TRUST.14`.
+Committed and deployed live on `nl-jamasb` (`d9c1345`); zero new PostgreSQL migrations. All endpoints remain free and ungated under `ROXI-TRUST.14`.
 
 - `GET /app` — Public Inertia page (`Public/AppDownload`) surfacing direct app downloads from the server client catalog. Direct Android APK downloads become active once a signed release APK (`./clients/android-agent/build-apk.sh --release`) is uploaded to the server.
 - `GET /s/{token}` (`Throttle::per_minute(60)`) — Branded public share page (`Public/ShareLink`) with `roxifile://share?token=...` deep-link handoff. Redacts `display_name`, `size_bytes`, `mime_type`, and `share_id` before unlock or access on `password_required`, `requires_auth`, `restricted`, `revoked`, and `expired` states; unknown tokens return `404`.

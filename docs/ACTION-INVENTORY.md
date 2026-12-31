@@ -623,7 +623,7 @@ Domain action module count unchanged: `97` top-level / `100` total (excluding `m
 
 ## Product-Led Growth surfaces & Listening Wrapped — storage, sharing, media (`ROXI-MOBILE.17`)
 
-Domain action module count unchanged: `97` top-level / `100` total (excluding `mod.rs`; 3 nested under `networking/actions/proxy_probe/`). Uncommitted above `fbc9d2c`; zero new PostgreSQL migrations.
+Domain action module count unchanged: `97` top-level / `100` total (excluding `mod.rs`; 3 nested under `networking/actions/proxy_probe/`). Deployed on `nl-jamasb` (`d9c1345`); zero new PostgreSQL migrations.
 
 | Component / Action | Implementation |
 | --- | --- |

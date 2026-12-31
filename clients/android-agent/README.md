@@ -76,8 +76,8 @@ This Android project pairs a native **Kotlin + Jetpack Compose + Material 3 + Me
     validation). `roxifile-mobile-core` exports `compute_listening_wrapped` over UniFFI
     (`roxifile_mobile_core.kt` `238K`), excluding `is_protected`/`.roxif` items (with ingestion
     refusal as defense in depth) and rendering an escaped EN/FA SVG card. `MusicScreen` adds a
-    Monthly/Yearly Wrapped `AlertDialog` with Android `ACTION_SEND` summary sharing. (Uncommitted
-    local implementation above `fbc9d2c`; JVM/UniFFI `PlgAndWrappedTest` **2/2**, **24/24** total.)
+    Monthly/Yearly Wrapped `AlertDialog` with Android `ACTION_SEND` summary sharing. (Committed
+    & deployed backend as `d9c1345` on `nl-jamasb`; JVM/UniFFI `PlgAndWrappedTest` **2/2**, **24/24** total.)
 
 ## Building APKs & Running Tests
 
