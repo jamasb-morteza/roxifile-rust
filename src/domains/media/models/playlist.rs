@@ -89,6 +89,8 @@ pub struct MediaPlaylist {
     pub allow_contributor_copy: bool,
     #[default]
     pub encrypted: bool,
+    #[default]
+    pub subscriber_only: bool,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
 

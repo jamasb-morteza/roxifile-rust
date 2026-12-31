@@ -5,11 +5,18 @@ import com.roxifile.mobile.core.ListeningWrappedSummary
 sealed class PlgDeepLink {
     data class Share(val token: String) : PlgDeepLink()
     data class Playlist(val playlistId: Long) : PlgDeepLink()
+    data class Curator(val handle: String) : PlgDeepLink()
 }
 
 object PlgDeepLinkParser {
     private const val MIN_TOKEN_LEN = 16
     private const val MAX_TOKEN_LEN = 256
+    private val RESERVED_HANDLES = setOf(
+        "admin", "api", "app", "auth", "billing", "curator", "curators", "files", "gallery",
+        "help", "login", "media", "music", "offline", "packs", "privacy", "register",
+        "roxifile", "settings", "share", "sharing", "storage", "support", "system",
+        "verify", "workspaces",
+    )
 
     fun parse(raw: String?): PlgDeepLink? {
         val trimmed = raw?.trim().orEmpty()
@@ -30,6 +37,12 @@ object PlgDeepLinkParser {
                 val id = params["id"]?.toLongOrNull() ?: return null
                 if (id <= 0L) return null
                 PlgDeepLink.Playlist(id)
+            }
+            trimmed.startsWith("roxifile://curator?") -> {
+                val params = parseQuery(trimmed.removePrefix("roxifile://curator?")) ?: return null
+                if (params.size != 1) return null
+                val handle = normalizeCuratorHandle(params["handle"] ?: return null) ?: return null
+                PlgDeepLink.Curator(handle)
             }
             else -> null
         }
@@ -52,6 +65,16 @@ object PlgDeepLinkParser {
     private fun isValidToken(token: String): Boolean {
         if (token.length !in MIN_TOKEN_LEN..MAX_TOKEN_LEN) return false
         return token.all { ch -> ch in 'a'..'z' || ch in 'A'..'Z' || ch in '0'..'9' || ch == '-' || ch == '_' || ch == '.' }
+    }
+
+    private fun normalizeCuratorHandle(raw: String): String? {
+        val clean = raw.trim().lowercase()
+        if (clean.length !in 3..40) return null
+        if (!(clean.first().isLetterOrDigit() && clean.last().isLetterOrDigit())) return null
+        if (!clean.all { ch -> ch in 'a'..'z' || ch in '0'..'9' || ch == '-' || ch == '_' }) return null
+        if (clean.contains("--") || clean.contains("__")) return null
+        if (clean in RESERVED_HANDLES) return null
+        return clean
     }
 
     fun buildWrappedShareText(wrapped: ListeningWrappedSummary, isFa: Boolean): String {

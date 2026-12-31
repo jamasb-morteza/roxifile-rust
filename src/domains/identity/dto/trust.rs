@@ -124,6 +124,15 @@ pub struct ExportWorkspace {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct CreatorMonetizationExportSummary {
+    pub curator_handle: Option<String>,
+    pub curator_verification_status: Option<String>,
+    pub creator_offers_count: i64,
+    pub creator_purchases_count: i64,
+    pub curator_supports_sent_count: i64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct AccountDataExport {
     pub format: String,
     pub exported_at_unix: String,
@@ -140,4 +149,5 @@ pub struct AccountDataExport {
     pub trusted_recipients: Vec<TrustedRecipientSummary>,
     pub recent_security_events: Vec<SecurityAuditItem>,
     pub billing: Option<BillingExportSummary>,
+    pub creator_monetization: Option<CreatorMonetizationExportSummary>,
 }

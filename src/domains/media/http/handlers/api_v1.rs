@@ -110,6 +110,7 @@ pub struct ApiCreatePlaylistPayload {
     allow_guest_playback: Option<bool>,
     allow_contributor_copy: Option<bool>,
     encrypted: Option<bool>,
+    subscriber_only: Option<bool>,
 }
 
 #[laravel::input]
@@ -127,6 +128,7 @@ pub struct ApiUpdatePlaylistPayload {
     allow_guest_playback: Option<bool>,
     allow_contributor_copy: Option<bool>,
     encrypted: Option<bool>,
+    subscriber_only: Option<bool>,
 }
 
 #[laravel::input]
@@ -252,6 +254,7 @@ pub async fn create_playlist(
             allow_guest_playback: input.allow_guest_playback.unwrap_or(false),
             allow_contributor_copy: input.allow_contributor_copy.unwrap_or(false),
             encrypted: input.encrypted.unwrap_or(false),
+            subscriber_only: input.subscriber_only.unwrap_or(false),
         },
     )
     .await?;
@@ -291,6 +294,7 @@ pub async fn update_playlist(
             allow_guest_playback: input.allow_guest_playback,
             allow_contributor_copy: input.allow_contributor_copy,
             encrypted: input.encrypted,
+            subscriber_only: input.subscriber_only,
         },
     )
     .await?;
@@ -459,4 +463,145 @@ pub async fn get_wrapped(
     )
     .await?;
     json_api(data, StatusCode::OK)
+}
+
+#[laravel::query]
+pub struct ApiCuratorQuery {
+    q: Option<String>,
+}
+
+#[laravel::input]
+#[validate(anyone)]
+pub struct ApiUpsertCuratorProfilePayload {
+    #[validate(required, max_length(48))]
+    handle: String,
+    #[validate(required, max_length(120))]
+    display_name: String,
+    #[validate(max_length(500))]
+    bio: Option<String>,
+    accepts_fan_support: Option<bool>,
+    default_market: Option<String>,
+    support_currency: Option<String>,
+    suggested_tip_minor: Option<i64>,
+    subscriber_monthly_minor: Option<i64>,
+    original_content_attested: Option<bool>,
+}
+
+#[laravel::input]
+#[validate(anyone)]
+pub struct ApiCreateCuratorSupportPayload {
+    #[validate(required, max_length(32))]
+    support_kind: String,
+    #[validate(required, max_length(24))]
+    market: String,
+    distribution_channel: Option<String>,
+    #[validate(required, max_length(32))]
+    payment_rail: String,
+    amount_minor: Option<i64>,
+    #[validate(max_length(280))]
+    message: Option<String>,
+    #[validate(required, max_length(128))]
+    idempotency_key: String,
+}
+
+pub async fn list_curators(
+    _user: Authenticated<User>,
+    Query(q): Query<ApiCuratorQuery>,
+    request: Request,
+) -> laravel::Result<Response> {
+    require_api_scope(&request, "media:read")?;
+    let data = crate::domains::media::actions::curators::list_verified_curators(q.q.as_deref()).await?;
+    json_api(serde_json::json!({ "data": data }), StatusCode::OK)
+}
+
+pub async fn get_my_curator_profile(user: Authenticated<User>, request: Request) -> laravel::Result<Response> {
+    require_api_scope(&request, "media:read")?;
+    let studio = crate::domains::media::actions::curators::get_my_curator_profile(&user).await?;
+    json_api(studio, StatusCode::OK)
+}
+
+pub async fn upsert_my_curator_profile(
+    user: Authenticated<User>,
+    form: ValidRequest<ApiUpsertCuratorProfilePayload>,
+) -> laravel::Result<Response> {
+    let (input, request) = form.into_parts();
+    require_api_scope(&request, "media:write")?;
+    let market = match input.default_market.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        None => roxifile_core::billing::BillingMarket::International,
+        Some(v) => roxifile_core::billing::BillingMarket::parse(v)
+            .ok_or_else(|| laravel::abort_with(422, "Invalid billing market."))?,
+    };
+    let currency = match input
+        .support_currency
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        None => roxifile_core::billing::CurrencyCode::Usd,
+        Some(v) => roxifile_core::billing::CurrencyCode::parse(v)
+            .ok_or_else(|| laravel::abort_with(422, "Invalid currency code."))?,
+    };
+    let profile = crate::domains::media::actions::curators::upsert_curator_profile(
+        &user,
+        crate::domains::media::dto::curators::UpsertCuratorProfileInput {
+            handle: input.handle,
+            display_name: input.display_name,
+            bio: input.bio,
+            accepts_fan_support: input.accepts_fan_support.unwrap_or(false),
+            default_market: market,
+            support_currency: currency,
+            suggested_tip_minor: input.suggested_tip_minor.unwrap_or(0),
+            subscriber_monthly_minor: input.subscriber_monthly_minor,
+            original_content_attested: input.original_content_attested.unwrap_or(false),
+        },
+    )
+    .await?;
+    json_api(profile, StatusCode::OK)
+}
+
+pub async fn create_curator_support(
+    user: Authenticated<User>,
+    Params(handle): Params<String>,
+    billing_cfg: laravel::config::Section<crate::config::BillingConfig>,
+    form: ValidRequest<ApiCreateCuratorSupportPayload>,
+) -> laravel::Result<Response> {
+    let (input, request) = form.into_parts();
+    require_api_scope(&request, "billing:write")?;
+    let market = roxifile_core::billing::BillingMarket::parse(&input.market)
+        .ok_or_else(|| laravel::abort_with(422, "Invalid billing market."))?;
+    let channel = match input
+        .distribution_channel
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        None => roxifile_core::billing::DistributionChannel::AndroidDirectApk,
+        Some(v) => roxifile_core::billing::DistributionChannel::parse(v)
+            .ok_or_else(|| laravel::abort_with(422, "Invalid distribution channel."))?,
+    };
+    let rail = roxifile_core::billing::PaymentRail::parse(&input.payment_rail)
+        .ok_or_else(|| laravel::abort_with(422, "Unsupported payment rail."))?;
+    let app_url = laravel::config().app.url.clone();
+    let order = crate::domains::media::actions::curators::create_curator_support_order(
+        &user,
+        &handle,
+        crate::domains::media::dto::curators::CreateCuratorSupportInput {
+            support_kind: input.support_kind,
+            market,
+            distribution_channel: channel,
+            payment_rail: rail,
+            amount_minor: input.amount_minor,
+            message: input.message,
+            idempotency_key: input.idempotency_key,
+        },
+        &billing_cfg,
+        &app_url,
+    )
+    .await?;
+    let status = if order.idempotent_replay {
+        StatusCode::OK
+    } else {
+        StatusCode::CREATED
+    };
+    json_api(order, status)
 }

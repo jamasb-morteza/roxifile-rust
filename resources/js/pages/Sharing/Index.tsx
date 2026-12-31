@@ -19,6 +19,7 @@ import {
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { AccountField, useAccountText } from '@/components/account/AccountFields';
+import { CreatorOffersPanel } from '@/components/sharing/CreatorOffersPanel';
 import { EncryptedGrantsPanel } from '@/components/sharing/EncryptedGrantsPanel';
 import DestinationPicker from '@/components/file-manager/DestinationPicker';
 import { Badge } from '@/components/ui/badge';
@@ -103,12 +104,12 @@ export type FileRequestSubmissionSummary = {
     created_at_unix: string;
 };
 
-type SharingView = 'outgoing' | 'incoming' | 'requests' | 'encrypted';
+type SharingView = 'outgoing' | 'incoming' | 'requests' | 'encrypted' | 'creator';
 
 function initialSharingView(): SharingView {
     if (typeof window === 'undefined') return 'outgoing';
     const raw = new URLSearchParams(window.location.search).get('view');
-    if (raw === 'incoming' || raw === 'requests' || raw === 'encrypted') return raw;
+    if (raw === 'incoming' || raw === 'requests' || raw === 'encrypted' || raw === 'creator') return raw;
     return 'outgoing';
 }
 
@@ -524,6 +525,16 @@ export default function SharingIndex() {
                     >
                         <LockKeyhole className={`size-3.5 ${iconToneClass('emerald')}`} aria-hidden="true" />
                         {t('Encrypted grants', 'دسترسی‌های رمزنگاری‌شده')}
+                    </Button>
+                    <Button
+                        type="button"
+                        size="sm"
+                        data-sharing-tab-creator
+                        variant={view === 'creator' ? 'secondary' : 'outline'}
+                        aria-pressed={view === 'creator'}
+                        onClick={() => setView('creator')}
+                    >
+                        {t('Creator packs', 'بسته‌های سازنده')}
                     </Button>
                 </nav>
 
@@ -1002,6 +1013,14 @@ export default function SharingIndex() {
 
                 {view === 'encrypted' ? (
                     <EncryptedGrantsPanel ownerId={ownerId} files={files} />
+                ) : view === 'creator' ? (
+                    <CreatorOffersPanel
+                        shareLinks={links.map((l) => ({
+                            id: l.id,
+                            target_kind: l.target_kind,
+                            target_id: l.target_id,
+                        }))}
+                    />
                 ) : (
                     <>
                         <Input

@@ -229,6 +229,21 @@ pub async fn access_share_link(
         }
 
         let id: i64 = row.try_get("id")?;
+        let owner_id: i64 = row.try_get("owner_id")?;
+        if let Some(offer) = super::creator_offers::get_active_offer_for_share_link(id).await? {
+            let offer_id = offer.offer_id.parse::<i64>().unwrap_or(0);
+            let unlocked = match actor_id {
+                Some(aid) if aid == owner_id => true,
+                Some(aid) => super::creator_offers::has_completed_offer_purchase(offer_id, aid).await?,
+                None => false,
+            };
+            if !unlocked {
+                return Err(laravel::abort_with(
+                    402,
+                    "Payment required to access this creator pack or paywalled share link.",
+                ));
+            }
+        }
         let allow_download: bool = row.try_get("allow_download")?;
         let max_downloads: Option<i32> = row.try_get("max_downloads")?;
         let mut download_count: i32 = row.try_get("download_count")?;
@@ -301,41 +316,56 @@ pub async fn preview_public_share(
     let remaining_downloads = max_downloads.map(|max| (max - download_count).max(0));
     let deep_link_uri = roxifile_core::music::build_share_deep_link(&clean_token);
 
-    let redacted = |status: &'static str| PublicSharePreview {
-        status,
-        token: clean_token.clone(),
-        share_id: None,
-        target_kind: None,
-        display_name: None,
-        size_bytes: None,
-        mime_type: None,
-        is_protected: false,
-        has_password,
-        allow_download,
-        remaining_downloads,
-        expires_at_unix: expires_at_unix.clone(),
-        deep_link_uri: if matches!(status, "ready" | "password_required") {
-            deep_link_uri.clone()
-        } else {
-            None
-        },
-    };
+    let redacted =
+        |status: &'static str, paywall: Option<crate::domains::sharing::dto::creator_offers::PaywallPitchSummary>| {
+            PublicSharePreview {
+                status,
+                token: clean_token.clone(),
+                share_id: None,
+                target_kind: None,
+                display_name: None,
+                size_bytes: None,
+                mime_type: None,
+                is_protected: false,
+                has_password,
+                allow_download,
+                remaining_downloads,
+                expires_at_unix: expires_at_unix.clone(),
+                deep_link_uri: if matches!(status, "ready" | "password_required" | "payment_required") {
+                    deep_link_uri.clone()
+                } else {
+                    None
+                },
+                paywall,
+            }
+        };
 
     if revoked {
-        return Ok(redacted("revoked"));
+        return Ok(redacted("revoked", None));
     }
     if expired || max_downloads.is_some_and(|max| download_count >= max) {
-        return Ok(redacted("expired"));
+        return Ok(redacted("expired", None));
     }
     if audience == "private" && actor_id.is_none() {
-        return Ok(redacted("requires_auth"));
+        return Ok(redacted("requires_auth", None));
     }
     if audience == "recipient" && actor_id != recipient_user_id && actor_id != Some(owner_id) {
-        return Ok(redacted("restricted"));
+        return Ok(redacted("restricted", None));
+    }
+    if let Some(offer) = super::creator_offers::get_active_offer_for_share_link(id).await? {
+        let offer_id = offer.offer_id.parse::<i64>().unwrap_or(0);
+        let unlocked = match actor_id {
+            Some(aid) if aid == owner_id => true,
+            Some(aid) => super::creator_offers::has_completed_offer_purchase(offer_id, aid).await?,
+            None => false,
+        };
+        if !unlocked {
+            return Ok(redacted("payment_required", Some(offer)));
+        }
     }
     // Never reveal target name, size, or MIME type before password verification.
     if has_password {
-        return Ok(redacted("password_required"));
+        return Ok(redacted("password_required", None));
     }
 
     let (display_name, size_bytes, mime_type, is_protected) = if target_kind == "file" {
@@ -384,6 +414,7 @@ pub async fn preview_public_share(
         remaining_downloads,
         expires_at_unix,
         deep_link_uri,
+        paywall: None,
     })
 }
 
@@ -429,6 +460,15 @@ pub async fn save_shared_file_to_library(
         let designated: Option<i64> = share.try_get("recipient_user_id")?;
         if audience == "recipient" && designated != Some(recipient) {
             return Err(laravel::abort_with(403, "Share grant does not authorize this recipient."));
+        }
+        if let Some(offer) = super::creator_offers::get_active_offer_for_share_link(share_link_id).await? {
+            let offer_id = offer.offer_id.parse::<i64>().unwrap_or(0);
+            if !super::creator_offers::has_completed_offer_purchase(offer_id, recipient).await? {
+                return Err(laravel::abort_with(
+                    402,
+                    "Payment required to save this creator pack to your library.",
+                ));
+            }
         }
         if !share.try_get::<bool>("allow_download")? {
             return Err(laravel::abort_with(403, "Share grant does not permit saving a copy."));

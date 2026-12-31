@@ -49,6 +49,20 @@ pub fn routes(route: &mut Router) {
             )
             .middleware(Throttle::per_minute(30).bucket("managed-telegram-alert-ack"))
             .middleware(LimitBody::bytes(0));
+        route
+            .post(
+                "/admin/curators/{id}/verify",
+                crate::domains::media::http::handlers::curators::admin_verify,
+            )
+            .middleware(Throttle::per_minute(20).bucket("admin-curator-verify"))
+            .middleware(LimitBody::bytes(2048));
+        route
+            .post(
+                "/admin/creator-offers/{id}/grant",
+                crate::domains::sharing::http::handlers::creator_offers::admin_grant,
+            )
+            .middleware(Throttle::per_minute(20).bucket("admin-creator-grant"))
+            .middleware(LimitBody::bytes(2048));
     });
     use crate::domains::telegram::http::handlers::pairings;
     route.get("/account/telegram-pairings", pairings::status);
@@ -179,6 +193,65 @@ pub fn routes(route: &mut Router) {
     route
         .get("/p/{id}", crate::domains::media::http::handlers::playlists::public_page)
         .middleware(Throttle::per_minute(60).bucket("public-playlist-page"));
+    route
+        .get(
+            "/c/{handle}",
+            crate::domains::media::http::handlers::curators::public_page,
+        )
+        .middleware(Throttle::per_minute(60).bucket("public-curator-page"));
+    route
+        .get(
+            "/packs/{slug}",
+            crate::domains::sharing::http::handlers::creator_offers::public_pack_page,
+        )
+        .middleware(Throttle::per_minute(60).bucket("public-creator-pack-page"));
+    route
+        .get(
+            "/media/curators",
+            crate::domains::media::http::handlers::curators::list_verified,
+        )
+        .middleware(Throttle::per_minute(60).bucket("public-curators-list"));
+    route.get(
+        "/media/curator/profile",
+        crate::domains::media::http::handlers::curators::my_profile,
+    );
+    route
+        .put(
+            "/media/curator/profile",
+            crate::domains::media::http::handlers::curators::upsert_profile,
+        )
+        .middleware(LimitBody::bytes(8192));
+    route
+        .post(
+            "/media/curators/{handle}/support",
+            crate::domains::media::http::handlers::curators::support_checkout,
+        )
+        .middleware(Throttle::per_minute(20).bucket("curator-support-checkout"))
+        .middleware(LimitBody::bytes(4096));
+    route.get(
+        "/sharing/creator-offers",
+        crate::domains::sharing::http::handlers::creator_offers::index,
+    );
+    route
+        .post(
+            "/sharing/creator-offers",
+            crate::domains::sharing::http::handlers::creator_offers::store,
+        )
+        .middleware(Throttle::per_minute(20).bucket("creator-offer-create"))
+        .middleware(LimitBody::bytes(8192));
+    route
+        .delete(
+            "/sharing/creator-offers/{id}",
+            crate::domains::sharing::http::handlers::creator_offers::destroy,
+        )
+        .middleware(LimitBody::bytes(0));
+    route
+        .post(
+            "/sharing/creator-offers/{id}/checkout",
+            crate::domains::sharing::http::handlers::creator_offers::checkout,
+        )
+        .middleware(Throttle::per_minute(20).bucket("creator-offer-checkout"))
+        .middleware(LimitBody::bytes(4096));
     route.get("/privacy", crate::http::handlers::privacy::show);
     route.get(
         "/.well-known/security.txt",

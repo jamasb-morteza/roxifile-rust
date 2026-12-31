@@ -58,16 +58,17 @@ pub use crate::domains::protection::models::{
 };
 
 pub use crate::domains::sharing::models::{
-    SharingEncryptedGrant, SharingEncryptedGrantPolicy, SharingFileRequest, SharingFileRequestPolicy,
-    SharingFileRequestSubmission, SharingLink, SharingLinkPolicy, SharingSaveRequest, SharingWorkspace,
-    SharingWorkspaceActivity, SharingWorkspaceComment, SharingWorkspaceInvitation, SharingWorkspaceItem,
-    SharingWorkspaceMember, SharingWorkspacePolicy, WorkspaceRole,
+    SharingCreatorOffer, SharingCreatorOfferPolicy, SharingCreatorPurchase, SharingEncryptedGrant,
+    SharingEncryptedGrantPolicy, SharingFileRequest, SharingFileRequestPolicy, SharingFileRequestSubmission,
+    SharingLink, SharingLinkPolicy, SharingSaveRequest, SharingWorkspace, SharingWorkspaceActivity,
+    SharingWorkspaceComment, SharingWorkspaceInvitation, SharingWorkspaceItem, SharingWorkspaceMember,
+    SharingWorkspacePolicy, WorkspaceRole,
 };
 
 pub use crate::domains::media::models::{
-    GalleryAlbum, GalleryAlbumItem, GalleryAlbumPolicy, MediaChat, MediaChatPolicy, MediaListeningEvent,
-    MediaObjectExif, MediaPlaylist, MediaPlaylistFolder, MediaPlaylistFolderPolicy, MediaPlaylistMember,
-    MediaPlaylistPolicy, MediaPlaylistSnapshot, MediaPlaylistTrack, MediaTrack, MediaTrackComment,
-    MediaTrackCommentPolicy, MediaTrackDossier, MediaTrackDossierPolicy, MediaTrackPolicy, MediaTrackShowcaseReaction,
-    PlaylistMemberRole,
+    GalleryAlbum, GalleryAlbumItem, GalleryAlbumPolicy, MediaChat, MediaChatPolicy, MediaCuratorProfile,
+    MediaCuratorProfilePolicy, MediaCuratorSupport, MediaListeningEvent, MediaObjectExif, MediaPlaylist,
+    MediaPlaylistFolder, MediaPlaylistFolderPolicy, MediaPlaylistMember, MediaPlaylistPolicy, MediaPlaylistSnapshot,
+    MediaPlaylistTrack, MediaTrack, MediaTrackComment, MediaTrackCommentPolicy, MediaTrackDossier,
+    MediaTrackDossierPolicy, MediaTrackPolicy, MediaTrackShowcaseReaction, PlaylistMemberRole,
 };

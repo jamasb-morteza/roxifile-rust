@@ -1,4 +1,5 @@
 pub mod api_v1;
+pub mod curators;
 pub mod dossier;
 pub mod gallery;
 pub mod gallery_album_items;

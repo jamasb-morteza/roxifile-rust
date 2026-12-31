@@ -123,7 +123,7 @@ async fn related_interests(consent_id: i64, version: i32) -> laravel::Result<Has
 async fn public_playlists() -> laravel::Result<Vec<CuratorPlaylistRecommendation>> {
     let rows = db::query!(
         "SELECT p.id, p.owner_id, NULL::bigint AS folder_id, p.name, p.description, p.kind, NULL::bigint AS cover_file_id,
-            p.visibility, p.collaborative, p.allow_guest_playback, p.allow_contributor_copy, p.encrypted,
+            p.visibility, p.collaborative, p.allow_guest_playback, p.allow_contributor_copy, p.encrypted, p.subscriber_only,
             u.name AS curator_name,
             (SELECT count(*) FROM media_playlist_follows f WHERE f.playlist_id = p.id) AS follower_count,
             (SELECT count(*) FROM media_playlist_likes l WHERE l.playlist_id = p.id) AS like_count,

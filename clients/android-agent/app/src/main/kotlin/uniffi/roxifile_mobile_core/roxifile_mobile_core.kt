@@ -735,6 +735,8 @@ internal object IntegrityCheckingUniffiLib {
     internal fun ensureInitialized() = Unit
     external fun uniffi_roxifile_mobile_core_checksum_func_build_channel_reference_uri(
     ): Int
+    external fun uniffi_roxifile_mobile_core_checksum_func_calculate_mobile_creator_fee(
+    ): Int
     external fun uniffi_roxifile_mobile_core_checksum_func_evaluate_mobile_feature_gate(
     ): Int
     external fun uniffi_roxifile_mobile_core_checksum_func_lan_detect_ip_hint(
@@ -748,6 +750,8 @@ internal object IntegrityCheckingUniffiLib {
     external fun uniffi_roxifile_mobile_core_checksum_func_plan_four_path_share(
     ): Int
     external fun uniffi_roxifile_mobile_core_checksum_func_resolve_mobile_billing_policy(
+    ): Int
+    external fun uniffi_roxifile_mobile_core_checksum_func_validate_mobile_curator_handle(
     ): Int
     external fun uniffi_roxifile_mobile_core_checksum_func_validate_proxy_route(
     ): Int
@@ -1016,6 +1020,8 @@ internal object UniffiLib {
     ): Unit
     external fun uniffi_roxifile_mobile_core_fn_func_build_channel_reference_uri(`peer`: RustBuffer.ByValue,`messageId`: Long,`title`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
+    external fun uniffi_roxifile_mobile_core_fn_func_calculate_mobile_creator_fee(`kind`: RustBuffer.ByValue,`grossMinor`: Long,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
     external fun uniffi_roxifile_mobile_core_fn_func_evaluate_mobile_feature_gate(`entitlements`: RustBuffer.ByValue,`feature`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
     external fun uniffi_roxifile_mobile_core_fn_func_lan_detect_ip_hint(uniffi_out_err: Pointer, 
@@ -1029,6 +1035,8 @@ internal object UniffiLib {
     external fun uniffi_roxifile_mobile_core_fn_func_plan_four_path_share(`ctx`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
     external fun uniffi_roxifile_mobile_core_fn_func_resolve_mobile_billing_policy(`market`: RustBuffer.ByValue,`distributionChannel`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_roxifile_mobile_core_fn_func_validate_mobile_curator_handle(`raw`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
     external fun uniffi_roxifile_mobile_core_fn_func_validate_proxy_route(`rawUrl`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
@@ -1176,6 +1184,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_roxifile_mobile_core_checksum_func_build_channel_reference_uri() and 0xFFFF) != 34568) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if ((lib.uniffi_roxifile_mobile_core_checksum_func_calculate_mobile_creator_fee() and 0xFFFF) != 58893) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if ((lib.uniffi_roxifile_mobile_core_checksum_func_evaluate_mobile_feature_gate() and 0xFFFF) != 8793) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -1195,6 +1206,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_roxifile_mobile_core_checksum_func_resolve_mobile_billing_policy() and 0xFFFF) != 50502) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_roxifile_mobile_core_checksum_func_validate_mobile_curator_handle() and 0xFFFF) != 37993) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_roxifile_mobile_core_checksum_func_validate_proxy_route() and 0xFFFF) != 21374) {
@@ -3535,6 +3549,54 @@ public object FfiConverterTypeFfiCreatedVault: FfiConverterRustBuffer<FfiCreated
     override fun write(value: FfiCreatedVault, buf: ByteBuffer) {
             FfiConverterTypeFfiVaultEnvelope.write(value.`envelope`, buf)
             FfiConverterString.write(value.`recoverySecret`, buf)
+    }
+}
+
+
+
+data class FfiCreatorFeeBreakdown (
+    var `grossMinor`: kotlin.Long
+    , 
+    var `feeBps`: kotlin.Int
+    , 
+    var `platformFeeMinor`: kotlin.Long
+    , 
+    var `creatorNetMinor`: kotlin.Long
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeFfiCreatorFeeBreakdown: FfiConverterRustBuffer<FfiCreatorFeeBreakdown> {
+    override fun read(buf: ByteBuffer): FfiCreatorFeeBreakdown {
+        return FfiCreatorFeeBreakdown(
+            FfiConverterLong.read(buf),
+            FfiConverterInt.read(buf),
+            FfiConverterLong.read(buf),
+            FfiConverterLong.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: FfiCreatorFeeBreakdown) = (
+            FfiConverterLong.allocationSize(value.`grossMinor`) +
+            FfiConverterInt.allocationSize(value.`feeBps`) +
+            FfiConverterLong.allocationSize(value.`platformFeeMinor`) +
+            FfiConverterLong.allocationSize(value.`creatorNetMinor`)
+    )
+
+    override fun write(value: FfiCreatorFeeBreakdown, buf: ByteBuffer) {
+            FfiConverterLong.write(value.`grossMinor`, buf)
+            FfiConverterInt.write(value.`feeBps`, buf)
+            FfiConverterLong.write(value.`platformFeeMinor`, buf)
+            FfiConverterLong.write(value.`creatorNetMinor`, buf)
     }
 }
 
@@ -6459,6 +6521,19 @@ public object FfiConverterSequenceTypeFfiWrappedStatItem: FfiConverterRustBuffer
     }
     
 
+    @Throws(FfiException::class) fun `calculateMobileCreatorFee`(`kind`: kotlin.String, `grossMinor`: kotlin.Long): FfiCreatorFeeBreakdown {
+            return FfiConverterTypeFfiCreatorFeeBreakdown.lift(
+    uniffiRustCallWithError(FfiException) { _status ->
+    UniffiLib.uniffi_roxifile_mobile_core_fn_func_calculate_mobile_creator_fee(
+    
+        
+        FfiConverterString.lower(`kind`),
+        FfiConverterLong.lower(`grossMinor`),_status)
+}
+    )
+    }
+    
+
     @Throws(FfiException::class) fun `evaluateMobileFeatureGate`(`entitlements`: FfiBillingEntitlements, `feature`: kotlin.String): FfiFeatureGateDecision {
             return FfiConverterTypeFfiFeatureGateDecision.lift(
     uniffiRustCallWithError(FfiException) { _status ->
@@ -6540,6 +6615,18 @@ public object FfiConverterSequenceTypeFfiWrappedStatItem: FfiConverterRustBuffer
         
         FfiConverterString.lower(`market`),
         FfiConverterString.lower(`distributionChannel`),_status)
+}
+    )
+    }
+    
+
+    @Throws(FfiException::class) fun `validateMobileCuratorHandle`(`raw`: kotlin.String): kotlin.String {
+            return FfiConverterString.lift(
+    uniffiRustCallWithError(FfiException) { _status ->
+    UniffiLib.uniffi_roxifile_mobile_core_fn_func_validate_mobile_curator_handle(
+    
+        
+        FfiConverterString.lower(`raw`),_status)
 }
     )
     }

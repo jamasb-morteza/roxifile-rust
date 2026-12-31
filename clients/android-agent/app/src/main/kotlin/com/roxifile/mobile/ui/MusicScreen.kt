@@ -585,6 +585,43 @@ fun MusicScreen(
                             }
                         }
                     }
+                    if (state.cloudMusic.verifiedCurators.isNotEmpty()) {
+                        item {
+                            Text(
+                                strings.musicVerifiedCuratorsTitle,
+                                style = MaterialTheme.typography.titleSmall,
+                                color = MaterialTheme.colorScheme.primary,
+                            )
+                        }
+                        items(state.cloudMusic.verifiedCurators, key = { "cur_${it.handle}" }) { cur ->
+                            RoxiCard {
+                                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Text(
+                                            "${cur.displayName} (@${cur.handle})",
+                                            style = MaterialTheme.typography.titleMedium,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        StatusPill(strings.musicCuratorVerifiedBadge, semantic.okBg, semantic.okFg)
+                                    }
+                                    if (cur.bio.isNotBlank()) {
+                                        Text(cur.bio, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
+                                    Text(
+                                        "${cur.publicPlaylistCount} playlists · ${cur.followerCount} followers" +
+                                            if (cur.acceptsFanSupport) " · ${strings.musicCuratorSupportsFans}" else "",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
+                        }
+                    }
                     if (state.cloudMusic.discoveredPlaylists.isEmpty()) {
                         item {
                             EmptyStatePanel(

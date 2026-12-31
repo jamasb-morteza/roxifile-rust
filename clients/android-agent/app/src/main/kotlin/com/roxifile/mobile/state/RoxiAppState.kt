@@ -134,6 +134,7 @@ data class CloudMusicUiState(
     val busy: Boolean = false,
     val cloudPlaylists: List<CloudPlaylistSummary> = emptyList(),
     val discoveredPlaylists: List<CloudPlaylistSummary> = emptyList(),
+    val verifiedCurators: List<com.roxifile.mobile.server.VerifiedCuratorModel> = emptyList(),
     val discoverQuery: String = "",
     val followedIds: Set<String> = emptySet(),
     val likedIds: Set<String> = emptySet(),

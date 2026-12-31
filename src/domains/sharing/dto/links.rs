@@ -2,6 +2,7 @@ use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 
+use super::creator_offers::PaywallPitchSummary;
 use crate::domains::protection::dto::devices::encode_hex;
 
 #[derive(Clone, Debug, Serialize)]
@@ -65,6 +66,7 @@ pub struct PublicSharePreview {
     pub remaining_downloads: Option<i32>,
     pub expires_at_unix: Option<String>,
     pub deep_link_uri: Option<String>,
+    pub paywall: Option<PaywallPitchSummary>,
 }
 
 #[derive(Clone, Debug, Serialize)]

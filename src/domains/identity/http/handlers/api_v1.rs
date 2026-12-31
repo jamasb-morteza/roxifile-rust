@@ -250,6 +250,36 @@ pub async fn openapi() -> laravel::Result<Response> {
             serde_json::json!({ "get": { "summary": "Get monthly or yearly Listening Wrapped stats and SVG card (scope: media:read)" } }),
         ),
         (
+            "/media/curators",
+            serde_json::json!({ "get": { "summary": "List verified music curator profiles (scope: media:read)" } }),
+        ),
+        (
+            "/media/curator/profile",
+            serde_json::json!({
+                "get": { "summary": "Get authenticated user's curator studio profile and ROXI-16H analytics (scope: media:read)" },
+                "put": { "summary": "Create or update attested curator profile (scope: media:write)" }
+            }),
+        ),
+        (
+            "/media/curators/{handle}/support",
+            serde_json::json!({ "post": { "summary": "Create fan tip or monthly subscription checkout order (scope: billing:write)" } }),
+        ),
+        (
+            "/sharing/creator-offers",
+            serde_json::json!({
+                "get": { "summary": "List authenticated user's paywalled share links and creator packs (scope: sharing:read)" },
+                "post": { "summary": "Create attested paywalled share link or creator pack offer (scope: sharing:write)" }
+            }),
+        ),
+        (
+            "/sharing/creator-offers/{id}",
+            serde_json::json!({ "delete": { "summary": "Deactivate creator offer (scope: sharing:write)" } }),
+        ),
+        (
+            "/sharing/creator-offers/{id}/checkout",
+            serde_json::json!({ "post": { "summary": "Create creator offer purchase checkout order (scope: billing:write)" } }),
+        ),
+        (
             "/sync/changes",
             serde_json::json!({ "get": { "summary": "Desktop sync delta cursor (scope: sync:read)" } }),
         ),

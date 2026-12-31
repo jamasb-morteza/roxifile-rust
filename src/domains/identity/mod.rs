@@ -6,8 +6,10 @@ pub mod models;
 pub(crate) mod services;
 
 pub use actions::billing::{
-    billing_gates_enforced, consume_ai_credits, effective_entitlements, require_feature_gate,
-    require_hosted_ai_or_consume_credit, require_share_link_entitlement, require_workspace_entitlement,
+    billing_gates_enforced, billing_sha256_hex, consume_ai_credits, effective_entitlements, rail_secret_configured,
+    require_feature_gate, require_hosted_ai_or_consume_credit, require_share_link_entitlement,
+    require_workspace_entitlement, validate_billing_idempotency_key, validate_billing_short_token,
+    verify_admin_actor_with_password, verify_signed_psp_webhook_request,
 };
 pub use actions::owner::owner;
 pub(crate) use actions::plans::{effective_limits, user_limits_and_usage};

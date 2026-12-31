@@ -9,7 +9,7 @@ import { mutate } from '@/lib/catalog-ui';
 import { useLocale } from '@/lib/ui-preferences';
 
 interface SharePreview {
-    status: 'ready' | 'password_required' | 'requires_auth' | 'restricted' | 'revoked' | 'expired';
+    status: 'ready' | 'password_required' | 'payment_required' | 'requires_auth' | 'restricted' | 'revoked' | 'expired';
     token: string;
     share_id: string | null;
     target_kind: string | null;
@@ -22,6 +22,17 @@ interface SharePreview {
     remaining_downloads: number | null;
     expires_at_unix: string | null;
     deep_link_uri: string | null;
+    paywall?: {
+        offer_id: string;
+        slug: string;
+        offer_kind: string;
+        title: string;
+        market: string;
+        currency: string;
+        price_minor: number;
+        formatted_price: string;
+        platform_fee_bps: number;
+    } | null;
 }
 
 interface Props {
@@ -125,25 +136,32 @@ export default function ShareLinkPage({
                                 <h1 className="truncate text-lg font-semibold">
                                     {preview.display_name
                                         ? preview.display_name
-                                        : preview.status === 'password_required'
-                                          ? t('Password-protected share', 'لینک محافظت‌شده با رمز عبور')
-                                          : preview.status === 'requires_auth'
-                                            ? t('Sign in required', 'نیاز به ورود به حساب')
-                                            : preview.status === 'restricted'
-                                              ? t('Restricted share', 'اشتراک محدودشده')
-                                              : preview.status === 'revoked'
-                                                ? t('Share link revoked', 'این لینک لغو شده است')
-                                                : t('Share link expired', 'مهلت این لینک به پایان رسیده')}
+                                        : preview.status === 'payment_required'
+                                          ? preview.paywall?.title || t('Paid creator content', 'محتوای پولی سازنده')
+                                          : preview.status === 'password_required'
+                                            ? t('Password-protected share', 'لینک محافظت‌شده با رمز عبور')
+                                            : preview.status === 'requires_auth'
+                                              ? t('Sign in required', 'نیاز به ورود به حساب')
+                                              : preview.status === 'restricted'
+                                                ? t('Restricted share', 'اشتراک محدودشده')
+                                                : preview.status === 'revoked'
+                                                  ? t('Share link revoked', 'این لینک لغو شده است')
+                                                  : t('Share link expired', 'مهلت این لینک به پایان رسیده')}
                                 </h1>
                                 <p className="text-xs text-muted-foreground">
                                     {preview.size_bytes
                                         ? formatSize(preview.size_bytes, locale)
-                                        : preview.status === 'password_required'
+                                        : preview.status === 'payment_required'
                                           ? t(
-                                                'Metadata is hidden until unlocked.',
-                                                'جزئیات فایل تا زمان وارد کردن رمز مخفی است.',
+                                                'File details unlock after purchase.',
+                                                'جزئیات فایل پس از خرید نمایش داده می‌شود.',
                                             )
-                                          : t('Shared via RoxiFile BYOS Cloud', 'اشتراک‌گذاری‌شده با RoxiFile')}
+                                          : preview.status === 'password_required'
+                                            ? t(
+                                                  'Metadata is hidden until unlocked.',
+                                                  'جزئیات فایل تا زمان وارد کردن رمز مخفی است.',
+                                              )
+                                            : t('Shared via RoxiFile BYOS Cloud', 'اشتراک‌گذاری‌شده با RoxiFile')}
                                 </p>
                             </div>
                         </div>
@@ -157,6 +175,26 @@ export default function ShareLinkPage({
                             </Badge>
                         )}
                     </div>
+
+                    {preview.status === 'payment_required' && preview.paywall && (
+                        <div className="space-y-3 rounded-xl border border-emerald-500/25 bg-emerald-500/5 p-4">
+                            <div className="flex items-center justify-between gap-2 text-sm">
+                                <span className="font-medium">{preview.paywall.title}</span>
+                                <Badge variant="secondary" className="tabular-nums">
+                                    {preview.paywall.formatted_price}
+                                </Badge>
+                            </div>
+                            <Link
+                                href={`/packs/${preview.paywall.slug}`}
+                                className={buttonVariants({ className: 'w-full' })}
+                            >
+                                {t(
+                                    `View creator pack (${preview.paywall.formatted_price})`,
+                                    `مشاهده و خرید بسته (${preview.paywall.formatted_price})`,
+                                )}
+                            </Link>
+                        </div>
+                    )}
 
                     {preview.status === 'password_required' && !unlocked && (
                         <form onSubmit={(e) => void handleUnlock(e)} className="space-y-3">

@@ -78,6 +78,14 @@ This Android project pairs a native **Kotlin + Jetpack Compose + Material 3 + Me
     refusal as defense in depth) and rendering an escaped EN/FA SVG card. `MusicScreen` adds a
     Monthly/Yearly Wrapped `AlertDialog` with Android `ACTION_SEND` summary sharing. (Committed
     & deployed backend as `d9c1345` on `nl-jamasb`; JVM/UniFFI `PlgAndWrappedTest` **2/2**, **24/24** total.)
+12. **Verified Curators & Creator fee FFI (`ROXI-MOBILE.18`):** `AndroidManifest.xml` registers
+    `roxifile://curator` (`PlgDeepLink.Curator` in `PlgDeepLinkParser.kt` enforcing exact single
+    query parameter, no duplicate keys, and reserved handle rejection). `roxifile-mobile-core`
+    exports `FfiCreatorFeeBreakdown`, `calculate_mobile_creator_fee`, and
+    `validate_mobile_curator_handle` over UniFFI (`roxifile_mobile_core.kt` `241K`).
+    `RoxiServerApiClient.kt` adds `fetchVerifiedCurators` and `fetchMyCreatorOffers`; `MusicScreen`
+    surfaces **Verified Curators** inside `Discover` (EN/FA localized). Uncommitted / not yet
+    deployed above `63145ea`; JVM/UniFFI `PlgAndWrappedTest` **2/2**, **24/24** total.
 
 ## Building APKs & Running Tests
 

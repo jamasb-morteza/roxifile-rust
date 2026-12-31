@@ -54,6 +54,12 @@ Router: `src/routes/api.rs` (`Throttle::per_minute(60)` on `/v1/*` authenticated
 | `/api/v1/media/recommendations` | `GET` | `media:read` | `media_api::get_recommendations` |
 | `/api/v1/media/recommendations/taste-signals` | `POST` / `DELETE` | `media:write` | `media_api::submit_taste_signals` / `media_api::withdraw_taste_signals` |
 | `/api/v1/media/wrapped` | `GET` | `media:read` | `media_api::get_wrapped` |
+| `/api/v1/media/curators` | `GET` | `media:read` | `media_api::list_curators` |
+| `/api/v1/media/curator/profile` | `GET` / `PUT` | `media:read` / `media:write` | `media_api::get_my_curator_profile` / `media_api::upsert_my_curator_profile` |
+| `/api/v1/media/curators/{handle}/support` | `POST` | `billing:write` | `media_api::create_curator_support` |
+| `/api/v1/sharing/creator-offers` | `GET` / `POST` | `sharing:read` / `sharing:write` | `sharing_api::list_creator_offers` / `sharing_api::create_creator_offer` |
+| `/api/v1/sharing/creator-offers/{id}` | `DELETE` | `sharing:write` | `sharing_api::deactivate_creator_offer` |
+| `/api/v1/sharing/creator-offers/{id}/checkout` | `POST` | `billing:write` | `sharing_api::checkout_creator_offer` |
 | `/api/v1/sync/changes` | `GET` | `sync:read` | `api_v1::sync_changes` |
 | `/api/v1/billing/entitlements` | `GET` | `billing:read` | `billing_api::api_entitlements` |
 | `/api/v1/billing/catalog` | `GET` | `billing:read` | `billing_api::api_catalog` |
@@ -99,6 +105,19 @@ Committed and deployed live on `nl-jamasb` (`d9c1345`); zero new PostgreSQL migr
 - `GET /p/{id}` (`Throttle::per_minute(60)`) — Branded public playlist page (`Public/Playlist`) with `roxifile://playlist?id=...` deep-link handoff. Serves only `visibility = 'public' AND encrypted = false` playlists (`404` otherwise), strictly excludes `ROXIF001`/`.roxif` tracks, and joins `users` solely for display name (never `email` or Telegram identifiers).
 - `GET /media/wrapped?period=monthly|yearly&year=YYYY&month=1..12&locale=en|fa` (web session, `401` unauthenticated) and `GET /api/v1/media/wrapped` (Bearer `media:read`, `401` unauthenticated / `403` missing scope) — Return private, non-cacheable JSON Listening Wrapped aggregates plus an escaped 1080×1350 SVG card string, strictly excluding `ROXIF001`/`.roxif` items and counting `excluded_protected_count`.
 - `GET /media/wrapped.svg` (web session) — Returns the same self-contained SVG card with `Content-Type: image/svg+xml; charset=utf-8`, `Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; sandbox`, `X-Content-Type-Options: nosniff`, and `Cache-Control: private, no-store`.
+
+## Creator & Music Curator Monetization (`ROXI-MOBILE.18`)
+
+Implemented and verified locally (uncommitted / not yet deployed above `63145ea`). Apply migration #134 (`2026_12_31_000002_create_creator_curator_monetization.rs`, native `tx.schema()` + partial unique index `sharing_creator_purchases_offer_buyer_completed_uidx`) before serving this version.
+
+- **Platform fees & market policy (`roxifile_core::billing`):** `CREATOR_PACK_PLATFORM_FEE_BPS = 750` (`7.5%` on paid creator file packs / paywalled share links) and `CURATOR_SUPPORT_PLATFORM_FEE_BPS = 1200` (`12%` on opt-in curator fan support). Enforces dual-market currency consistency (`iran => IRR`, `international => USD|EUR`), price bounds (`100_000..=500_000_000` IRR; `100..=100_000` USD cents), reserved handle rejection, and `roxifile://curator?handle=...` deep links.
+- **Public branded pages (`Throttle::per_minute(60)`):**
+  - `GET /c/{handle}` (`Public/Curator`) — Verified curator profile with `ROXI-16H` listening analytics strictly excluding `ROXIF001`/`.roxif` tracks, public playlists, and optional fan-support checkout.
+  - `GET /packs/{slug}` (`Public/CreatorPack`) — Public paid creator pack landing page redacting owner email and raw filenames.
+  - `GET /s/{token}` and `GET /p/{id}` — Extended with `payment_required` redacted pitch for paywalled shares (`402 Payment Required` on unpurchased `/access` and `/save`) and `subscriber_locked: true` (`tracks: []`) for `subscriber_only` playlists (`402` on non-subscribed `GET /media/playlists/{id}` and `GET /api/v1/media/playlists/{id}`).
+- **Attestation, isolation & protection rules:** Enabling curator fan support or creating a creator offer requires `original_content_attested == true` (`422`), live non-deleted target file/directory (`404`), and rejects `ROXIF001`/`.roxif` items (`422`). Suspended curator profiles cannot re-enable monetization (`403`). Self-purchase returns `422`; idempotency parameter mismatch returns `409`; completed repeat purchases are idempotent.
+- **Unified webhook & admin controls:** `POST /api/webhooks/creator/{rail}` (`Throttle::per_minute(120)`, `LimitBody::bytes(65536)`) verifies HMAC-SHA256 signatures and handles `creator_offer.paid` and `curator_support.paid`. Verification and manual grant endpoints (`POST /admin/curators/{id}/verify`, `POST /admin/creator-offers/{id}/grant`) require password-confirmed admin actors.
+- **Bearer API v1 & web session routes:** Session routes live under `/media/curators`, `/media/curator/profile`, `/media/curators/{handle}/support`, `/sharing/creator-offers`, `/sharing/creator-offers/{id}`, and `/sharing/creator-offers/{id}/checkout`; matching Bearer routes are listed in the `/api/v1/*` table above. GDPR export (`creator_monetization`) and permanent account deletion include all four creator/curator tables.
 
 ## Signed Webhooks (`webhook_subscriptions`, `webhook_deliveries`)
 

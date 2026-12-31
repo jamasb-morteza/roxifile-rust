@@ -917,6 +917,57 @@ object RoxiServerApiClient {
         parseBillingEntitlements(sendJson("POST", serverUrl, token, "/api/v1/billing/subscription/cancel", JSONObject()))
     }
 
+    // ---- Creator & Music Curator Monetization (ROXI-MOBILE.18) ----
+
+    fun fetchVerifiedCurators(
+        serverUrl: String,
+        token: String,
+        query: String = "",
+    ): Result<List<VerifiedCuratorModel>> = runCatching {
+        val qs = if (query.isNotBlank()) "?q=${URLEncoder.encode(query.trim(), "UTF-8")}" else ""
+        val obj = getJson(serverUrl, token, "/api/v1/media/curators$qs")
+        val arr = obj.optJSONArray("data") ?: JSONArray()
+        (0 until arr.length()).mapNotNull { idx ->
+            val c = arr.optJSONObject(idx) ?: return@mapNotNull null
+            VerifiedCuratorModel(
+                handle = c.optString("handle"),
+                displayName = c.optString("display_name"),
+                bio = c.optString("bio"),
+                verificationStatus = c.optString("verification_status"),
+                acceptsFanSupport = c.optBoolean("accepts_fan_support", false),
+                publicPlaylistCount = c.optLong("public_playlist_count", 0L),
+                followerCount = c.optLong("follower_count", 0L),
+                deepLinkUri = c.optString("deep_link_uri").takeIf { it.isNotBlank() && it != "null" },
+            )
+        }
+    }
+
+    fun fetchMyCreatorOffers(
+        serverUrl: String,
+        token: String,
+    ): Result<List<CreatorOfferModel>> = runCatching {
+        val obj = getJson(serverUrl, token, "/api/v1/sharing/creator-offers")
+        val arr = obj.optJSONArray("data") ?: JSONArray()
+        (0 until arr.length()).mapNotNull { idx ->
+            val o = arr.optJSONObject(idx) ?: return@mapNotNull null
+            CreatorOfferModel(
+                id = o.optString("id"),
+                shareLinkId = o.optString("share_link_id"),
+                offerKind = o.optString("offer_kind"),
+                slug = o.optString("slug"),
+                title = o.optString("title"),
+                market = o.optString("market"),
+                currency = o.optString("currency"),
+                priceMinor = o.optLong("price_minor", 0L),
+                formattedPrice = o.optString("formatted_price"),
+                platformFeeBps = o.optInt("platform_fee_bps", 750),
+                active = o.optBoolean("active", true),
+                salesCount = o.optLong("sales_count", 0L),
+                creatorNetMinor = o.optLong("creator_net_minor", 0L),
+            )
+        }
+    }
+
     private fun parseBillingEntitlements(obj: JSONObject): BillingEntitlementsResponse {
         val c = obj.getJSONObject("capabilities")
         val subObj = obj.optJSONObject("subscription")

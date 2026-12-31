@@ -338,6 +338,10 @@ interface AppStrings {
     val wrappedShareTextAction: String
     val wrappedClose: String
     val wrappedExcludedNote: String
+    val plgCuratorOpened: String
+    val musicVerifiedCuratorsTitle: String
+    val musicCuratorVerifiedBadge: String
+    val musicCuratorSupportsFans: String
 
     // Four-Path Sharing Delivery, Mode B Sharing/Workspaces, Discover & Sync (ROXI-MOBILE.11-.13)
     val shareSheetTitle: String
@@ -753,6 +757,10 @@ object EnStrings : AppStrings {
     override val wrappedShareTextAction = "Share summary"
     override val wrappedClose = "Close"
     override val wrappedExcludedNote = "ROXIF001 protected plays excluded"
+    override val plgCuratorOpened = "Opened curator profile"
+    override val musicVerifiedCuratorsTitle = "Verified Curators"
+    override val musicCuratorVerifiedBadge = "Verified"
+    override val musicCuratorSupportsFans = "Fan support open"
 
     override val shareSheetTitle = "Share Delivery"
     override val shareSheetSubtitle = "Choose the best delivery path without forcing central server payload relay."
@@ -1165,6 +1173,10 @@ object FaStrings : AppStrings {
     override val wrappedShareTextAction = "اشتراک‌گذاری خلاصه"
     override val wrappedClose = "بستن"
     override val wrappedExcludedNote = "پخش‌های محافظت‌شده ROXIF001 حذف شدند"
+    override val plgCuratorOpened = "پروفایل کیوریتور باز شد"
+    override val musicVerifiedCuratorsTitle = "کیوریتورهای تأییدشده"
+    override val musicCuratorVerifiedBadge = "تأییدشده"
+    override val musicCuratorSupportsFans = "حمایت فعال"
 
     override val shareSheetTitle = "ارسال و اشتراک‌گذاری"
     override val shareSheetSubtitle = "بهترین مسیر انتقال را بدون تحمیل مصرف پهنای باند سرور انتخاب کنید."

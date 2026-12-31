@@ -993,8 +993,10 @@ class RoxiAppController(
             _uiState.update { it.copy(cloudMusic = it.cloudMusic.copy(busy = true, errorMessage = null)) }
             val res = withContext(ioDispatcher) {
                 val mine = RoxiServerApiClient.listCloudPlaylists(serverUrl, token)
-                val disc = RoxiServerApiClient.discoverPublicPlaylists(serverUrl, token, _uiState.value.cloudMusic.discoverQuery)
-                mine.getOrDefault(emptyList()) to disc.getOrDefault(emptyList())
+                val q = _uiState.value.cloudMusic.discoverQuery
+                val disc = RoxiServerApiClient.discoverPublicPlaylists(serverUrl, token, q)
+                val curators = RoxiServerApiClient.fetchVerifiedCurators(serverUrl, token, q)
+                Triple(mine.getOrDefault(emptyList()), disc.getOrDefault(emptyList()), curators.getOrDefault(emptyList()))
             }
             _uiState.update {
                 it.copy(
@@ -1002,6 +1004,7 @@ class RoxiAppController(
                         busy = false,
                         cloudPlaylists = res.first,
                         discoveredPlaylists = res.second,
+                        verifiedCurators = res.third,
                     ),
                 )
             }
@@ -1157,10 +1160,22 @@ class RoxiAppController(
     fun discoverPublicPlaylists(query: String) {
         _uiState.update { it.copy(cloudMusic = it.cloudMusic.copy(discoverQuery = query)) }
         withModeBToken { serverUrl, token ->
-            val res = withContext(ioDispatcher) { RoxiServerApiClient.discoverPublicPlaylists(serverUrl, token, query) }
-            res.fold(
+            val res = withContext(ioDispatcher) {
+                val playlists = RoxiServerApiClient.discoverPublicPlaylists(serverUrl, token, query)
+                val curators = RoxiServerApiClient.fetchVerifiedCurators(serverUrl, token, query)
+                playlists to curators.getOrDefault(emptyList())
+            }
+            res.first.fold(
                 onSuccess = { list ->
-                    _uiState.update { it.copy(cloudMusic = it.cloudMusic.copy(discoveredPlaylists = list, errorMessage = null)) }
+                    _uiState.update {
+                        it.copy(
+                            cloudMusic = it.cloudMusic.copy(
+                                discoveredPlaylists = list,
+                                verifiedCurators = res.second,
+                                errorMessage = null,
+                            ),
+                        )
+                    }
                 },
                 onFailure = { err ->
                     _uiState.update { it.copy(cloudMusic = it.cloudMusic.copy(errorMessage = err.message)) }
@@ -2325,6 +2340,11 @@ class RoxiAppViewModel(application: Application) : AndroidViewModel(application)
                 is com.roxifile.mobile.plg.PlgDeepLink.Playlist -> {
                     controller.selectTab(AppDestination.MUSIC)
                     controller.postSnackbar("${strings.plgPlaylistOpened} #${plgLink.playlistId}")
+                }
+                is com.roxifile.mobile.plg.PlgDeepLink.Curator -> {
+                    controller.selectTab(AppDestination.MUSIC)
+                    controller.discoverPublicPlaylists(plgLink.handle)
+                    controller.postSnackbar("${strings.plgCuratorOpened} @${plgLink.handle}")
                 }
             }
             return

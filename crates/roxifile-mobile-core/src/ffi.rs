@@ -1954,3 +1954,32 @@ impl From<MobileBillingPolicy> for FfiBillingPolicy {
 pub fn resolve_mobile_billing_policy(market: String, distribution_channel: String) -> FfiBillingPolicy {
     core_resolve_mobile_billing_policy(&market, &distribution_channel).into()
 }
+
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct FfiCreatorFeeBreakdown {
+    pub gross_minor: i64,
+    pub fee_bps: i32,
+    pub platform_fee_minor: i64,
+    pub creator_net_minor: i64,
+}
+
+#[uniffi::export]
+pub fn calculate_mobile_creator_fee(kind: String, gross_minor: i64) -> Result<FfiCreatorFeeBreakdown, FfiError> {
+    let parsed =
+        roxifile_core::billing::CreatorMonetizationKind::parse(&kind).ok_or_else(|| FfiError::InvalidInput {
+            detail: format!("unknown creator monetization kind: {kind}"),
+        })?;
+    let b = roxifile_core::billing::calculate_creator_fee_breakdown(parsed, gross_minor);
+    Ok(FfiCreatorFeeBreakdown {
+        gross_minor: b.gross_minor,
+        fee_bps: b.fee_bps,
+        platform_fee_minor: b.platform_fee_minor,
+        creator_net_minor: b.creator_net_minor,
+    })
+}
+
+#[uniffi::export]
+pub fn validate_mobile_curator_handle(raw: String) -> Result<String, FfiError> {
+    roxifile_core::billing::validate_curator_handle(&raw)
+        .map_err(|msg| FfiError::InvalidInput { detail: msg.to_owned() })
+}

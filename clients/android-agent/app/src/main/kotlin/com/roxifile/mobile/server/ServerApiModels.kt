@@ -346,3 +346,30 @@ data class BillingCheckoutOrderResponse(
     val checkoutUrl: String?,
     val idempotentReplay: Boolean,
 )
+
+data class VerifiedCuratorModel(
+    val handle: String,
+    val displayName: String,
+    val bio: String,
+    val verificationStatus: String,
+    val acceptsFanSupport: Boolean,
+    val publicPlaylistCount: Long,
+    val followerCount: Long,
+    val deepLinkUri: String?,
+)
+
+data class CreatorOfferModel(
+    val id: String,
+    val shareLinkId: String,
+    val offerKind: String,
+    val slug: String,
+    val title: String,
+    val market: String,
+    val currency: String,
+    val priceMinor: Long,
+    val formattedPrice: String,
+    val platformFeeBps: Int,
+    val active: Boolean,
+    val salesCount: Long,
+    val creatorNetMinor: Long,
+)

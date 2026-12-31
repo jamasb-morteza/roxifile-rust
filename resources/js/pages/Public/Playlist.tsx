@@ -18,12 +18,15 @@ interface PublicPlaylistData {
     name: string;
     description: string;
     curator_name: string;
+    curator_handle?: string | null;
     tags: string[];
     track_count: number;
     total_duration_seconds: number;
     follower_count: number;
     like_count: number;
     allow_guest_playback: boolean;
+    subscriber_only?: boolean;
+    subscriber_locked?: boolean;
     deep_link_uri: string;
     tracks: PublicTrack[];
 }
@@ -64,9 +67,18 @@ export default function PublicPlaylistPage({ playlist, app_download_url, android
                             <div className="space-y-1">
                                 <h1 className="text-xl font-semibold sm:text-2xl">{playlist.name}</h1>
                                 <p className="text-xs text-muted-foreground">
-                                    {t(
-                                        `Curated by ${playlist.curator_name}`,
-                                        `گردآوری‌شده توسط ${playlist.curator_name}`,
+                                    {playlist.curator_handle ? (
+                                        <Link href={`/c/${playlist.curator_handle}`} className="hover:underline">
+                                            {t(
+                                                `Curated by ${playlist.curator_name}`,
+                                                `گردآوری‌شده توسط ${playlist.curator_name}`,
+                                            )}
+                                        </Link>
+                                    ) : (
+                                        t(
+                                            `Curated by ${playlist.curator_name}`,
+                                            `گردآوری‌شده توسط ${playlist.curator_name}`,
+                                        )
                                     )}{' '}
                                     · {playlist.track_count} {t('tracks', 'قطعه')}
                                 </p>
@@ -119,7 +131,21 @@ export default function PublicPlaylistPage({ playlist, app_download_url, android
                             'پیش‌نمایش قطعات (موارد محافظت‌شده ROXIF001 هرگز نمایش داده نمی‌شوند)',
                         )}
                     </div>
-                    {playlist.tracks.length === 0 ? (
+                    {playlist.subscriber_locked ? (
+                        <div className="space-y-3 p-6 text-center">
+                            <p className="text-sm font-medium">
+                                {t(
+                                    'This playlist is reserved for curator subscribers.',
+                                    'این پلی‌لیست ویژه مشترکین کیوریتور است.',
+                                )}
+                            </p>
+                            {playlist.curator_handle && (
+                                <Link href={`/c/${playlist.curator_handle}`} className={buttonVariants({ size: 'sm' })}>
+                                    {t('View curator profile', 'مشاهده پروفایل کیوریتور')}
+                                </Link>
+                            )}
+                        </div>
+                    ) : playlist.tracks.length === 0 ? (
                         <p className="p-6 text-center text-sm text-muted-foreground">
                             {t('No public tracks listed yet.', 'هنوز قطعهٔ عمومی در این پلی‌لیست وجود ندارد.')}
                         </p>

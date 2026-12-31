@@ -8,11 +8,11 @@ use roxifile_mobile_core::ffi::{
     FfiBillingEntitlements, FfiDrive, FfiDriveKind, FfiFolder, FfiItem, FfiItemKind, FfiOfflineAssetKind, FfiPlatform,
     FfiPlaybackSyncAction, FfiPowerState, FfiProtectedMetadata, FfiRemoteSyncChange, FfiShareDeliveryContext,
     FfiShareDeliveryPath, FfiVaultContext, FfiVaultScope, FfiWorkload, MobileCoreHandle, MobileLanReceiverHandle,
-    build_channel_reference_uri, evaluate_mobile_feature_gate, lan_detect_ip_hint, lan_send_file_direct,
-    mobile_device_model, parse_channel_reference_uri, plan_four_path_share, resolve_mobile_billing_policy,
-    validate_proxy_route, vault_change_password, vault_create, vault_create_recovery_kit, vault_decrypt_file,
-    vault_decrypt_file_path, vault_decrypt_metadata, vault_encrypt_file, vault_encrypt_file_path,
-    vault_encrypt_metadata, vault_read_recovery_kit, vault_verify_unlock,
+    build_channel_reference_uri, calculate_mobile_creator_fee, evaluate_mobile_feature_gate, lan_detect_ip_hint,
+    lan_send_file_direct, mobile_device_model, parse_channel_reference_uri, plan_four_path_share,
+    resolve_mobile_billing_policy, validate_mobile_curator_handle, validate_proxy_route, vault_change_password,
+    vault_create, vault_create_recovery_kit, vault_decrypt_file, vault_decrypt_file_path, vault_decrypt_metadata,
+    vault_encrypt_file, vault_encrypt_file_path, vault_encrypt_metadata, vault_read_recovery_kit, vault_verify_unlock,
 };
 use roxifile_mobile_core::mtproto::{
     LocalHttpConnectBridge, MOBILE_DEVICE_MODEL, MOBILE_SESSION_FORMAT, MemoryKeystore, MobileProxyRoute,
@@ -1175,4 +1175,24 @@ fn local_listening_wrapped_excludes_protected_and_renders_escaped_svg() {
     assert!(!wrapped.card_svg.contains("Hidden.roxif"));
     assert!(wrapped.card_svg.contains("A &amp; B &lt;Band&gt;"));
     assert!(wrapped.card_svg.contains("Evening &lt;Set&gt;.mp3"));
+}
+
+#[test]
+fn creator_fee_breakdown_and_curator_handle_validation_work_via_ffi() {
+    let pack = calculate_mobile_creator_fee("creator_file_pack".to_owned(), 1_000_000).expect("pack fee");
+    assert_eq!(pack.fee_bps, 750);
+    assert_eq!(pack.platform_fee_minor, 75_000);
+    assert_eq!(pack.creator_net_minor, 925_000);
+
+    let tip = calculate_mobile_creator_fee("tip".to_owned(), 1_000).expect("tip fee");
+    assert_eq!(tip.fee_bps, 1200);
+    assert_eq!(tip.platform_fee_minor, 120);
+    assert_eq!(tip.creator_net_minor, 880);
+
+    assert!(calculate_mobile_creator_fee("unknown".to_owned(), 100).is_err());
+    assert_eq!(
+        validate_mobile_curator_handle("Nima_Beats".to_owned()).expect("valid handle"),
+        "nima_beats"
+    );
+    assert!(validate_mobile_curator_handle("admin".to_owned()).is_err());
 }

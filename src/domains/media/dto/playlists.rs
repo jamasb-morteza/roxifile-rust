@@ -33,6 +33,7 @@ pub struct CreatePlaylistInput {
     pub allow_guest_playback: bool,
     pub allow_contributor_copy: bool,
     pub encrypted: bool,
+    pub subscriber_only: bool,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -57,6 +58,7 @@ pub struct PlaylistSummary {
     pub allow_guest_playback: bool,
     pub allow_contributor_copy: bool,
     pub encrypted: bool,
+    pub subscriber_only: bool,
     pub follower_count: i64,
     pub like_count: i64,
     pub track_count: i64,
@@ -111,6 +113,7 @@ pub struct UpdatePlaylistInput {
     pub allow_guest_playback: Option<bool>,
     pub allow_contributor_copy: Option<bool>,
     pub encrypted: Option<bool>,
+    pub subscriber_only: Option<bool>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -134,12 +137,15 @@ pub struct PublicPlaylistPageData {
     pub name: String,
     pub description: String,
     pub curator_name: String,
+    pub curator_handle: Option<String>,
     pub tags: Vec<String>,
     pub track_count: i64,
     pub total_duration_seconds: i64,
     pub follower_count: i64,
     pub like_count: i64,
     pub allow_guest_playback: bool,
+    pub subscriber_only: bool,
+    pub subscriber_locked: bool,
     pub deep_link_uri: String,
     pub tracks: Vec<PublicPlaylistTrackPreview>,
 }

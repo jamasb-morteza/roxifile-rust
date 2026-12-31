@@ -26,11 +26,27 @@ class PlgAndWrappedTest {
         val playlist = PlgDeepLinkParser.parse("roxifile://playlist?id=42")
         assertEquals(PlgDeepLink.Playlist(42L), playlist)
 
+        val curator = PlgDeepLinkParser.parse("roxifile://curator?handle=Nima_Beats")
+        assertEquals(PlgDeepLink.Curator("nima_beats"), curator)
+
         assertNull(PlgDeepLinkParser.parse("roxifile://share?token=short"))
         assertNull(PlgDeepLinkParser.parse("roxifile://share?token=abcDEF0123456789&x=1"))
         assertNull(PlgDeepLinkParser.parse("roxifile://playlist?id=0"))
         assertNull(PlgDeepLinkParser.parse("roxifile://playlist?id=-3"))
+        assertNull(PlgDeepLinkParser.parse("roxifile://curator?handle=admin"))
+        assertNull(PlgDeepLinkParser.parse("roxifile://curator?handle=nima_beats&x=1"))
         assertNull(PlgDeepLinkParser.parse("https://evil.example/share?token=abcDEF0123456789"))
+
+        val packFee = uniffi.roxifile_mobile_core.calculateMobileCreatorFee("creator_file_pack", 1_000_000L)
+        assertEquals(750, packFee.feeBps)
+        assertEquals(75_000L, packFee.platformFeeMinor)
+        assertEquals(925_000L, packFee.creatorNetMinor)
+        val tipFee = uniffi.roxifile_mobile_core.calculateMobileCreatorFee("tip", 1_000L)
+        assertEquals(1200, tipFee.feeBps)
+        assertEquals(120L, tipFee.platformFeeMinor)
+        assertEquals(880L, tipFee.creatorNetMinor)
+        assertEquals("nima_beats", uniffi.roxifile_mobile_core.validateMobileCuratorHandle("Nima_Beats"))
+        assertTrue(runCatching { uniffi.roxifile_mobile_core.validateMobileCuratorHandle("admin") }.isFailure)
     }
 
     @Test

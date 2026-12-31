@@ -27,6 +27,14 @@ pub fn routes(route: &mut Router) {
         .middleware(Throttle::per_minute(120).bucket("billing-psp-webhook"))
         .middleware(LimitBody::bytes(65536));
 
+    route
+        .post(
+            "/webhooks/creator/{rail}",
+            crate::domains::sharing::http::handlers::creator_offers::creator_psp_webhook,
+        )
+        .middleware(Throttle::per_minute(120).bucket("creator-psp-webhook"))
+        .middleware(LimitBody::bytes(65536));
+
     route.get("/v1/openapi.json", api_v1::openapi);
 
     route
@@ -146,6 +154,27 @@ pub fn routes(route: &mut Router) {
                 .middleware(LimitBody::bytes(0));
             route.get("/v1/media/recommendations", media_api::get_recommendations);
             route.get("/v1/media/wrapped", media_api::get_wrapped);
+            route.get("/v1/media/curators", media_api::list_curators);
+            route.get("/v1/media/curator/profile", media_api::get_my_curator_profile);
+            route
+                .put("/v1/media/curator/profile", media_api::upsert_my_curator_profile)
+                .middleware(LimitBody::bytes(8192));
+            route
+                .post("/v1/media/curators/{handle}/support", media_api::create_curator_support)
+                .middleware(LimitBody::bytes(4096));
+            route.get("/v1/sharing/creator-offers", sharing_api::list_creator_offers);
+            route
+                .post("/v1/sharing/creator-offers", sharing_api::create_creator_offer)
+                .middleware(LimitBody::bytes(8192));
+            route
+                .delete("/v1/sharing/creator-offers/{id}", sharing_api::deactivate_creator_offer)
+                .middleware(LimitBody::bytes(0));
+            route
+                .post(
+                    "/v1/sharing/creator-offers/{id}/checkout",
+                    sharing_api::checkout_creator_offer,
+                )
+                .middleware(LimitBody::bytes(4096));
             route
                 .post(
                     "/v1/media/recommendations/taste-signals",

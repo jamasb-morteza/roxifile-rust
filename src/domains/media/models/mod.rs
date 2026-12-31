@@ -1,7 +1,10 @@
+pub mod curator;
 pub mod dossier;
 pub mod gallery;
 pub mod library;
 pub mod playlist;
+
+pub use curator::{MediaCuratorProfile, MediaCuratorProfilePolicy, MediaCuratorSupport};
 
 pub use dossier::{
     MediaTrackComment, MediaTrackCommentPolicy, MediaTrackDossier, MediaTrackDossierPolicy, MediaTrackShowcaseReaction,

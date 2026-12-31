@@ -114,6 +114,7 @@ pub struct CreatePlaylistPayload {
     allow_guest_playback: Option<bool>,
     allow_contributor_copy: Option<bool>,
     encrypted: Option<bool>,
+    subscriber_only: Option<bool>,
 }
 
 #[laravel::input]
@@ -131,6 +132,7 @@ pub struct UpdatePlaylistPayload {
     allow_guest_playback: Option<bool>,
     allow_contributor_copy: Option<bool>,
     encrypted: Option<bool>,
+    subscriber_only: Option<bool>,
 }
 
 #[laravel::query]
@@ -242,6 +244,7 @@ pub async fn store(user: Authenticated<User>, Valid(input): Valid<CreatePlaylist
             allow_guest_playback: input.allow_guest_playback.unwrap_or(false),
             allow_contributor_copy: input.allow_contributor_copy.unwrap_or(false),
             encrypted: input.encrypted.unwrap_or(false),
+            subscriber_only: input.subscriber_only.unwrap_or(false),
         },
     )
     .await?;
@@ -290,6 +293,7 @@ pub async fn update(
             allow_guest_playback: input.allow_guest_playback,
             allow_contributor_copy: input.allow_contributor_copy,
             encrypted: input.encrypted,
+            subscriber_only: input.subscriber_only,
         },
     )
     .await?;
@@ -409,8 +413,13 @@ pub async fn record_play(
     json(updated, StatusCode::OK)
 }
 
-pub async fn public_page(Params(id): Params<String>, request: Request) -> laravel::Result<laravel::inertia::Page> {
-    let playlist = actions::get_public_playlist_page(parse_id(&id)?).await?;
+pub async fn public_page(
+    auth: Auth<User>,
+    Params(id): Params<String>,
+    request: Request,
+) -> laravel::Result<laravel::inertia::Page> {
+    let actor = auth.user().await?;
+    let playlist = actions::get_public_playlist_page(actor.as_ref(), parse_id(&id)?).await?;
     let origin = crate::domains::storage::actions::clients::resolve_public_origin(&request.origin())
         .unwrap_or_else(|_| request.origin());
     let catalog = crate::domains::storage::actions::clients::build_client_catalog(&origin);

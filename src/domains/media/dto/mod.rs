@@ -1,3 +1,4 @@
+pub mod curators;
 pub mod dossier;
 pub mod gallery;
 pub mod library;

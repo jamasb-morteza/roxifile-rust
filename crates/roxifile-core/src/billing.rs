@@ -6,6 +6,151 @@ pub const FREE_OFFLINE_CACHE_SOFT_CAP_MB: i64 = 2048;
 pub const PLUS_PRO_BASE_S3_EDGE_BYTES: i64 = 10 * GIB;
 pub const WORKSPACES_BASE_S3_EDGE_BYTES: i64 = 50 * GIB;
 pub const WORKSPACES_MIN_SEATS: i32 = 5;
+pub const CREATOR_PACK_PLATFORM_FEE_BPS: i32 = 750;
+pub const CURATOR_SUPPORT_PLATFORM_FEE_BPS: i32 = 1200;
+pub const MIN_CREATOR_PRICE_IRR: i64 = 100_000;
+pub const MAX_CREATOR_PRICE_IRR: i64 = 500_000_000;
+pub const MIN_CREATOR_PRICE_USD_CENTS: i64 = 100;
+pub const MAX_CREATOR_PRICE_USD_CENTS: i64 = 100_000;
+
+const RESERVED_CURATOR_HANDLES: &[&str] = &[
+    "admin",
+    "api",
+    "app",
+    "auth",
+    "billing",
+    "curator",
+    "curators",
+    "files",
+    "gallery",
+    "help",
+    "login",
+    "media",
+    "music",
+    "offline",
+    "packs",
+    "privacy",
+    "register",
+    "roxifile",
+    "settings",
+    "share",
+    "sharing",
+    "storage",
+    "support",
+    "system",
+    "verify",
+    "workspaces",
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CreatorMonetizationKind {
+    FilePack,
+    PaywalledShare,
+    CuratorTip,
+    CuratorSubscription,
+}
+
+impl CreatorMonetizationKind {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::FilePack => "creator_file_pack",
+            Self::PaywalledShare => "paywalled_share",
+            Self::CuratorTip => "tip",
+            Self::CuratorSubscription => "monthly_subscription",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "creator_file_pack" | "file_pack" => Some(Self::FilePack),
+            "paywalled_share" => Some(Self::PaywalledShare),
+            "tip" | "curator_tip" => Some(Self::CuratorTip),
+            "monthly_subscription" | "curator_subscription" => Some(Self::CuratorSubscription),
+            _ => None,
+        }
+    }
+
+    pub fn fee_bps(&self) -> i32 {
+        match self {
+            Self::FilePack | Self::PaywalledShare => CREATOR_PACK_PLATFORM_FEE_BPS,
+            Self::CuratorTip | Self::CuratorSubscription => CURATOR_SUPPORT_PLATFORM_FEE_BPS,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlatformFeeBreakdown {
+    pub gross_minor: i64,
+    pub fee_bps: i32,
+    pub platform_fee_minor: i64,
+    pub creator_net_minor: i64,
+}
+
+pub fn calculate_creator_fee_breakdown(kind: CreatorMonetizationKind, gross_minor: i64) -> PlatformFeeBreakdown {
+    let gross = gross_minor.max(0);
+    let fee_bps = kind.fee_bps().clamp(0, 5_000);
+    let fee = gross
+        .checked_mul(i64::from(fee_bps))
+        .and_then(|v| v.checked_add(5_000))
+        .map(|v| v / 10_000)
+        .unwrap_or(0)
+        .clamp(0, gross);
+    PlatformFeeBreakdown {
+        gross_minor: gross,
+        fee_bps,
+        platform_fee_minor: fee,
+        creator_net_minor: gross.saturating_sub(fee),
+    }
+}
+
+pub fn validate_creator_price_minor(currency: CurrencyCode, amount_minor: i64) -> Result<(), &'static str> {
+    if amount_minor <= 0 {
+        return Err("Price must be greater than zero.");
+    }
+    match currency {
+        CurrencyCode::Irr => {
+            if !(MIN_CREATOR_PRICE_IRR..=MAX_CREATOR_PRICE_IRR).contains(&amount_minor) {
+                return Err("IRR price must be between 100,000 and 500,000,000 IRR (10,000 to 50,000,000 Toman).");
+            }
+        }
+        CurrencyCode::Usd | CurrencyCode::Eur => {
+            if !(MIN_CREATOR_PRICE_USD_CENTS..=MAX_CREATOR_PRICE_USD_CENTS).contains(&amount_minor) {
+                return Err("Price must be between 1.00 and 1,000.00 in major currency units.");
+            }
+        }
+    }
+    Ok(())
+}
+
+pub fn validate_curator_handle(raw: &str) -> Result<String, &'static str> {
+    let clean = raw.trim().to_ascii_lowercase();
+    if !(3..=40).contains(&clean.len()) {
+        return Err("Curator handle must be between 3 and 40 characters.");
+    }
+    let bytes = clean.as_bytes();
+    if !bytes[0].is_ascii_alphanumeric() || !bytes[bytes.len() - 1].is_ascii_alphanumeric() {
+        return Err("Curator handle must start and end with a letter or digit.");
+    }
+    if !bytes
+        .iter()
+        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'-' || *b == b'_')
+    {
+        return Err("Curator handle may contain only lowercase letters, digits, hyphens, and underscores.");
+    }
+    if clean.contains("--") || clean.contains("__") {
+        return Err("Curator handle cannot contain consecutive hyphens or underscores.");
+    }
+    if RESERVED_CURATOR_HANDLES.contains(&clean.as_str()) {
+        return Err("This curator handle is reserved.");
+    }
+    Ok(clean)
+}
+
+pub fn build_curator_deep_link(handle: &str) -> Option<String> {
+    let clean = validate_curator_handle(handle).ok()?;
+    Some(format!("roxifile://curator?handle={clean}"))
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -801,5 +946,43 @@ mod tests {
         assert!(free.direct_lan_mesh_p2p);
         assert!(free.on_device_music_player);
         assert!(free.zero_privacy_penalty_guaranteed);
+    }
+
+    #[test]
+    fn calculates_creator_fees_validates_prices_handles_and_deep_links() {
+        let pack = calculate_creator_fee_breakdown(CreatorMonetizationKind::FilePack, 1_000_000);
+        assert_eq!(pack.fee_bps, CREATOR_PACK_PLATFORM_FEE_BPS);
+        assert_eq!(pack.platform_fee_minor, 75_000);
+        assert_eq!(pack.creator_net_minor, 925_000);
+        assert_eq!(pack.platform_fee_minor + pack.creator_net_minor, pack.gross_minor);
+
+        let tip = calculate_creator_fee_breakdown(CreatorMonetizationKind::CuratorTip, 1_000);
+        assert_eq!(tip.fee_bps, CURATOR_SUPPORT_PLATFORM_FEE_BPS);
+        assert_eq!(tip.platform_fee_minor, 120);
+        assert_eq!(tip.creator_net_minor, 880);
+
+        let round = calculate_creator_fee_breakdown(CreatorMonetizationKind::PaywalledShare, 333);
+        assert_eq!(round.platform_fee_minor, 25);
+        assert_eq!(round.creator_net_minor, 308);
+
+        assert!(validate_creator_price_minor(CurrencyCode::Irr, 100_000).is_ok());
+        assert!(validate_creator_price_minor(CurrencyCode::Irr, 99_999).is_err());
+        assert!(validate_creator_price_minor(CurrencyCode::Usd, 499).is_ok());
+        assert!(validate_creator_price_minor(CurrencyCode::Usd, 50).is_err());
+        assert!(validate_creator_price_minor(CurrencyCode::Eur, 100_001).is_err());
+
+        assert_eq!(validate_curator_handle("Nima_Beats").unwrap(), "nima_beats");
+        assert!(validate_curator_handle("ab").is_err());
+        assert!(validate_curator_handle("-bad").is_err());
+        assert!(validate_curator_handle("bad--name").is_err());
+        assert!(validate_curator_handle("admin").is_err());
+        assert!(validate_curator_handle("roxifile").is_err());
+        assert!(validate_curator_handle("bad!handle").is_err());
+
+        assert_eq!(
+            build_curator_deep_link("Nima-Beats").as_deref(),
+            Some("roxifile://curator?handle=nima-beats")
+        );
+        assert_eq!(build_curator_deep_link("admin"), None);
     }
 }

@@ -65,6 +65,41 @@ fn verify_hmac_sha256(secret: &str, message: &[u8], signature_hex: &str) -> lara
     hmac::verify(&key, message, &sig).map_err(|_| laravel::abort_with(401, "Invalid billing signature."))
 }
 
+pub fn rail_secret_configured(config: &BillingConfig, rail: PaymentRail) -> bool {
+    config.is_rail_configured(rail)
+}
+
+pub fn verify_signed_psp_webhook_request(
+    rail: PaymentRail,
+    raw_body: &[u8],
+    signature_hex: &str,
+    config: &BillingConfig,
+) -> laravel::Result<()> {
+    if !rail_supports_psp_webhook(rail) {
+        return Err(laravel::abort_with(422, "Payment rail does not accept PSP webhooks."));
+    }
+    let secret = config
+        .webhook_secret_for(rail)
+        .ok_or_else(|| laravel::abort_with(503, "Webhook verification secret is not configured."))?;
+    verify_hmac_sha256(secret, raw_body, signature_hex)
+}
+
+pub async fn verify_admin_actor_with_password(actor: &User, password: &Password) -> laravel::Result<i64> {
+    require_admin_password(actor, password).await
+}
+
+pub fn billing_sha256_hex(bytes: &[u8]) -> String {
+    sha256_hex(bytes)
+}
+
+pub fn validate_billing_idempotency_key(raw: &str) -> laravel::Result<String> {
+    validate_idempotency_key(raw)
+}
+
+pub fn validate_billing_short_token(raw: &str, label: &str, max_len: usize) -> laravel::Result<String> {
+    validate_short_token(raw, label, max_len)
+}
+
 fn validate_idempotency_key(raw: &str) -> laravel::Result<String> {
     let clean = raw.trim();
     let valid = !clean.is_empty()

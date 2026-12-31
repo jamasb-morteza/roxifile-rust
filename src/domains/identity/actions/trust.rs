@@ -327,6 +327,39 @@ pub(crate) async fn export_account_data(actor: &User) -> laravel::Result<Account
     let trusted_recipients = load_trusted_recipients(owner, 200).await?;
     let recent_security_events = load_audit_events(owner, 100).await?;
     let billing = Some(super::billing::billing_export_summary(owner).await?);
+    let curator_row =
+        db::query!("SELECT handle, verification_status FROM media_curator_profiles WHERE user_id = {owner}")
+            .select_one()
+            .await?;
+    let (curator_handle, curator_verification_status) = match curator_row {
+        Some(r) => (
+            Some(r.try_get::<String>("handle")?),
+            Some(r.try_get::<String>("verification_status")?),
+        ),
+        None => (None, None),
+    };
+    let creator_offers_count =
+        db::query!("SELECT count(*)::bigint FROM sharing_creator_offers WHERE owner_id = {owner}")
+            .scalar::<i64>()
+            .await?
+            .unwrap_or(0);
+    let creator_purchases_count =
+        db::query!("SELECT count(*)::bigint FROM sharing_creator_purchases WHERE buyer_user_id = {owner}")
+            .scalar::<i64>()
+            .await?
+            .unwrap_or(0);
+    let curator_supports_sent_count =
+        db::query!("SELECT count(*)::bigint FROM media_curator_supports WHERE supporter_user_id = {owner}")
+            .scalar::<i64>()
+            .await?
+            .unwrap_or(0);
+    let creator_monetization = Some(super::super::dto::trust::CreatorMonetizationExportSummary {
+        curator_handle,
+        curator_verification_status,
+        creator_offers_count,
+        creator_purchases_count,
+        curator_supports_sent_count,
+    });
 
     let protected_files = files.iter().filter(|f| f.protected).count();
     let summary = ExportSummary {
@@ -376,6 +409,7 @@ pub(crate) async fn export_account_data(actor: &User) -> laravel::Result<Account
         trusted_recipients,
         recent_security_events,
         billing,
+        creator_monetization,
     })
 }
 
@@ -464,6 +498,18 @@ pub(crate) async fn hard_delete_account(
             .delete()
             .await?;
         db::query!("DELETE FROM media_playback_sync_state WHERE user_id = {owner}")
+            .delete()
+            .await?;
+        db::query!("DELETE FROM sharing_creator_purchases WHERE buyer_user_id = {owner}")
+            .delete()
+            .await?;
+        db::query!("DELETE FROM sharing_creator_offers WHERE owner_id = {owner}")
+            .delete()
+            .await?;
+        db::query!("DELETE FROM media_curator_supports WHERE supporter_user_id = {owner}")
+            .delete()
+            .await?;
+        db::query!("DELETE FROM media_curator_profiles WHERE user_id = {owner}")
             .delete()
             .await?;
         db::query!("DELETE FROM media_track_showcase_reactions WHERE user_id = {owner}")

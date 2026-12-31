@@ -38,6 +38,7 @@
                 <data android:scheme="roxifile" android:host="channel" />
                 <data android:scheme="roxifile" android:host="share" />
                 <data android:scheme="roxifile" android:host="playlist" />
+                <data android:scheme="roxifile" android:host="curator" />
             </intent-filter>
         </activity>
 

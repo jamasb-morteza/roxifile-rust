@@ -52,6 +52,7 @@ pub(super) fn map_playlist_summary(row: &laravel::db::Row) -> laravel::Result<Pl
         allow_guest_playback: row.try_get("allow_guest_playback")?,
         allow_contributor_copy: row.try_get("allow_contributor_copy")?,
         encrypted: row.try_get("encrypted")?,
+        subscriber_only: row.try_get::<bool>("subscriber_only").unwrap_or(false),
         follower_count: row.try_get("follower_count")?,
         like_count: row.try_get("like_count")?,
         track_count: row.try_get("track_count")?,
@@ -62,7 +63,7 @@ pub(super) fn map_playlist_summary(row: &laravel::db::Row) -> laravel::Result<Pl
 async fn load_playlist_summary(playlist_id: i64) -> laravel::Result<PlaylistSummary> {
     let row = db::query!(
         "SELECT p.id, p.owner_id, p.folder_id, p.name, p.description, p.kind, p.cover_file_id,
-            p.visibility, p.collaborative, p.allow_guest_playback, p.allow_contributor_copy, p.encrypted,
+            p.visibility, p.collaborative, p.allow_guest_playback, p.allow_contributor_copy, p.encrypted, p.subscriber_only,
             (SELECT count(*)::bigint FROM media_playlist_follows f WHERE f.playlist_id = p.id) AS follower_count,
             (SELECT count(*)::bigint FROM media_playlist_likes l WHERE l.playlist_id = p.id) AS like_count,
             (SELECT count(*)::bigint FROM media_playlist_tracks pt WHERE pt.playlist_id = p.id) AS track_count,
@@ -255,14 +256,20 @@ pub async fn create_playlist(user: &User, input: CreatePlaylistInput) -> laravel
     let visibility = validate_visibility(&input.visibility)?;
     let smart_rules = validate_smart_rules(&kind, input.smart_rules)?;
 
-    if input.encrypted && (visibility == "public" || input.allow_guest_playback) {
+    if input.encrypted && (visibility == "public" || input.allow_guest_playback || input.subscriber_only) {
         return Err(laravel::abort_with(
             422,
-            "Encrypted playlists cannot be public or permit guest playback.",
+            "Encrypted playlists cannot be public, subscriber-only, or permit guest playback.",
         ));
     }
     if input.collaborative && kind == "smart" {
         return Err(laravel::abort_with(422, "Smart playlists cannot be collaborative."));
+    }
+    if input.subscriber_only && !super::curators::has_attested_curator_profile(owner).await? {
+        return Err(laravel::abort_with(
+            422,
+            "Create an attested curator profile before marking playlists as subscriber-only.",
+        ));
     }
     if kind == "smart" || input.collaborative || input.encrypted {
         identity::require_feature_gate(owner, roxifile_core::billing::GatedFeature::MusicProFeatures).await?;
@@ -310,15 +317,16 @@ pub async fn create_playlist(user: &User, input: CreatePlaylistInput) -> laravel
         let allow_guest = input.allow_guest_playback;
         let allow_copy = input.allow_contributor_copy;
         let encrypted = input.encrypted;
+        let subscriber_only = input.subscriber_only;
 
         let id = db::query!(
             "INSERT INTO media_playlists (
                 owner_id, folder_id, name, description, kind, smart_rules, cover_file_id,
-                visibility, collaborative, allow_guest_playback, allow_contributor_copy, encrypted
+                visibility, collaborative, allow_guest_playback, allow_contributor_copy, encrypted, subscriber_only
              )
              VALUES (
                 {owner}, {folder_id}, {name}, {description}, {kind}, CAST({rules_json}::text AS jsonb), {cover_file_id},
-                {visibility}, {collaborative}, {allow_guest}, {allow_copy}, {encrypted}
+                {visibility}, {collaborative}, {allow_guest}, {allow_copy}, {encrypted}, {subscriber_only}
              )
              RETURNING id"
         )
@@ -364,7 +372,7 @@ pub async fn list_playlists(user: &User, query: PlaylistListQuery) -> laravel::R
 
     let rows = db::query!(
         "SELECT p.id, p.owner_id, p.folder_id, p.name, p.description, p.kind, p.cover_file_id,
-            p.visibility, p.collaborative, p.allow_guest_playback, p.allow_contributor_copy, p.encrypted,
+            p.visibility, p.collaborative, p.allow_guest_playback, p.allow_contributor_copy, p.encrypted, p.subscriber_only,
             (SELECT count(*)::bigint FROM media_playlist_follows f WHERE f.playlist_id = p.id) AS follower_count,
             (SELECT count(*)::bigint FROM media_playlist_likes l WHERE l.playlist_id = p.id) AS like_count,
             (SELECT count(*)::bigint FROM media_playlist_tracks pt WHERE pt.playlist_id = p.id) AS track_count,
@@ -400,7 +408,7 @@ pub async fn discover_public_playlists(q: Option<&str>) -> laravel::Result<Vec<P
     let q = q.map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
     let rows = db::query!(
         "SELECT p.id, p.owner_id, p.folder_id, p.name, p.description, p.kind, p.cover_file_id,
-            p.visibility, p.collaborative, p.allow_guest_playback, p.allow_contributor_copy, p.encrypted,
+            p.visibility, p.collaborative, p.allow_guest_playback, p.allow_contributor_copy, p.encrypted, p.subscriber_only,
             (SELECT count(*)::bigint FROM media_playlist_follows f WHERE f.playlist_id = p.id) AS follower_count,
             (SELECT count(*)::bigint FROM media_playlist_likes l WHERE l.playlist_id = p.id) AS like_count,
             (SELECT count(*)::bigint FROM media_playlist_tracks pt WHERE pt.playlist_id = p.id) AS track_count,
@@ -428,7 +436,7 @@ pub async fn show_playlist(user: Option<&User>, playlist_id: i64) -> laravel::Re
     }
     let meta = db::query!(
         "SELECT id, owner_id, kind, smart_rules::text AS smart_rules_text,
-            visibility, allow_guest_playback, encrypted
+            visibility, allow_guest_playback, encrypted, subscriber_only
          FROM media_playlists
          WHERE id = {playlist_id}"
     )
@@ -441,6 +449,7 @@ pub async fn show_playlist(user: Option<&User>, playlist_id: i64) -> laravel::Re
     let visibility: String = meta.try_get("visibility")?;
     let allow_guest: bool = meta.try_get("allow_guest_playback")?;
     let encrypted: bool = meta.try_get("encrypted")?;
+    let subscriber_only: bool = meta.try_get("subscriber_only")?;
     let rules_text: Option<String> = meta.try_get("smart_rules_text")?;
     let smart_rules: Option<SmartPlaylistRules> = rules_text.as_deref().map(serde_json::from_str).transpose()?;
 
@@ -460,6 +469,18 @@ pub async fn show_playlist(user: Option<&User>, playlist_id: i64) -> laravel::Re
     if role.is_none() {
         if encrypted || visibility != "public" {
             return Err(laravel::abort_with(404, "Playlist unavailable."));
+        }
+        if subscriber_only {
+            let subscribed = match actor_id {
+                Some(aid) => super::curators::has_active_curator_subscription(owner_id, aid).await?,
+                None => false,
+            };
+            if !subscribed {
+                return Err(laravel::abort_with(
+                    402,
+                    "An active curator subscription is required to view this playlist.",
+                ));
+            }
         }
         if actor_id.is_none() && !allow_guest {
             return Err(laravel::abort_with(
@@ -581,7 +602,8 @@ pub async fn update_playlist(
         || input.collaborative.is_some()
         || input.allow_guest_playback.is_some()
         || input.allow_contributor_copy.is_some()
-        || input.encrypted.is_some();
+        || input.encrypted.is_some()
+        || input.subscriber_only.is_some();
 
     db::transaction(async |_| {
         catalog::lock_owner(actor).await?;
@@ -589,7 +611,7 @@ pub async fn update_playlist(
             "SELECT p.owner_id, p.folder_id, p.name, p.description, p.kind,
                 p.smart_rules::text AS smart_rules_text, p.cover_file_id,
                 p.visibility, p.collaborative, p.allow_guest_playback,
-                p.allow_contributor_copy, p.encrypted, m.role
+                p.allow_contributor_copy, p.encrypted, p.subscriber_only, m.role
              FROM media_playlists p
              JOIN media_playlist_members m ON m.playlist_id = p.id AND m.user_id = {actor}
              WHERE p.id = {playlist_id}
@@ -625,6 +647,7 @@ pub async fn update_playlist(
         let current_guest: bool = prow.try_get("allow_guest_playback")?;
         let current_copy: bool = prow.try_get("allow_contributor_copy")?;
         let current_encrypted: bool = prow.try_get("encrypted")?;
+        let current_sub_only: bool = prow.try_get("subscriber_only")?;
 
         let name = match input.name {
             Some(ref raw) => validate_playlist_name(raw)?,
@@ -705,11 +728,18 @@ pub async fn update_playlist(
         let allow_guest = input.allow_guest_playback.unwrap_or(current_guest);
         let allow_copy = input.allow_contributor_copy.unwrap_or(current_copy);
         let encrypted = input.encrypted.unwrap_or(current_encrypted);
+        let subscriber_only = input.subscriber_only.unwrap_or(current_sub_only);
 
-        if encrypted && (visibility == "public" || allow_guest) {
+        if encrypted && (visibility == "public" || allow_guest || subscriber_only) {
             return Err(laravel::abort_with(
                 422,
-                "Encrypted playlists cannot be public or permit guest playback.",
+                "Encrypted playlists cannot be public, subscriber-only, or permit guest playback.",
+            ));
+        }
+        if subscriber_only && !super::curators::has_attested_curator_profile(owner_id).await? {
+            return Err(laravel::abort_with(
+                422,
+                "Create an attested curator profile before marking playlists as subscriber-only.",
             ));
         }
         if collaborative && kind == "smart" {
@@ -734,6 +764,7 @@ pub async fn update_playlist(
                  allow_guest_playback = {allow_guest},
                  allow_contributor_copy = {allow_copy},
                  encrypted = {encrypted},
+                 subscriber_only = {subscriber_only},
                  updated_at = clock_timestamp()
              WHERE id = {playlist_id}"
         )
@@ -1641,6 +1672,7 @@ pub async fn record_playlist_playback(
 }
 
 pub async fn get_public_playlist_page(
+    actor: Option<&User>,
     playlist_id: i64,
 ) -> laravel::Result<crate::domains::media::dto::playlists::PublicPlaylistPageData> {
     use crate::domains::media::dto::playlists::{PublicPlaylistPageData, PublicPlaylistTrackPreview};
@@ -1651,7 +1683,8 @@ pub async fn get_public_playlist_page(
 
     // Join users ONLY for public display name — never query or serialize email or Telegram IDs.
     let meta = db::query!(
-        "SELECT p.id, p.name, p.description, p.allow_guest_playback, u.name AS curator_name,
+        "SELECT p.id, p.owner_id, p.name, p.description, p.allow_guest_playback, p.subscriber_only,
+            u.name AS curator_name, cp.handle AS curator_handle,
             (SELECT count(*)::bigint FROM media_playlist_follows f WHERE f.playlist_id = p.id) AS follower_count,
             (SELECT count(*)::bigint FROM media_playlist_likes l WHERE l.playlist_id = p.id) AS like_count,
             COALESCE((
@@ -1662,54 +1695,89 @@ pub async fn get_public_playlist_page(
             ), '[]'::jsonb)::text AS tags_json
          FROM media_playlists p
          JOIN users u ON u.id = p.owner_id
+         LEFT JOIN media_curator_profiles cp ON cp.user_id = p.owner_id AND cp.verification_status <> 'suspended'
          WHERE p.id = {playlist_id} AND p.visibility = 'public' AND p.encrypted = false"
     )
     .select_one()
     .await?
     .ok_or_else(|| laravel::abort_with(404, "Playlist unavailable."))?;
 
+    let owner_id: i64 = meta.try_get("owner_id")?;
+    let subscriber_only: bool = meta.try_get("subscriber_only")?;
     let tags_json: String = meta.try_get("tags_json")?;
     let tags: Vec<String> = serde_json::from_str(&tags_json).unwrap_or_default();
 
-    let rows = db::query!(
-        "SELECT t.title, t.artist, t.album, t.duration_seconds, pt.copy_authorized
-         FROM media_playlist_tracks pt
-         JOIN media_tracks t ON t.id = pt.track_id
-         LEFT JOIN files f ON f.id = t.file_id AND f.user_id = t.user_id
-         LEFT JOIN storage_objects o ON o.id = f.object_id AND o.user_id = f.user_id
-         LEFT JOIN upload_transfers u ON u.id = o.id AND u.user_id = o.user_id
-         WHERE pt.playlist_id = {playlist_id}
-           AND lower(COALESCE(t.mime_type, '')) <> 'application/x-roxifile-encrypted'
-           AND lower(t.title) NOT LIKE '%.roxif'
-           AND (f.id IS NULL OR (
-               u.protected_header IS NULL
-               AND u.protected_metadata IS NULL
-               AND lower(COALESCE(o.mime_type, '')) <> 'application/x-roxifile-encrypted'
-               AND lower(f.name) NOT LIKE '%.roxif'
-           ))
-         ORDER BY pt.position ASC, pt.track_id ASC
-         LIMIT 50"
-    )
-    .select()
-    .await?;
-
-    let mut total_duration_seconds: i64 = 0;
-    let mut tracks = Vec::with_capacity(rows.len());
-    for row in rows {
-        let duration_seconds: Option<i32> = row.try_get("duration_seconds")?;
-        if let Some(secs) = duration_seconds {
-            total_duration_seconds = total_duration_seconds.saturating_add(i64::from(secs.max(0)));
+    let actor_id = actor.map(identity::owner).transpose()?;
+    let subscriber_locked = if subscriber_only {
+        match actor_id {
+            Some(aid) if aid == owner_id => false,
+            Some(aid) => {
+                let is_member = db::query!(
+                    "SELECT EXISTS (SELECT 1 FROM media_playlist_members WHERE playlist_id = {playlist_id} AND user_id = {aid})"
+                )
+                .scalar::<bool>()
+                .await?
+                .unwrap_or(false);
+                if is_member {
+                    false
+                } else {
+                    !super::curators::has_active_curator_subscription(owner_id, aid).await?
+                }
+            }
+            None => true,
         }
-        tracks.push(PublicPlaylistTrackPreview {
-            title: row.try_get("title")?,
-            artist: row.try_get("artist")?,
-            album: row.try_get("album")?,
-            duration_seconds,
-            copy_authorized: row.try_get("copy_authorized")?,
-        });
-    }
+    } else {
+        false
+    };
 
-    let track_count = i64::try_from(tracks.len()).unwrap_or(0);
+    let (tracks, track_count, total_duration_seconds) = if subscriber_locked {
+        let cnt = db::query!("SELECT count(*)::bigint FROM media_playlist_tracks WHERE playlist_id = {playlist_id}")
+            .scalar::<i64>()
+            .await?
+            .unwrap_or(0);
+        (Vec::new(), cnt, 0)
+    } else {
+        let rows = db::query!(
+            "SELECT t.title, t.artist, t.album, t.duration_seconds, pt.copy_authorized
+             FROM media_playlist_tracks pt
+             JOIN media_tracks t ON t.id = pt.track_id
+             LEFT JOIN files f ON f.id = t.file_id AND f.user_id = t.user_id
+             LEFT JOIN storage_objects o ON o.id = f.object_id AND o.user_id = f.user_id
+             LEFT JOIN upload_transfers u ON u.id = o.id AND u.user_id = o.user_id
+             WHERE pt.playlist_id = {playlist_id}
+               AND lower(COALESCE(t.mime_type, '')) <> 'application/x-roxifile-encrypted'
+               AND lower(t.title) NOT LIKE '%.roxif'
+               AND (f.id IS NULL OR (
+                   u.protected_header IS NULL
+                   AND u.protected_metadata IS NULL
+                   AND lower(COALESCE(o.mime_type, '')) <> 'application/x-roxifile-encrypted'
+                   AND lower(f.name) NOT LIKE '%.roxif'
+               ))
+             ORDER BY pt.position ASC, pt.track_id ASC
+             LIMIT 50"
+        )
+        .select()
+        .await?;
+
+        let mut total_dur: i64 = 0;
+        let mut items = Vec::with_capacity(rows.len());
+        for row in rows {
+            let duration_seconds: Option<i32> = row.try_get("duration_seconds")?;
+            if let Some(secs) = duration_seconds {
+                total_dur = total_dur.saturating_add(i64::from(secs.max(0)));
+            }
+            items.push(PublicPlaylistTrackPreview {
+                title: row.try_get("title")?,
+                artist: row.try_get("artist")?,
+                album: row.try_get("album")?,
+                duration_seconds,
+                copy_authorized: row.try_get("copy_authorized")?,
+            });
+        }
+        let cnt = i64::try_from(items.len()).unwrap_or(0);
+        (items, cnt, total_dur)
+    };
+
     let deep_link_uri = roxifile_core::music::build_playlist_deep_link(playlist_id)
         .ok_or_else(|| laravel::abort_with(422, "Invalid playlist identifier."))?;
 
@@ -1718,12 +1786,15 @@ pub async fn get_public_playlist_page(
         name: meta.try_get("name")?,
         description: meta.try_get("description")?,
         curator_name: meta.try_get("curator_name")?,
+        curator_handle: meta.try_get("curator_handle")?,
         tags,
         track_count,
         total_duration_seconds,
         follower_count: meta.try_get("follower_count")?,
         like_count: meta.try_get("like_count")?,
         allow_guest_playback: meta.try_get("allow_guest_playback")?,
+        subscriber_only,
+        subscriber_locked,
         deep_link_uri,
         tracks,
     })
