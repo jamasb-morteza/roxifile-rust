@@ -108,7 +108,7 @@ Committed and deployed live on `nl-jamasb` (`d9c1345`); zero new PostgreSQL migr
 
 ## Creator & Music Curator Monetization (`ROXI-MOBILE.18`)
 
-Implemented and verified locally (uncommitted / not yet deployed above `63145ea`). Apply migration #134 (`2026_12_31_000002_create_creator_curator_monetization.rs`, native `tx.schema()` + partial unique index `sharing_creator_purchases_offer_buyer_completed_uidx`) before serving this version.
+Committed and deployed live on `nl-jamasb` (`9c2a70f`, migration #134 `2026_12_31_000002_create_creator_curator_monetization.rs` batch `4`, `ran=134 pending=0`, native `tx.schema()` + partial unique index `sharing_creator_purchases_offer_buyer_completed_uidx`).
 
 - **Platform fees & market policy (`roxifile_core::billing`):** `CREATOR_PACK_PLATFORM_FEE_BPS = 750` (`7.5%` on paid creator file packs / paywalled share links) and `CURATOR_SUPPORT_PLATFORM_FEE_BPS = 1200` (`12%` on opt-in curator fan support). Enforces dual-market currency consistency (`iran => IRR`, `international => USD|EUR`), price bounds (`100_000..=500_000_000` IRR; `100..=100_000` USD cents), reserved handle rejection, and `roxifile://curator?handle=...` deep links.
 - **Public branded pages (`Throttle::per_minute(60)`):**

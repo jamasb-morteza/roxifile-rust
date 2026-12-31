@@ -84,8 +84,8 @@ This Android project pairs a native **Kotlin + Jetpack Compose + Material 3 + Me
     exports `FfiCreatorFeeBreakdown`, `calculate_mobile_creator_fee`, and
     `validate_mobile_curator_handle` over UniFFI (`roxifile_mobile_core.kt` `241K`).
     `RoxiServerApiClient.kt` adds `fetchVerifiedCurators` and `fetchMyCreatorOffers`; `MusicScreen`
-    surfaces **Verified Curators** inside `Discover` (EN/FA localized). Uncommitted / not yet
-    deployed above `63145ea`; JVM/UniFFI `PlgAndWrappedTest` **2/2**, **24/24** total.
+    surfaces **Verified Curators** inside `Discover` (EN/FA localized). Committed & deployed
+    backend as `9c2a70f` on `nl-jamasb` (`ran=134 pending=0`); JVM/UniFFI `PlgAndWrappedTest` **2/2**, **24/24** total.
 
 ## Building APKs & Running Tests
 

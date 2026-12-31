@@ -635,7 +635,7 @@ Domain action module count unchanged: `97` top-level / `100` total (excluding `m
 
 ## Creator & Music Curator monetization — media, sharing, identity (`ROXI-MOBILE.18`)
 
-Current domain action module count: `99` top-level / `102` total (excluding `mod.rs`; 3 nested under `networking/actions/proxy_probe/`). Uncommitted / not yet deployed above `63145ea`; requires migration #134 (`2026_12_31_000002_create_creator_curator_monetization.rs`) before serving.
+Current domain action module count: `99` top-level / `102` total (excluding `mod.rs`; 3 nested under `networking/actions/proxy_probe/`). Deployed live on `nl-jamasb` (`9c2a70f`, migration #134 batch `4`, `ran=134 pending=0`).
 
 | Component / Action | Implementation |
 | --- | --- |
