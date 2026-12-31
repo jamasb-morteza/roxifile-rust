@@ -5,14 +5,20 @@ import { useLocale } from '../../lib/ui-preferences';
 import AppearanceControls from './AppearanceControls';
 import BrandMark from './BrandMark';
 
-export default function PublicHeader() {
+export default function PublicHeader({ sketch = false }: { sketch?: boolean } = {}) {
     const locale = useLocale();
     const page = usePage<{ profileName?: string | null }>();
     const profileName = page.props?.profileName;
     const isLoginPage = page.url.startsWith('/login');
 
     return (
-        <header className="page-gutter relative z-10 border-b border-border/60 bg-background/85 backdrop-blur-sm">
+        <header
+            className={
+                sketch
+                    ? 'pencil-header page-gutter relative z-10 backdrop-blur-xs'
+                    : 'page-gutter relative z-10 border-b border-border/60 bg-background/85 backdrop-blur-sm'
+            }
+        >
             <div className="mx-auto flex h-14 max-w-6xl items-center justify-between gap-2">
                 <div className="flex min-w-0 items-center gap-3 sm:gap-5">
                     <Link
@@ -24,13 +30,21 @@ export default function PublicHeader() {
                     </Link>
                     <Link
                         href="/app"
-                        className="hidden text-xs font-medium text-muted-foreground transition-colors hover:text-foreground sm:inline-flex"
+                        className={
+                            sketch
+                                ? 'hidden text-xs font-medium text-[var(--sketch-muted)] transition-colors hover:text-[var(--sketch-ink)] sm:inline-flex'
+                                : 'hidden text-xs font-medium text-muted-foreground transition-colors hover:text-foreground sm:inline-flex'
+                        }
                     >
                         {locale === 'fa' ? 'اپلیکیشن' : 'App'}
                     </Link>
                     <Link
                         href="/privacy"
-                        className="hidden text-xs font-medium text-muted-foreground transition-colors hover:text-foreground sm:inline-flex"
+                        className={
+                            sketch
+                                ? 'hidden text-xs font-medium text-[var(--sketch-muted)] transition-colors hover:text-[var(--sketch-ink)] sm:inline-flex'
+                                : 'hidden text-xs font-medium text-muted-foreground transition-colors hover:text-foreground sm:inline-flex'
+                        }
                     >
                         {locale === 'fa' ? 'امنیت و حریم خصوصی' : 'Privacy'}
                     </Link>
@@ -42,7 +56,9 @@ export default function PublicHeader() {
                             href="/files"
                             className={buttonVariants({
                                 size: 'sm',
-                                className: 'sketch-btn-primary h-8.5 gap-1.5 px-3 text-xs font-semibold',
+                                className: sketch
+                                    ? 'pencil-btn-login h-8.5 gap-1.5 bg-transparent px-3 text-xs font-bold hover:bg-transparent'
+                                    : 'sketch-btn-primary h-8.5 gap-1.5 px-3 text-xs font-semibold',
                             })}
                         >
                             <span>{locale === 'fa' ? 'فضای کاری' : 'Workspace'}</span>
@@ -53,7 +69,9 @@ export default function PublicHeader() {
                             href="/login"
                             className={buttonVariants({
                                 size: 'sm',
-                                className: 'sketch-btn-primary h-8.5 gap-1.5 px-3.5 text-xs font-bold',
+                                className: sketch
+                                    ? 'pencil-btn-login h-8.5 gap-1.5 bg-transparent px-3.5 text-xs font-bold hover:bg-transparent'
+                                    : 'sketch-btn-primary h-8.5 gap-1.5 px-3.5 text-xs font-bold',
                             })}
                         >
                             <LogIn className="size-3.5 rtl:rotate-180" aria-hidden="true" />
