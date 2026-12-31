@@ -607,6 +607,9 @@ async function connectBrowser() {
     });
     await cdp('Runtime.enable');
     await cdp('Page.enable');
+    await cdp('Page.addScriptToEvaluateOnNewDocument', {
+        source: `try { if (localStorage.getItem('roxifile.locale') === null) localStorage.setItem('roxifile.locale', 'en'); } catch {}`,
+    });
     await cdp('Network.enable');
 }
 

@@ -3817,6 +3817,9 @@ try {
     };
     await cdp('Runtime.enable');
     await cdp('Page.enable');
+    await cdp('Page.addScriptToEvaluateOnNewDocument', {
+        source: `try { if (localStorage.getItem('roxifile.locale') === null) localStorage.setItem('roxifile.locale', 'en'); } catch {}`,
+    });
     await cdp('Page.navigate', { url: base + '/files' });
     await wait(row('file:9007199254740993') + '!==null');
     await wait(

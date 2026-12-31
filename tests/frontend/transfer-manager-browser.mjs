@@ -637,6 +637,7 @@ async function preparePage() {
     await cdp('Runtime.enable');
     await cdp('Page.addScriptToEvaluateOnNewDocument', {
         source: `
+            try { if (localStorage.getItem('roxifile.locale') === null) localStorage.setItem('roxifile.locale', 'en'); } catch {}
             // Simulate only the OS picker. Chromium's actual OPFS writable stream
             // performs the incremental writes and commit/abort semantics.
             window.__pickerCalls = 0;

@@ -268,6 +268,9 @@ try {
     }
     await cdp('Runtime.enable');
     await cdp('Page.enable');
+    await cdp('Page.addScriptToEvaluateOnNewDocument', {
+        source: `try { if (localStorage.getItem('roxifile.locale') === null) localStorage.setItem('roxifile.locale', 'en'); } catch {}`,
+    });
     await cdp('Network.enable');
     await cdp('Network.setBlockedURLs', { urls: ['https://*', 'http://fonts.*', 'http://localhost:*'] });
     await cdp('Browser.setDownloadBehavior', { behavior: 'allow', downloadPath, eventsEnabled: true });

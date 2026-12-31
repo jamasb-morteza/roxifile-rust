@@ -9,7 +9,7 @@ const localeKey = 'roxifile.locale';
 const themeKey = 'roxifile.theme';
 const colorThemeKey = 'roxifile.color-theme';
 const listeners = new Set<() => void>();
-let locale: Locale = 'en';
+let locale: Locale = 'fa';
 let theme: Theme = 'system';
 let colorTheme: ColorTheme = 'ocean';
 let initialized = false;
@@ -45,6 +45,10 @@ function parseTheme(value: string | null): Theme {
     return value === 'light' || value === 'dark' ? value : 'system';
 }
 
+function resolveLocale(value: string | null): Locale {
+    return value === 'en' ? 'en' : 'fa';
+}
+
 function syncLocale() {
     document.documentElement.lang = locale;
     document.documentElement.dir = locale === 'fa' ? 'rtl' : 'ltr';
@@ -63,7 +67,7 @@ function syncColorTheme() {
 export function initializePreferences() {
     if (typeof window === 'undefined' || initialized) return;
     initialized = true;
-    locale = read(localeKey) === 'fa' ? 'fa' : 'en';
+    locale = resolveLocale(read(localeKey));
     theme = parseTheme(read(themeKey));
     colorTheme = parseColorTheme(read(colorThemeKey));
     syncLocale();
@@ -72,7 +76,7 @@ export function initializePreferences() {
     window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', syncTheme);
     window.addEventListener('storage', (event) => {
         if (event.key === localeKey || event.key === null) {
-            locale = read(localeKey) === 'fa' ? 'fa' : 'en';
+            locale = resolveLocale(read(localeKey));
             syncLocale();
         }
         if (event.key === themeKey || event.key === null) {
@@ -91,7 +95,7 @@ export function useLocale() {
     return useSyncExternalStore(
         subscribe,
         () => locale,
-        () => 'en' as Locale,
+        () => 'fa' as Locale,
     );
 }
 

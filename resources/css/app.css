@@ -456,6 +456,137 @@ progress::-moz-progress-bar {
     }
 }
 
+/* Hand-drawn playful borders & tactile accents scoped to the Welcome page. */
+.sketch-card {
+    border: 1.75px solid color-mix(in oklab, var(--foreground) 22%, var(--border));
+    border-radius: 20px 15px 22px 14px / 14px 20px 16px 22px;
+    box-shadow: 4px 4px 0 0 color-mix(in oklab, var(--primary) 16%, var(--border));
+    transition:
+        transform 180ms cubic-bezier(0.22, 1, 0.36, 1),
+        box-shadow 180ms cubic-bezier(0.22, 1, 0.36, 1),
+        border-color 180ms ease;
+}
+.sketch-card-alt {
+    border: 1.75px solid color-mix(in oklab, var(--foreground) 22%, var(--border));
+    border-radius: 15px 22px 14px 20px / 22px 14px 20px 16px;
+    box-shadow: 4px 4px 0 0 color-mix(in oklab, var(--chart-2) 18%, var(--border));
+    transition:
+        transform 180ms cubic-bezier(0.22, 1, 0.36, 1),
+        box-shadow 180ms cubic-bezier(0.22, 1, 0.36, 1),
+        border-color 180ms ease;
+}
+.dark .sketch-card,
+.dark .sketch-card-alt {
+    border-color: color-mix(in oklab, var(--foreground) 24%, var(--border));
+    box-shadow: 4px 4px 0 0 color-mix(in oklab, var(--primary) 26%, transparent);
+}
+@media (hover: hover) {
+    .sketch-card:hover {
+        transform: translate(-1.5px, -2px) rotate(-0.35deg);
+        box-shadow: 6px 6px 0 0 color-mix(in oklab, var(--primary) 28%, var(--border));
+    }
+    .sketch-card-alt:hover {
+        transform: translate(-1.5px, -2px) rotate(0.35deg);
+        box-shadow: 6px 6px 0 0 color-mix(in oklab, var(--chart-2) 30%, var(--border));
+    }
+}
+.sketch-panel {
+    border-radius: 26px 18px 24px 20px / 18px 24px 16px 26px;
+    box-shadow: 6px 6px 0 0 color-mix(in oklab, var(--primary) 14%, var(--border));
+}
+.dark .sketch-panel {
+    box-shadow: 6px 6px 0 0 color-mix(in oklab, var(--primary) 22%, transparent);
+}
+.sketch-sticker {
+    border: 1.75px dashed color-mix(in oklab, var(--primary) 55%, var(--border));
+    border-radius: 14px 18px 16px 12px / 12px 16px 14px 18px;
+    box-shadow: 2px 2px 0 0 color-mix(in oklab, var(--primary) 18%, transparent);
+}
+.sketch-pill {
+    border: 1.5px solid color-mix(in oklab, var(--foreground) 22%, var(--border));
+    border-radius: 16px 12px 15px 11px / 11px 15px 12px 16px;
+    box-shadow: 2px 2px 0 0 color-mix(in oklab, var(--foreground) 8%, transparent);
+}
+.sketch-btn-primary {
+    border: 2px solid color-mix(in oklab, var(--foreground) 24%, var(--primary));
+    border-radius: 16px 12px 18px 13px / 13px 16px 12px 17px;
+    box-shadow: 4px 4px 0 0 color-mix(in oklab, var(--foreground) 22%, var(--primary));
+    transition:
+        transform 160ms cubic-bezier(0.22, 1, 0.36, 1),
+        box-shadow 160ms cubic-bezier(0.22, 1, 0.36, 1),
+        background-color 160ms ease;
+}
+.dark .sketch-btn-primary {
+    border-color: color-mix(in oklab, var(--primary-foreground) 35%, var(--primary));
+    box-shadow: 4px 4px 0 0 color-mix(in oklab, var(--primary) 42%, #000);
+}
+@media (hover: hover) {
+    .sketch-btn-primary:hover {
+        transform: translate(-1.5px, -2px);
+        box-shadow: 6px 6px 0 0 color-mix(in oklab, var(--foreground) 26%, var(--primary));
+    }
+}
+.sketch-btn-primary:active {
+    transform: translate(2px, 2px);
+    box-shadow: 1px 1px 0 0 color-mix(in oklab, var(--foreground) 22%, var(--primary));
+}
+.sketch-btn-outline {
+    border: 1.75px solid color-mix(in oklab, var(--foreground) 28%, var(--border));
+    border-radius: 13px 17px 14px 16px / 16px 13px 17px 14px;
+    box-shadow: 3px 3px 0 0 color-mix(in oklab, var(--foreground) 12%, transparent);
+    transition:
+        transform 160ms cubic-bezier(0.22, 1, 0.36, 1),
+        box-shadow 160ms cubic-bezier(0.22, 1, 0.36, 1),
+        border-color 160ms ease;
+}
+@media (hover: hover) {
+    .sketch-btn-outline:hover {
+        transform: translate(-1px, -1.5px);
+        box-shadow: 4px 5px 0 0 color-mix(in oklab, var(--foreground) 16%, transparent);
+    }
+}
+.sketch-tape {
+    background: color-mix(in oklab, var(--chart-4) 36%, var(--card));
+    border: 1px dashed color-mix(in oklab, var(--chart-4) 55%, var(--border));
+    opacity: 0.85;
+}
+.dark .sketch-tape {
+    background: color-mix(in oklab, var(--chart-4) 24%, var(--card));
+    border-color: color-mix(in oklab, var(--chart-4) 40%, var(--border));
+    opacity: 0.72;
+}
+.sketch-login-pulse {
+    animation: sketch-wiggle 4.2s ease-in-out infinite;
+}
+@keyframes sketch-wiggle {
+    0%,
+    84%,
+    100% {
+        transform: rotate(0deg);
+    }
+    88% {
+        transform: rotate(-1.5deg);
+    }
+    92% {
+        transform: rotate(1.5deg);
+    }
+    96% {
+        transform: rotate(-0.8deg);
+    }
+}
+@media (prefers-reduced-motion: reduce) {
+    .sketch-login-pulse {
+        animation: none !important;
+    }
+    .sketch-card:hover,
+    .sketch-card-alt:hover,
+    .sketch-btn-primary:hover,
+    .sketch-btn-primary:active,
+    .sketch-btn-outline:hover {
+        transform: none !important;
+    }
+}
+
 /* Motion follows interaction boundaries, so layout changes stay predictable. */
 :where(button, a, input, select, textarea, tr) {
     transition-property: color, background-color, border-color, box-shadow, opacity;

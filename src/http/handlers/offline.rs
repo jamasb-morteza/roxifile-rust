@@ -105,7 +105,7 @@ pub async fn shell() -> laravel::Result<Response> {
         head.push_str(&format!(r#"<script type="module" src="/build/{js}"></script>"#));
     }
     let html = format!(
-        r#"<!DOCTYPE html><html lang="en"><head>{head}</head><body class="antialiased"><script data-page="app" type="application/json">{OFFLINE_SHELL_JSON}</script><div id="app"></div></body></html>"#
+        r#"<!DOCTYPE html><html lang="fa" dir="rtl"><head>{head}</head><body class="antialiased"><script data-page="app" type="application/json">{OFFLINE_SHELL_JSON}</script><div id="app"></div></body></html>"#
     );
 
     Ok(Response::new(html)
