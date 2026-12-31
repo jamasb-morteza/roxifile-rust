@@ -103,6 +103,16 @@ pub fn routes(route: &mut Router) {
         route.get("/verify-email", async || Redirect::to("/verify-account"));
         route.get("/account", account_page);
         route.get("/account/limits", super::plans::my_limits);
+        route.get("/account/billing/entitlements", super::billing::web_entitlements);
+        route.get("/account/billing/catalog", super::billing::web_catalog);
+        route
+            .post("/account/billing/checkout", super::billing::web_checkout)
+            .middleware(Throttle::per_minute(15).bucket("billing-checkout"))
+            .middleware(LimitBody::bytes(4096));
+        route
+            .post("/account/billing/subscription/cancel", super::billing::web_cancel)
+            .middleware(Throttle::per_minute(10).bucket("billing-cancel"))
+            .middleware(LimitBody::bytes(256));
         route.get("/account/api-tokens", super::api_tokens::index);
         route
             .post("/account/api-tokens", super::api_tokens::store)
@@ -283,6 +293,10 @@ pub fn routes(route: &mut Router) {
         route
             .patch("/admin/users/{id}/limits", super::plans::update_user_limits)
             .middleware(Throttle::per_minute(10).bucket("admin-user-limits"))
+            .middleware(LimitBody::bytes(4096));
+        route
+            .post("/admin/users/{id}/entitlements", super::billing::admin_grant)
+            .middleware(Throttle::per_minute(10).bucket("admin-user-entitlements"))
             .middleware(LimitBody::bytes(4096));
         route
             .patch("/admin/users/{id}", super::administrators::update)

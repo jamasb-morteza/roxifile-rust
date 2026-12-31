@@ -153,6 +153,21 @@ CREATE TABLE IF NOT EXISTS local_listening_events (
 
 CREATE INDEX IF NOT EXISTS local_listening_events_item_idx
     ON local_listening_events(item_id, played_at_unix DESC);
+
+CREATE TABLE IF NOT EXISTS billing_entitlement_cache (
+    id INTEGER PRIMARY KEY CHECK(id = 1),
+    plan_tier TEXT NOT NULL,
+    subscription_status TEXT,
+    s3_edge_storage_bytes INTEGER NOT NULL DEFAULT 0 CHECK(s3_edge_storage_bytes >= 0),
+    ai_credits_balance INTEGER NOT NULL DEFAULT 0 CHECK(ai_credits_balance >= 0),
+    music_pro_features INTEGER NOT NULL DEFAULT 0,
+    always_on_cloud_share_bridge INTEGER NOT NULL DEFAULT 0,
+    cross_device_sync INTEGER NOT NULL DEFAULT 0,
+    managed_wan_mesh_relay INTEGER NOT NULL DEFAULT 0,
+    workspaces_rbac_and_encrypted INTEGER NOT NULL DEFAULT 0,
+    zero_privacy_penalty_guaranteed INTEGER NOT NULL DEFAULT 1,
+    updated_at_unix INTEGER NOT NULL
+);
 "#;
 
 pub(crate) fn now_unix() -> i64 {
@@ -1102,8 +1117,81 @@ impl MobileCatalog {
     pub fn disconnect_server_link(&self) -> MobileResult<bool> {
         self.conn.execute("DELETE FROM sync_cursor_state", [])?;
         self.conn.execute("DELETE FROM remote_catalog_mirror", [])?;
+        self.conn.execute("DELETE FROM billing_entitlement_cache", [])?;
         let affected = self.conn.execute("DELETE FROM server_link_state WHERE id = 1", [])?;
         Ok(affected > 0)
+    }
+
+    pub fn save_cached_entitlements(&self, ent: &crate::billing::CachedBillingEntitlements) -> MobileResult<()> {
+        let tier = roxifile_core::billing::PlanTier::parse(&ent.plan_tier)
+            .ok_or_else(|| MobileCoreError::InvalidInput("invalid plan tier".to_owned()))?;
+        let edge_i64 = i64::try_from(ent.s3_edge_storage_bytes)
+            .map_err(|_| MobileCoreError::InvalidInput("s3_edge_storage_bytes overflow".to_owned()))?;
+        let credits_i64 = i64::try_from(ent.ai_credits_balance)
+            .map_err(|_| MobileCoreError::InvalidInput("ai_credits_balance overflow".to_owned()))?;
+        self.conn.execute(
+            "INSERT INTO billing_entitlement_cache (
+                id, plan_tier, subscription_status, s3_edge_storage_bytes, ai_credits_balance,
+                music_pro_features, always_on_cloud_share_bridge, cross_device_sync,
+                managed_wan_mesh_relay, workspaces_rbac_and_encrypted,
+                zero_privacy_penalty_guaranteed, updated_at_unix
+             ) VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 1, ?10)
+             ON CONFLICT(id) DO UPDATE SET
+                plan_tier = excluded.plan_tier,
+                subscription_status = excluded.subscription_status,
+                s3_edge_storage_bytes = excluded.s3_edge_storage_bytes,
+                ai_credits_balance = excluded.ai_credits_balance,
+                music_pro_features = excluded.music_pro_features,
+                always_on_cloud_share_bridge = excluded.always_on_cloud_share_bridge,
+                cross_device_sync = excluded.cross_device_sync,
+                managed_wan_mesh_relay = excluded.managed_wan_mesh_relay,
+                workspaces_rbac_and_encrypted = excluded.workspaces_rbac_and_encrypted,
+                zero_privacy_penalty_guaranteed = 1,
+                updated_at_unix = excluded.updated_at_unix",
+            params![
+                tier.as_str(),
+                ent.subscription_status,
+                edge_i64,
+                credits_i64,
+                i64::from(ent.music_pro_features),
+                i64::from(ent.always_on_cloud_share_bridge),
+                i64::from(ent.cross_device_sync),
+                i64::from(ent.managed_wan_mesh_relay),
+                i64::from(ent.workspaces_rbac_and_encrypted),
+                ent.updated_at_unix,
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn load_cached_entitlements(&self) -> MobileResult<crate::billing::CachedBillingEntitlements> {
+        let row = self
+            .conn
+            .query_row(
+                "SELECT plan_tier, subscription_status, s3_edge_storage_bytes, ai_credits_balance,
+                        music_pro_features, always_on_cloud_share_bridge, cross_device_sync,
+                        managed_wan_mesh_relay, workspaces_rbac_and_encrypted,
+                        zero_privacy_penalty_guaranteed, updated_at_unix
+                 FROM billing_entitlement_cache WHERE id = 1",
+                [],
+                |r| {
+                    Ok(crate::billing::CachedBillingEntitlements {
+                        plan_tier: r.get(0)?,
+                        subscription_status: r.get(1)?,
+                        s3_edge_storage_bytes: u64::try_from(r.get::<_, i64>(2)?).unwrap_or(0),
+                        ai_credits_balance: u64::try_from(r.get::<_, i64>(3)?).unwrap_or(0),
+                        music_pro_features: r.get::<_, i64>(4)? != 0,
+                        always_on_cloud_share_bridge: r.get::<_, i64>(5)? != 0,
+                        cross_device_sync: r.get::<_, i64>(6)? != 0,
+                        managed_wan_mesh_relay: r.get::<_, i64>(7)? != 0,
+                        workspaces_rbac_and_encrypted: r.get::<_, i64>(8)? != 0,
+                        zero_privacy_penalty_guaranteed: r.get::<_, i64>(9)? != 0,
+                        updated_at_unix: r.get(10)?,
+                    })
+                },
+            )
+            .optional()?;
+        Ok(row.unwrap_or_else(|| crate::billing::CachedBillingEntitlements::standalone_free(now_unix())))
     }
 
     pub fn load_sync_cursor(&self) -> MobileResult<SyncCursorRecord> {

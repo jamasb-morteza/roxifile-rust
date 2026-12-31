@@ -178,6 +178,8 @@ class MainActivity : AppCompatActivity() {
                 onRefreshServerSnapshot = { viewModel.refreshModeBSnapshot() },
                 onDisconnectServerLink = { viewModel.controller.disconnectServerLink() },
                 onSyncCrossDeviceNow = { viewModel.controller.syncCrossDeviceNow(android.os.Build.MODEL) },
+                onSelectBillingMarket = { viewModel.controller.selectBillingMarket(it) },
+                onRefreshBilling = { viewModel.controller.refreshBilling() },
                 onShareItem = { viewModel.controller.openShareItem(it) },
                 onDismissShareItem = { viewModel.controller.dismissShareItem() },
                 onToggleShareRecipientOffline = { offline ->

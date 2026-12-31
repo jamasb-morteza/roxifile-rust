@@ -2,9 +2,10 @@ pub use crate::domains::identity::models::{
     AccountAdministrator, AccountGoogleIdentity, AccountPasskey, AccountPasskeyChallenge, AccountPasskeyPolicy,
     AccountSecurityAuditLog, AccountTelegramBotVerification, AccountTelegramIdentity, AccountTelegramLoginCode,
     AccountTotpFactor, AiMcpAccessAuditLog, ApiPersonalToken, ApiPersonalTokenPolicy, AppTelegramMessagingSetting,
-    ConsentRecord, ConsentRecordPolicy, TelegramSystemMessage, User, UserFactory, UserLimitOverride, UserPlan,
-    UserPolicy, VoluntaryFileContribution, VoluntaryFileContributionPolicy, WebhookDelivery, WebhookSubscription,
-    WebhookSubscriptionPolicy,
+    BillingAiCreditLedgerEntry, BillingCatalogOffer, BillingCheckoutOrder, BillingEntitlementAddon,
+    BillingSubscription, BillingWebhookEvent, ConsentRecord, ConsentRecordPolicy, TelegramSystemMessage, User,
+    UserFactory, UserLimitOverride, UserPlan, UserPolicy, VoluntaryFileContribution, VoluntaryFileContributionPolicy,
+    WebhookDelivery, WebhookSubscription, WebhookSubscriptionPolicy,
 };
 
 pub use crate::domains::catalog::models::{Directory, DirectoryFactory, DirectoryPolicy, File, FilePolicy};

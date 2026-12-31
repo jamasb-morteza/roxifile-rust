@@ -22,6 +22,7 @@ pub fn api_rate_limit_for_plan(limits: &EffectiveUserLimits) -> u32 {
     match limits.plan_slug.as_str() {
         "free" => 30,
         "pro" => 120,
+        "workspaces" => 240,
         "standard" => 60,
         _ => u32::try_from(limits.max_concurrent_uploads.clamp(1, 1000))
             .unwrap_or(10)

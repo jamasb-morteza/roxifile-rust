@@ -58,6 +58,14 @@ This Android project pairs a native **Kotlin + Jetpack Compose + Material 3 + Me
    completion rates. Fingerprints can be matched against known labels. Withdraw revokes consent
    for the account and clears personal signals. Disconnect keeps local mixes and does not revoke
    consent. See the [API contract](../../docs/API.md#mobile-music-recommendations-roxi-mobile14).
+10. **Entitlements & dual-market billing (`ROXI-MOBILE.15`):** `app/build.gradle.kts` enables
+    `BuildConfig.ROXIFILE_DISTRIBUTION_CHANNEL` (`-ProxifileDistributionChannel=android_direct_apk|google_play`).
+    `SettingsScreen` displays the **Plan & Add-ons** card backed by `RoxiServerApiClient`
+    (`/api/v1/billing/{entitlements,catalog,checkout,iap/verify,subscription/cancel}`) and Rust
+    `resolve_mobile_billing_policy`, enforcing store-compliant vs. direct-APK dual-market (`iran` /
+    `international`) rail rules. Entitlement snapshots are cached locally in SQLite
+    (`billing_entitlement_cache`) for offline display and cleared on non-destructive Mode B
+    disconnect. See the [API contract](../../docs/API.md#entitlements--dual-market-billing-roxi-mobile15).
 
 ## Building APKs & Running Tests
 

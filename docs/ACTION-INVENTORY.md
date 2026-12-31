@@ -595,3 +595,15 @@ The domain layout now contains 96 top-level action modules and 99 including nest
 | `identity/actions/consent.rs` | `lock_music_taste_consent` serializes mobile and web writes with revocation. Consent Center totals include mobile fingerprints. Revocation erases both personal datasets and consent deletion cascades to mobile rows. |
 | `media/actions/recommendations.rs` and `media/dto/recommendations.rs` | `get_three_layer_recommendations` ranks eligible public playlists and relates public labels across at least three other consenting accounts. `submit_mobile_taste_signals` validates and atomically replaces a bounded snapshot. `withdraw_mobile_taste_signals` calls the existing account-wide withdrawal action. |
 | `media/http/handlers/api_v1.rs` | Scoped GET, POST and DELETE handlers for [recommendations and taste signals](API.md#mobile-music-recommendations-roxi-mobile14). No raw listening history or private track metadata in the response. |
+
+## Entitlements & dual-market billing — identity (`ROXI-MOBILE.15`)
+
+Current domain action module count: `97` top-level / `100` total (excluding `mod.rs`; 3 nested under `networking/actions/proxy_probe/`).
+
+| Component / Action | Implementation |
+| --- | --- |
+| `identity/models/billing.rs` | Native `#[model]` definitions for `billing_catalog_offers`, `billing_subscriptions`, `billing_checkout_orders`, `billing_entitlement_addons`, `billing_ai_credit_ledger`, and `billing_webhook_events` (re-exported in `identity/models/mod.rs` and `src/models/mod.rs`) |
+| `identity/dto/billing.rs` & `identity/dto/api_tokens.rs` | Typed checkout, IAP verification, and admin-grant DTOs; expands `ALLOWED_SCOPES` from `14` to `16` (`billing:read`, `billing:write`) |
+| `identity/actions/billing.rs` (`list_catalog_offers`, `effective_entitlements`, `billing_export_summary`, `create_checkout_order`, `process_signed_psp_webhook`, `verify_store_iap_receipt`, `consume_ai_credits`, `cancel_subscription`, `admin_grant_entitlement`) | Dual-market (`iran` IRR / `international` USD) catalog & rail filtering via `roxifile_core::billing`, lazy expiry reconciliation resetting `users.plan_id = NULL`, idempotent checkout with `409` parameter-mismatch guard, constant-time `ring::hmac::verify` PSP webhooks with dedup & tamper `422`, store IAP receipt verification with cross-user replay `409`, `402` AI-credit overdraft guard, cancellation, and password/peer-admin guarded admin grants |
+| `identity/http/handlers/billing.rs` & `identity/http/handlers/account.rs` | Thin session (`/account/billing/{entitlements,catalog,checkout,subscription/cancel}`, `POST /admin/users/{id}/entitlements`), Bearer API v1 (`/api/v1/billing/*`), and signed webhook (`POST /api/webhooks/billing/{rail}`) adapters using `Section<BillingConfig>` with zero adapter SQL |
+| `identity/dto/trust.rs` & `identity/actions/trust.rs` | Adds sanitized `billing` summary to GDPR data export and removes user rows across all 4 user billing tables on permanent account deletion |

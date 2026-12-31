@@ -260,3 +260,87 @@ data class TasteSyncStatus(
     val consentGranted: Boolean,
     val signalCount: Long,
 )
+
+data class BillingCapabilitiesModel(
+    val planTier: String,
+    val localTelegramDrivesUnlimited: Boolean,
+    val localRoxif001Vault: Boolean,
+    val directLanMeshP2p: Boolean,
+    val onDeviceMusicPlayer: Boolean,
+    val zeroPrivacyPenaltyGuaranteed: Boolean,
+    val musicProFeatures: Boolean,
+    val alwaysOnCloudShareBridge: Boolean,
+    val customShareBranding: Boolean,
+    val crossDeviceSync: Boolean,
+    val managedWanMeshRelay: Boolean,
+    val workspacesRbacAndEncrypted: Boolean,
+    val hostedAiAndMcp: Boolean,
+    val maxShareLinkTtlDays: Int?,
+    val offlineCacheSoftCapMb: Long?,
+    val workspaceSeatLimit: Int,
+    val s3EdgeStorageBytes: Long,
+    val aiCreditsBalance: Long,
+)
+
+data class BillingSubscriptionModel(
+    val id: String,
+    val planTier: String,
+    val status: String,
+    val market: String,
+    val distributionChannel: String,
+    val paymentRail: String,
+    val billingPeriod: String,
+    val seatCount: Int,
+    val currentPeriodEndUnix: String?,
+    val cancelAtPeriodEnd: Boolean,
+)
+
+data class BillingEntitlementsResponse(
+    val effectiveTier: String,
+    val capabilities: BillingCapabilitiesModel,
+    val subscription: BillingSubscriptionModel?,
+    val activeAddonsCount: Int,
+)
+
+data class BillingRailAvailability(
+    val rail: String,
+    val status: String,
+    val requiresStoreIapReceipt: Boolean,
+)
+
+data class BillingOfferModel(
+    val sku: String,
+    val kind: String,
+    val planTier: String?,
+    val billingPeriod: String,
+    val market: String,
+    val currency: String,
+    val unitAmountMinor: Long,
+    val formattedPrice: String,
+    val edgeStorageBytes: Long,
+    val aiCreditsGrant: Long,
+    val seatsIncluded: Int,
+)
+
+data class BillingCatalogResponse(
+    val market: String,
+    val distributionChannel: String,
+    val channelAllowsExternalWebCheckout: Boolean,
+    val allowedRails: List<BillingRailAvailability>,
+    val offers: List<BillingOfferModel>,
+    val zeroPrivacyPenaltyNote: String,
+)
+
+data class BillingCheckoutOrderResponse(
+    val orderId: String,
+    val offerSku: String,
+    val status: String,
+    val market: String,
+    val distributionChannel: String,
+    val paymentRail: String,
+    val currency: String,
+    val amountMinor: Long,
+    val formattedAmount: String,
+    val checkoutUrl: String?,
+    val idempotentReplay: Boolean,
+)

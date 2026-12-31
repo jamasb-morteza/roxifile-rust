@@ -61,6 +61,8 @@ fun SettingsScreen(
     onDisconnectServerLink: () -> Unit,
     onSyncCrossDeviceNow: () -> Unit,
     onOpenSharingHub: () -> Unit,
+    onSelectBillingMarket: (String) -> Unit,
+    onRefreshBilling: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val semantic = LocalRoxiSemanticColors.current
@@ -371,6 +373,97 @@ fun SettingsScreen(
                             }
                         }
                     }
+                }
+            }
+        }
+
+        item {
+            val billing = state.billing
+            val ent = billing.cachedEntitlements
+            val channelLabel = if (billing.distributionChannel == "google_play") {
+                strings.billingChannelGooglePlay
+            } else {
+                strings.billingChannelDirectApk
+            }
+            RoxiCard {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(strings.billingSectionTitle, style = MaterialTheme.typography.titleMedium)
+                        StatusPill(
+                            label = channelLabel,
+                            backgroundColor = MaterialTheme.colorScheme.secondaryContainer,
+                            contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                        )
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilterChip(
+                            selected = billing.market == "iran",
+                            onClick = { onSelectBillingMarket("iran") },
+                            label = { Text(strings.billingMarketIran) },
+                        )
+                        FilterChip(
+                            selected = billing.market == "international",
+                            onClick = { onSelectBillingMarket("international") },
+                            label = { Text(strings.billingMarketIntl) },
+                        )
+                    }
+                    Text(
+                        text = "${strings.billingTierLabel}: ${ent.planTier.uppercase()}${ent.subscriptionStatus?.let { " ($it)" } ?: ""}",
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.Medium,
+                    )
+                    Text(
+                        text = "${strings.billingS3EdgeLabel}: ${Formatters.formatBytes(ent.s3EdgeStorageBytes, state.language)} · ${strings.billingAiCreditsLabel}: ${ent.aiCreditsBalance}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    if (billing.allowedRails.isNotEmpty()) {
+                        Text(
+                            text = "${strings.billingAllowedRailsLabel}: ${billing.allowedRails.joinToString(", ")}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    billing.catalog?.offers?.take(4)?.forEach { offer ->
+                        Text(
+                            text = "${offer.sku}: ${offer.formattedPrice}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    if (state.serverLink == null) {
+                        Text(
+                            text = strings.billingStandaloneNote,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    } else {
+                        OutlinedButton(
+                            onClick = onRefreshBilling,
+                            enabled = !billing.loading,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Icon(Icons.Outlined.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.size(4.dp))
+                            Text(strings.billingRefreshAction)
+                        }
+                    }
+                    billing.errorMessage?.let { err ->
+                        Text(
+                            text = err,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
+                    Text(
+                        text = strings.billingZeroPrivacyNote,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = semantic.okFg,
+                    )
                 }
             }
         }

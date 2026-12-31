@@ -14,10 +14,17 @@ android {
         targetSdk = 35
         versionCode = 3
         versionName = "0.3.0"
+        val channel = (project.findProperty("roxifileDistributionChannel") as String?)?.trim()
+            ?.takeIf { it.isNotEmpty() } ?: "android_direct_apk"
+        require(channel == "android_direct_apk" || channel == "google_play") {
+            "Unsupported roxifileDistributionChannel: $channel"
+        }
+        buildConfigField("String", "ROXIFILE_DISTRIBUTION_CHANNEL", "\"$channel\"")
     }
 
     buildFeatures {
         compose = true
+        buildConfig = true
     }
 
     val keystorePath = System.getenv("ROXIFILE_ANDROID_KEYSTORE_PATH")?.takeIf { it.isNotBlank() }

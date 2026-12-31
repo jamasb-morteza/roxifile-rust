@@ -3,7 +3,7 @@ use laravel::prelude::*;
 use serde_json::json;
 
 use crate::domains::discovery::http::handlers::ai as ai_api;
-use crate::domains::identity::http::handlers::{api_v1, mcp as mcp_api};
+use crate::domains::identity::http::handlers::{api_v1, billing as billing_api, mcp as mcp_api};
 use crate::domains::media::http::handlers::api_v1 as media_api;
 use crate::domains::sharing::http::handlers::api_v1 as sharing_api;
 use crate::domains::storage::http::handlers::{mesh as mesh_api, mesh_telegram};
@@ -20,6 +20,11 @@ pub fn routes(route: &mut Router) {
             crate::domains::identity::http::handlers::telegram::bot_webhook,
         )
         .middleware(Throttle::per_minute(120).bucket("telegram-bot-webhook"))
+        .middleware(LimitBody::bytes(65536));
+
+    route
+        .post("/webhooks/billing/{rail}", billing_api::psp_webhook)
+        .middleware(Throttle::per_minute(120).bucket("billing-psp-webhook"))
         .middleware(LimitBody::bytes(65536));
 
     route.get("/v1/openapi.json", api_v1::openapi);
@@ -153,6 +158,17 @@ pub fn routes(route: &mut Router) {
                 )
                 .middleware(LimitBody::bytes(0));
             route.get("/v1/sync/changes", api_v1::sync_changes);
+            route.get("/v1/billing/entitlements", billing_api::api_entitlements);
+            route.get("/v1/billing/catalog", billing_api::api_catalog);
+            route
+                .post("/v1/billing/checkout", billing_api::api_checkout)
+                .middleware(LimitBody::bytes(4096));
+            route
+                .post("/v1/billing/iap/verify", billing_api::api_verify_iap)
+                .middleware(LimitBody::bytes(8192));
+            route
+                .post("/v1/billing/subscription/cancel", billing_api::api_cancel)
+                .middleware(LimitBody::bytes(256));
             route.get("/v1/sync/playback", media_api::get_playback_sync);
             route
                 .put("/v1/sync/playback", media_api::upsert_playback_sync)

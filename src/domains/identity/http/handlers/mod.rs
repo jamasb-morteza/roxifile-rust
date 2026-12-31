@@ -2,6 +2,7 @@ pub(crate) mod account;
 pub(crate) mod administrators;
 pub mod api_tokens;
 pub mod api_v1;
+pub mod billing;
 pub(crate) mod connections;
 pub(super) mod consent;
 mod google;

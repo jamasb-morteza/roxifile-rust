@@ -2,8 +2,8 @@ use laravel::foundation::ApplicationBuilder;
 use laravel::{Application, inertia, model};
 
 use crate::config::{
-    ClientDownloads, GoogleOneTapConfig, LocalVolumeStorage, MaintenanceQueue, MeshSecurity, ResourceBudgets,
-    SpoolStorage, StorageQuota, TelegramAuth, TelegramLogin, TelegramSystemMessaging, TusProtocol,
+    BillingConfig, ClientDownloads, GoogleOneTapConfig, LocalVolumeStorage, MaintenanceQueue, MeshSecurity,
+    ResourceBudgets, SpoolStorage, StorageQuota, TelegramAuth, TelegramLogin, TelegramSystemMessaging, TusProtocol,
 };
 use crate::http::middleware::{HandleInertiaRequests, request_correlation_id};
 use crate::models::User;
@@ -14,6 +14,7 @@ laravel::db::migrations!(fn migrations = "database/migrations");
 pub fn configure() -> ApplicationBuilder {
     Application::configure()
         .with_config(|config, env| {
+            config.set(BillingConfig::from_env(env));
             config.set(SpoolStorage::from_env(env));
             config.set(LocalVolumeStorage::from_env(env));
             config.set(StorageQuota::from_env(env));

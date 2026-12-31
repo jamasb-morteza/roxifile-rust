@@ -250,6 +250,26 @@ pub async fn openapi() -> laravel::Result<Response> {
             serde_json::json!({ "get": { "summary": "Desktop sync delta cursor (scope: sync:read)" } }),
         ),
         (
+            "/billing/entitlements",
+            serde_json::json!({ "get": { "summary": "Get effective plan tier, entitlements, S3 Edge storage, and AI credits (scope: billing:read)" } }),
+        ),
+        (
+            "/billing/catalog",
+            serde_json::json!({ "get": { "summary": "List dual-market billing offers and allowed payment rails (scope: billing:read)" } }),
+        ),
+        (
+            "/billing/checkout",
+            serde_json::json!({ "post": { "summary": "Create idempotent checkout order with store-channel compliance (scope: billing:write)" } }),
+        ),
+        (
+            "/billing/iap/verify",
+            serde_json::json!({ "post": { "summary": "Verify signed store IAP receipt with replay protection (scope: billing:write)" } }),
+        ),
+        (
+            "/billing/subscription/cancel",
+            serde_json::json!({ "post": { "summary": "Schedule active subscription cancellation at period end (scope: billing:write)" } }),
+        ),
+        (
             "/sync/playback",
             serde_json::json!({
                 "get": { "summary": "Get cross-device playback resume state (scope: sync:read)" },

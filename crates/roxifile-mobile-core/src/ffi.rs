@@ -8,6 +8,9 @@ use base64::engine::general_purpose::STANDARD;
 use roxifile_mesh_core::power::DevicePowerState;
 
 use crate::MobileCore;
+use crate::billing::{
+    CachedBillingEntitlements, MobileBillingPolicy, resolve_mobile_billing_policy as core_resolve_mobile_billing_policy,
+};
 use crate::budget::{MobilePlatform, MobileWorkload};
 use crate::catalog::{
     ListeningEventResult, LocalDriveKind, LocalDriveRecord, LocalFolderRecord, LocalItemKind, LocalItemRecord,
@@ -1188,6 +1191,17 @@ impl MobileCoreHandle {
         Ok(core.catalog.disconnect_server_link()?)
     }
 
+    pub fn save_cached_entitlements(&self, entitlements: FfiBillingEntitlements) -> Result<(), FfiError> {
+        let core = self.lock()?;
+        core.catalog.save_cached_entitlements(&entitlements.into())?;
+        Ok(())
+    }
+
+    pub fn load_cached_entitlements(&self) -> Result<FfiBillingEntitlements, FfiError> {
+        let core = self.lock()?;
+        Ok(core.catalog.load_cached_entitlements()?.into())
+    }
+
     pub fn load_sync_cursor(&self) -> Result<FfiSyncCursor, FfiError> {
         let core = self.lock()?;
         Ok(core.catalog.load_sync_cursor()?.into())
@@ -1760,4 +1774,81 @@ impl From<PseudonymousTasteSignal> for FfiPseudonymousTasteSignal {
             completion_ratio_bp: s.completion_ratio_bp,
         }
     }
+}
+
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct FfiBillingEntitlements {
+    pub plan_tier: String,
+    pub subscription_status: Option<String>,
+    pub s3_edge_storage_bytes: u64,
+    pub ai_credits_balance: u64,
+    pub music_pro_features: bool,
+    pub always_on_cloud_share_bridge: bool,
+    pub cross_device_sync: bool,
+    pub managed_wan_mesh_relay: bool,
+    pub workspaces_rbac_and_encrypted: bool,
+    pub zero_privacy_penalty_guaranteed: bool,
+    pub updated_at_unix: i64,
+}
+
+impl From<CachedBillingEntitlements> for FfiBillingEntitlements {
+    fn from(e: CachedBillingEntitlements) -> Self {
+        Self {
+            plan_tier: e.plan_tier,
+            subscription_status: e.subscription_status,
+            s3_edge_storage_bytes: e.s3_edge_storage_bytes,
+            ai_credits_balance: e.ai_credits_balance,
+            music_pro_features: e.music_pro_features,
+            always_on_cloud_share_bridge: e.always_on_cloud_share_bridge,
+            cross_device_sync: e.cross_device_sync,
+            managed_wan_mesh_relay: e.managed_wan_mesh_relay,
+            workspaces_rbac_and_encrypted: e.workspaces_rbac_and_encrypted,
+            zero_privacy_penalty_guaranteed: e.zero_privacy_penalty_guaranteed,
+            updated_at_unix: e.updated_at_unix,
+        }
+    }
+}
+
+impl From<FfiBillingEntitlements> for CachedBillingEntitlements {
+    fn from(e: FfiBillingEntitlements) -> Self {
+        Self {
+            plan_tier: e.plan_tier,
+            subscription_status: e.subscription_status,
+            s3_edge_storage_bytes: e.s3_edge_storage_bytes,
+            ai_credits_balance: e.ai_credits_balance,
+            music_pro_features: e.music_pro_features,
+            always_on_cloud_share_bridge: e.always_on_cloud_share_bridge,
+            cross_device_sync: e.cross_device_sync,
+            managed_wan_mesh_relay: e.managed_wan_mesh_relay,
+            workspaces_rbac_and_encrypted: e.workspaces_rbac_and_encrypted,
+            zero_privacy_penalty_guaranteed: e.zero_privacy_penalty_guaranteed,
+            updated_at_unix: e.updated_at_unix,
+        }
+    }
+}
+
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct FfiBillingPolicy {
+    pub market: String,
+    pub distribution_channel: String,
+    pub allows_external_web_checkout: bool,
+    pub allowed_rails: Vec<String>,
+    pub zero_privacy_penalty_guaranteed: bool,
+}
+
+impl From<MobileBillingPolicy> for FfiBillingPolicy {
+    fn from(p: MobileBillingPolicy) -> Self {
+        Self {
+            market: p.market,
+            distribution_channel: p.distribution_channel,
+            allows_external_web_checkout: p.allows_external_web_checkout,
+            allowed_rails: p.allowed_rails,
+            zero_privacy_penalty_guaranteed: p.zero_privacy_penalty_guaranteed,
+        }
+    }
+}
+
+#[uniffi::export]
+pub fn resolve_mobile_billing_policy(market: String, distribution_channel: String) -> FfiBillingPolicy {
+    core_resolve_mobile_billing_policy(&market, &distribution_channel).into()
 }

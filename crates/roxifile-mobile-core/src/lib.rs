@@ -1,5 +1,6 @@
 uniffi::setup_scaffolding!();
 
+pub mod billing;
 pub mod budget;
 pub mod catalog;
 pub mod error;

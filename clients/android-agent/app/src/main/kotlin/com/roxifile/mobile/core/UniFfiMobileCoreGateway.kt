@@ -9,6 +9,7 @@ import com.roxifile.mobile.i18n.Formatters
 import com.roxifile.mobile.vault.LocalVaultStore
 import org.json.JSONArray
 import org.json.JSONObject
+import uniffi.roxifile_mobile_core.FfiBillingEntitlements
 import uniffi.roxifile_mobile_core.FfiDrive
 import uniffi.roxifile_mobile_core.FfiDriveKind
 import uniffi.roxifile_mobile_core.FfiFolder
@@ -36,6 +37,7 @@ import uniffi.roxifile_mobile_core.lanSendFileDirect as ffiLanSendFileDirect
 import uniffi.roxifile_mobile_core.mobileDeviceModel as ffiMobileDeviceModel
 import uniffi.roxifile_mobile_core.parseChannelReferenceUri as ffiParseChannelReferenceUri
 import uniffi.roxifile_mobile_core.planFourPathShare as ffiPlanFourPathShare
+import uniffi.roxifile_mobile_core.resolveMobileBillingPolicy as ffiResolveMobileBillingPolicy
 import uniffi.roxifile_mobile_core.validateProxyRoute as ffiValidateProxyRoute
 import uniffi.roxifile_mobile_core.vaultChangePassword as ffiVaultChangePassword
 import uniffi.roxifile_mobile_core.vaultCreate as ffiVaultCreate
@@ -396,6 +398,52 @@ class UniFfiMobileCoreGateway(
                 fingerprintHex = s.fingerprintHex,
                 playWeight = s.playWeight.toInt(),
                 completionRatioBp = s.completionRatioBp.toInt(),
+            )
+        }
+
+    override fun resolveMobileBillingPolicy(market: String, distributionChannel: String): MobileBillingPolicySummary =
+        ffiResolveMobileBillingPolicy(market, distributionChannel).let { p ->
+            MobileBillingPolicySummary(
+                market = p.market,
+                distributionChannel = p.distributionChannel,
+                allowsExternalWebCheckout = p.allowsExternalWebCheckout,
+                allowedRails = p.allowedRails,
+                zeroPrivacyPenaltyGuaranteed = p.zeroPrivacyPenaltyGuaranteed,
+            )
+        }
+
+    override fun saveCachedEntitlements(entitlements: BillingEntitlementCacheSummary) {
+        handle.saveCachedEntitlements(
+            FfiBillingEntitlements(
+                planTier = entitlements.planTier,
+                subscriptionStatus = entitlements.subscriptionStatus,
+                s3EdgeStorageBytes = entitlements.s3EdgeStorageBytes.coerceAtLeast(0L).toULong(),
+                aiCreditsBalance = entitlements.aiCreditsBalance.coerceAtLeast(0L).toULong(),
+                musicProFeatures = entitlements.musicProFeatures,
+                alwaysOnCloudShareBridge = entitlements.alwaysOnCloudShareBridge,
+                crossDeviceSync = entitlements.crossDeviceSync,
+                managedWanMeshRelay = entitlements.managedWanMeshRelay,
+                workspacesRbacAndEncrypted = entitlements.workspacesRbacAndEncrypted,
+                zeroPrivacyPenaltyGuaranteed = entitlements.zeroPrivacyPenaltyGuaranteed,
+                updatedAtUnix = entitlements.updatedAtUnix,
+            ),
+        )
+    }
+
+    override fun loadCachedEntitlements(): BillingEntitlementCacheSummary =
+        handle.loadCachedEntitlements().let { e ->
+            BillingEntitlementCacheSummary(
+                planTier = e.planTier,
+                subscriptionStatus = e.subscriptionStatus,
+                s3EdgeStorageBytes = e.s3EdgeStorageBytes.toLong(),
+                aiCreditsBalance = e.aiCreditsBalance.toLong(),
+                musicProFeatures = e.musicProFeatures,
+                alwaysOnCloudShareBridge = e.alwaysOnCloudShareBridge,
+                crossDeviceSync = e.crossDeviceSync,
+                managedWanMeshRelay = e.managedWanMeshRelay,
+                workspacesRbacAndEncrypted = e.workspacesRbacAndEncrypted,
+                zeroPrivacyPenaltyGuaranteed = e.zeroPrivacyPenaltyGuaranteed,
+                updatedAtUnix = e.updatedAtUnix,
             )
         }
 

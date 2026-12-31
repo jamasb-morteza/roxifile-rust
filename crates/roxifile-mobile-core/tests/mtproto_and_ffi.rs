@@ -5,13 +5,14 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use grammers_client::session::Session;
 use roxifile_mobile_core::ffi::{
-    FfiDrive, FfiDriveKind, FfiFolder, FfiItem, FfiItemKind, FfiOfflineAssetKind, FfiPlatform, FfiPlaybackSyncAction,
-    FfiPowerState, FfiProtectedMetadata, FfiRemoteSyncChange, FfiShareDeliveryContext, FfiShareDeliveryPath,
-    FfiVaultContext, FfiVaultScope, FfiWorkload, MobileCoreHandle, MobileLanReceiverHandle,
+    FfiBillingEntitlements, FfiDrive, FfiDriveKind, FfiFolder, FfiItem, FfiItemKind, FfiOfflineAssetKind, FfiPlatform,
+    FfiPlaybackSyncAction, FfiPowerState, FfiProtectedMetadata, FfiRemoteSyncChange, FfiShareDeliveryContext,
+    FfiShareDeliveryPath, FfiVaultContext, FfiVaultScope, FfiWorkload, MobileCoreHandle, MobileLanReceiverHandle,
     build_channel_reference_uri, lan_detect_ip_hint, lan_send_file_direct, mobile_device_model,
-    parse_channel_reference_uri, plan_four_path_share, validate_proxy_route, vault_change_password, vault_create,
-    vault_create_recovery_kit, vault_decrypt_file, vault_decrypt_file_path, vault_decrypt_metadata, vault_encrypt_file,
-    vault_encrypt_file_path, vault_encrypt_metadata, vault_read_recovery_kit, vault_verify_unlock,
+    parse_channel_reference_uri, plan_four_path_share, resolve_mobile_billing_policy, validate_proxy_route,
+    vault_change_password, vault_create, vault_create_recovery_kit, vault_decrypt_file, vault_decrypt_file_path,
+    vault_decrypt_metadata, vault_encrypt_file, vault_encrypt_file_path, vault_encrypt_metadata,
+    vault_read_recovery_kit, vault_verify_unlock,
 };
 use roxifile_mobile_core::mtproto::{
     LocalHttpConnectBridge, MOBILE_DEVICE_MODEL, MOBILE_SESSION_FORMAT, MemoryKeystore, MobileProxyRoute,
@@ -985,4 +986,63 @@ fn three_layer_on_device_mixes_and_pseudonymous_taste_signals_exclude_protected(
         handle.build_pseudonymous_taste_signals(1).unwrap()[0].completion_ratio_bp,
         5000
     );
+}
+
+#[test]
+fn billing_policy_and_entitlement_cache_reset_cleanly_on_disconnect() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let handle = MobileCoreHandle::open(
+        dir.path().to_string_lossy().into_owned(),
+        32 * 1024 * 1024,
+        FfiPlatform::Android,
+    )
+    .expect("open core");
+
+    let play_policy = resolve_mobile_billing_policy("iran".to_owned(), "google_play".to_owned());
+    assert!(!play_policy.allows_external_web_checkout);
+    assert_eq!(play_policy.allowed_rails, vec!["google_play_billing"]);
+    assert!(play_policy.zero_privacy_penalty_guaranteed);
+
+    let apk_ir = resolve_mobile_billing_policy("iran".to_owned(), "android_direct_apk".to_owned());
+    assert!(apk_ir.allows_external_web_checkout);
+    assert!(apk_ir.allowed_rails.contains(&"zarinpal".to_owned()));
+    assert!(apk_ir.allowed_rails.contains(&"cafe_bazaar_iap".to_owned()));
+
+    let initial = handle.load_cached_entitlements().expect("initial free");
+    assert_eq!(initial.plan_tier, "free");
+    assert!(initial.zero_privacy_penalty_guaranteed);
+
+    handle
+        .save_server_link(
+            "https://example.test".to_owned(),
+            "u1".to_owned(),
+            "alias_mode_b".to_owned(),
+        )
+        .expect("link");
+    handle
+        .save_cached_entitlements(FfiBillingEntitlements {
+            plan_tier: "plus_pro".to_owned(),
+            subscription_status: Some("active".to_owned()),
+            s3_edge_storage_bytes: 10 * 1024 * 1024 * 1024,
+            ai_credits_balance: 500,
+            music_pro_features: true,
+            always_on_cloud_share_bridge: true,
+            cross_device_sync: true,
+            managed_wan_mesh_relay: true,
+            workspaces_rbac_and_encrypted: false,
+            zero_privacy_penalty_guaranteed: true,
+            updated_at_unix: 1234,
+        })
+        .expect("save cache");
+
+    let cached = handle.load_cached_entitlements().expect("load pro");
+    assert_eq!(cached.plan_tier, "plus_pro");
+    assert!(cached.music_pro_features);
+    assert_eq!(cached.ai_credits_balance, 500);
+
+    handle.disconnect_server_link().expect("disconnect");
+    let after = handle.load_cached_entitlements().expect("after disconnect");
+    assert_eq!(after.plan_tier, "free");
+    assert!(!after.music_pro_features);
+    assert!(after.zero_privacy_penalty_guaranteed);
 }

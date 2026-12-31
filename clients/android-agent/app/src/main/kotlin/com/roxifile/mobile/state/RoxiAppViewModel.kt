@@ -84,6 +84,7 @@ class RoxiAppController(
     initialLanguage: AppLanguage = AppLanguage.EN,
     initialThemeMode: AppThemeMode = AppThemeMode.SYSTEM,
     initialOnboardingCompleted: Boolean = false,
+    private val distributionChannel: String = "android_direct_apk",
 ) {
     private var recommendationJob: Job? = null
     private val _uiState = MutableStateFlow(
@@ -91,6 +92,7 @@ class RoxiAppController(
             language = initialLanguage,
             themeMode = initialThemeMode,
             onboardingCompleted = initialOnboardingCompleted,
+            billing = BillingUiState(distributionChannel = distributionChannel),
         ),
     )
     val uiState: StateFlow<RoxiAppUiState> = _uiState.asStateFlow()
@@ -127,10 +129,15 @@ class RoxiAppController(
                 val mixes = runCatching {
                     gateway.computeOnDeviceMixes(java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY), 15)
                 }.getOrDefault(emptyList())
+                val cachedBilling = runCatching { gateway.loadCachedEntitlements() }.getOrNull()
+                val billingPolicy = runCatching {
+                    gateway.resolveMobileBillingPolicy(_uiState.value.billing.market, distributionChannel)
+                }.getOrNull()
                 val doneOnboarding = _uiState.value.onboardingCompleted || drives.isNotEmpty()
                 BootstrapData(
                     model, drives, secrets, usage, link, playlists, playlistCounts, wakeSecs,
                     selectedId, folders, items, audio, cachedIds, media, playback, doneOnboarding, mixes,
+                    cachedBilling, billingPolicy,
                 )
             }
             val wasDone = _uiState.value.onboardingCompleted
@@ -153,6 +160,12 @@ class RoxiAppController(
                     cachedItemIds = loaded.cachedIds,
                     allMediaItems = loaded.media,
                     recommendations = it.recommendations.copy(onDeviceMixes = loaded.onDeviceMixes),
+                    billing = it.billing.copy(
+                        distributionChannel = distributionChannel,
+                        allowsExternalWebCheckout = loaded.billingPolicy?.allowsExternalWebCheckout ?: it.billing.allowsExternalWebCheckout,
+                        allowedRails = loaded.billingPolicy?.allowedRails ?: it.billing.allowedRails,
+                        cachedEntitlements = loaded.cachedBilling ?: it.billing.cachedEntitlements,
+                    ),
                     onboardingCompleted = loaded.onboardingCompleted,
                 )
             }
@@ -593,6 +606,12 @@ class RoxiAppController(
                     cloudMusic = CloudMusicUiState(),
                     crossDeviceSync = CrossDeviceSyncUiState(),
                     recommendations = RecommendationsUiState(onDeviceMixes = it.recommendations.onDeviceMixes),
+                    billing = BillingUiState(
+                        market = it.billing.market,
+                        distributionChannel = distributionChannel,
+                        allowsExternalWebCheckout = it.billing.allowsExternalWebCheckout,
+                        allowedRails = it.billing.allowedRails,
+                    ),
                     snackbarMessage = strings.settingsDisconnectSuccess,
                 )
             }
@@ -1022,6 +1041,71 @@ class RoxiAppController(
 
     fun withdrawOptInTasteSignals() = updateTasteSignals(withdraw = true)
 
+    fun selectBillingMarket(market: String) {
+        val clean = if (market == "iran") "iran" else "international"
+        scope.launch {
+            val policy = withContext(ioDispatcher) {
+                runCatching { gateway.resolveMobileBillingPolicy(clean, distributionChannel) }.getOrNull()
+            }
+            _uiState.update {
+                it.copy(
+                    billing = it.billing.copy(
+                        market = clean,
+                        allowsExternalWebCheckout = policy?.allowsExternalWebCheckout ?: it.billing.allowsExternalWebCheckout,
+                        allowedRails = policy?.allowedRails ?: it.billing.allowedRails,
+                        errorMessage = null,
+                    ),
+                )
+            }
+            if (_uiState.value.serverLink != null) {
+                refreshBilling()
+            }
+        }
+    }
+
+    fun refreshBilling() {
+        val market = _uiState.value.billing.market
+        withModeBToken { serverUrl, token ->
+            _uiState.update { it.copy(billing = it.billing.copy(loading = true, errorMessage = null)) }
+            val result = withContext(ioDispatcher) {
+                val entRes = RoxiServerApiClient.fetchBillingEntitlements(serverUrl, token)
+                val catRes = RoxiServerApiClient.fetchBillingCatalog(serverUrl, token, market, distributionChannel)
+                entRes.onSuccess { ent ->
+                    val cache = com.roxifile.mobile.core.BillingEntitlementCacheSummary(
+                        planTier = ent.effectiveTier,
+                        subscriptionStatus = ent.subscription?.status,
+                        s3EdgeStorageBytes = ent.capabilities.s3EdgeStorageBytes,
+                        aiCreditsBalance = ent.capabilities.aiCreditsBalance,
+                        musicProFeatures = ent.capabilities.musicProFeatures,
+                        alwaysOnCloudShareBridge = ent.capabilities.alwaysOnCloudShareBridge,
+                        crossDeviceSync = ent.capabilities.crossDeviceSync,
+                        managedWanMeshRelay = ent.capabilities.managedWanMeshRelay,
+                        workspacesRbacAndEncrypted = ent.capabilities.workspacesRbacAndEncrypted,
+                        zeroPrivacyPenaltyGuaranteed = ent.capabilities.zeroPrivacyPenaltyGuaranteed,
+                        updatedAtUnix = System.currentTimeMillis() / 1000L,
+                    )
+                    runCatching { gateway.saveCachedEntitlements(cache) }
+                }
+                Triple(entRes, catRes, runCatching { gateway.loadCachedEntitlements() }.getOrNull())
+            }
+            val (entRes, catRes, cached) = result
+            val err = entRes.exceptionOrNull()?.message ?: catRes.exceptionOrNull()?.message
+            _uiState.update {
+                it.copy(
+                    billing = it.billing.copy(
+                        loading = false,
+                        cachedEntitlements = cached ?: it.billing.cachedEntitlements,
+                        catalog = catRes.getOrNull() ?: it.billing.catalog,
+                        allowedRails = catRes.getOrNull()?.allowedRails?.map { r -> r.rail } ?: it.billing.allowedRails,
+                        allowsExternalWebCheckout = catRes.getOrNull()?.channelAllowsExternalWebCheckout
+                            ?: it.billing.allowsExternalWebCheckout,
+                        errorMessage = err,
+                    ),
+                )
+            }
+        }
+    }
+
     private fun updateTasteSignals(withdraw: Boolean) {
         val strings = stringsFor(_uiState.value.language)
         if (_uiState.value.recommendations.syncingTaste) return
@@ -1404,6 +1488,8 @@ class RoxiAppController(
         val playback: com.roxifile.mobile.core.PlaybackStateSummary?,
         val onboardingCompleted: Boolean,
         val onDeviceMixes: List<OnDeviceMixSummary>,
+        val cachedBilling: com.roxifile.mobile.core.BillingEntitlementCacheSummary?,
+        val billingPolicy: com.roxifile.mobile.core.MobileBillingPolicySummary?,
     )
 
     private data class RefreshData(
@@ -1482,6 +1568,7 @@ class RoxiAppViewModel(application: Application) : AndroidViewModel(application)
         initialLanguage = AppLanguage.fromCode(uiPrefs.getString(KEY_LANGUAGE, null)),
         initialThemeMode = AppThemeMode.fromName(uiPrefs.getString(KEY_THEME, null)),
         initialOnboardingCompleted = uiPrefs.getBoolean(KEY_ONBOARDING_DONE, false),
+        distributionChannel = com.roxifile.mesh.BuildConfig.ROXIFILE_DISTRIBUTION_CHANNEL,
     )
 
     val uiState: StateFlow<RoxiAppUiState> = controller.uiState

@@ -745,6 +745,8 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_roxifile_mobile_core_checksum_func_plan_four_path_share(
     ): Int
+    external fun uniffi_roxifile_mobile_core_checksum_func_resolve_mobile_billing_policy(
+    ): Int
     external fun uniffi_roxifile_mobile_core_checksum_func_validate_proxy_route(
     ): Int
     external fun uniffi_roxifile_mobile_core_checksum_func_vault_change_password(
@@ -809,6 +811,8 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_roxifile_mobile_core_checksum_method_mobilecorehandle_list_remote_catalog_mirror(
     ): Int
+    external fun uniffi_roxifile_mobile_core_checksum_method_mobilecorehandle_load_cached_entitlements(
+    ): Int
     external fun uniffi_roxifile_mobile_core_checksum_method_mobilecorehandle_load_playback_state(
     ): Int
     external fun uniffi_roxifile_mobile_core_checksum_method_mobilecorehandle_load_server_link(
@@ -830,6 +834,8 @@ internal object IntegrityCheckingUniffiLib {
     external fun uniffi_roxifile_mobile_core_checksum_method_mobilecorehandle_remove_offline_file(
     ): Int
     external fun uniffi_roxifile_mobile_core_checksum_method_mobilecorehandle_rename_item(
+    ): Int
+    external fun uniffi_roxifile_mobile_core_checksum_method_mobilecorehandle_save_cached_entitlements(
     ): Int
     external fun uniffi_roxifile_mobile_core_checksum_method_mobilecorehandle_save_playback_state(
     ): Int
@@ -936,6 +942,8 @@ internal object UniffiLib {
     ): RustBuffer.ByValue
     external fun uniffi_roxifile_mobile_core_fn_method_mobilecorehandle_list_remote_catalog_mirror(`ptr`: Long,`includeTrashed`: Byte,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
+    external fun uniffi_roxifile_mobile_core_fn_method_mobilecorehandle_load_cached_entitlements(`ptr`: Long,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
     external fun uniffi_roxifile_mobile_core_fn_method_mobilecorehandle_load_playback_state(`ptr`: Long,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
     external fun uniffi_roxifile_mobile_core_fn_method_mobilecorehandle_load_server_link(`ptr`: Long,uniffi_out_err: Pointer, 
@@ -957,6 +965,8 @@ internal object UniffiLib {
     external fun uniffi_roxifile_mobile_core_fn_method_mobilecorehandle_remove_offline_file(`ptr`: Long,`ownerScope`: RustBuffer.ByValue,`cacheKey`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): Byte
     external fun uniffi_roxifile_mobile_core_fn_method_mobilecorehandle_rename_item(`ptr`: Long,`itemId`: RustBuffer.ByValue,`newName`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): Unit
+    external fun uniffi_roxifile_mobile_core_fn_method_mobilecorehandle_save_cached_entitlements(`ptr`: Long,`entitlements`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): Unit
     external fun uniffi_roxifile_mobile_core_fn_method_mobilecorehandle_save_playback_state(`ptr`: Long,`currentItemId`: RustBuffer.ByValue,`positionMs`: Long,`queue`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): Unit
@@ -1009,6 +1019,8 @@ internal object UniffiLib {
     external fun uniffi_roxifile_mobile_core_fn_func_parse_channel_reference_uri(`uri`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
     external fun uniffi_roxifile_mobile_core_fn_func_plan_four_path_share(`ctx`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_roxifile_mobile_core_fn_func_resolve_mobile_billing_policy(`market`: RustBuffer.ByValue,`distributionChannel`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
     external fun uniffi_roxifile_mobile_core_fn_func_validate_proxy_route(`rawUrl`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
@@ -1171,6 +1183,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_roxifile_mobile_core_checksum_func_plan_four_path_share() and 0xFFFF) != 20378) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if ((lib.uniffi_roxifile_mobile_core_checksum_func_resolve_mobile_billing_policy() and 0xFFFF) != 50502) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if ((lib.uniffi_roxifile_mobile_core_checksum_func_validate_proxy_route() and 0xFFFF) != 21374) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -1267,6 +1282,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_roxifile_mobile_core_checksum_method_mobilecorehandle_list_remote_catalog_mirror() and 0xFFFF) != 37594) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if ((lib.uniffi_roxifile_mobile_core_checksum_method_mobilecorehandle_load_cached_entitlements() and 0xFFFF) != 51583) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if ((lib.uniffi_roxifile_mobile_core_checksum_method_mobilecorehandle_load_playback_state() and 0xFFFF) != 37534) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -1298,6 +1316,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_roxifile_mobile_core_checksum_method_mobilecorehandle_rename_item() and 0xFFFF) != 7479) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_roxifile_mobile_core_checksum_method_mobilecorehandle_save_cached_entitlements() and 0xFFFF) != 34864) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_roxifile_mobile_core_checksum_method_mobilecorehandle_save_playback_state() and 0xFFFF) != 9684) {
@@ -1874,6 +1895,8 @@ public interface MobileCoreHandleInterface {
     
     fun `listRemoteCatalogMirror`(`includeTrashed`: kotlin.Boolean): List<FfiRemoteSyncChange>
     
+    fun `loadCachedEntitlements`(): FfiBillingEntitlements
+    
     fun `loadPlaybackState`(): FfiPlaybackState?
     
     fun `loadServerLink`(): FfiServerLink?
@@ -1895,6 +1918,8 @@ public interface MobileCoreHandleInterface {
     fun `removeOfflineFile`(`ownerScope`: kotlin.String, `cacheKey`: kotlin.String): kotlin.Boolean
     
     fun `renameItem`(`itemId`: kotlin.String, `newName`: kotlin.String)
+    
+    fun `saveCachedEntitlements`(`entitlements`: FfiBillingEntitlements)
     
     fun `savePlaybackState`(`currentItemId`: kotlin.String?, `positionMs`: kotlin.ULong, `queue`: List<kotlin.String>)
     
@@ -2340,6 +2365,20 @@ open class MobileCoreHandle: Disposable, AutoCloseable, MobileCoreHandleInterfac
     
 
     
+    @Throws(FfiException::class)override fun `loadCachedEntitlements`(): FfiBillingEntitlements {
+            return FfiConverterTypeFfiBillingEntitlements.lift(
+    callWithHandle {
+    uniffiRustCallWithError(FfiException) { _status ->
+    UniffiLib.uniffi_roxifile_mobile_core_fn_method_mobilecorehandle_load_cached_entitlements(
+        it,
+        _status)
+}
+    }
+    )
+    }
+    
+
+    
     @Throws(FfiException::class)override fun `loadPlaybackState`(): FfiPlaybackState? {
             return FfiConverterOptionalTypeFfiPlaybackState.lift(
     callWithHandle {
@@ -2503,6 +2542,20 @@ open class MobileCoreHandle: Disposable, AutoCloseable, MobileCoreHandleInterfac
         
         FfiConverterString.lower(`itemId`),
         FfiConverterString.lower(`newName`),_status)
+}
+    }
+    
+    
+
+    
+    @Throws(FfiException::class)override fun `saveCachedEntitlements`(`entitlements`: FfiBillingEntitlements)
+        = 
+    callWithHandle {
+    uniffiRustCallWithError(FfiException) { _status ->
+    UniffiLib.uniffi_roxifile_mobile_core_fn_method_mobilecorehandle_save_cached_entitlements(
+        it,
+        
+        FfiConverterTypeFfiBillingEntitlements.lower(`entitlements`),_status)
 }
     }
     
@@ -3077,6 +3130,142 @@ public object FfiConverterTypeMobileLanReceiverHandle: FfiConverter<MobileLanRec
 
     override fun write(value: MobileLanReceiverHandle, buf: ByteBuffer) {
         buf.putLong(lower(value))
+    }
+}
+
+
+
+data class FfiBillingEntitlements (
+    var `planTier`: kotlin.String
+    , 
+    var `subscriptionStatus`: kotlin.String?
+    , 
+    var `s3EdgeStorageBytes`: kotlin.ULong
+    , 
+    var `aiCreditsBalance`: kotlin.ULong
+    , 
+    var `musicProFeatures`: kotlin.Boolean
+    , 
+    var `alwaysOnCloudShareBridge`: kotlin.Boolean
+    , 
+    var `crossDeviceSync`: kotlin.Boolean
+    , 
+    var `managedWanMeshRelay`: kotlin.Boolean
+    , 
+    var `workspacesRbacAndEncrypted`: kotlin.Boolean
+    , 
+    var `zeroPrivacyPenaltyGuaranteed`: kotlin.Boolean
+    , 
+    var `updatedAtUnix`: kotlin.Long
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeFfiBillingEntitlements: FfiConverterRustBuffer<FfiBillingEntitlements> {
+    override fun read(buf: ByteBuffer): FfiBillingEntitlements {
+        return FfiBillingEntitlements(
+            FfiConverterString.read(buf),
+            FfiConverterOptionalString.read(buf),
+            FfiConverterULong.read(buf),
+            FfiConverterULong.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterLong.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: FfiBillingEntitlements) = (
+            FfiConverterString.allocationSize(value.`planTier`) +
+            FfiConverterOptionalString.allocationSize(value.`subscriptionStatus`) +
+            FfiConverterULong.allocationSize(value.`s3EdgeStorageBytes`) +
+            FfiConverterULong.allocationSize(value.`aiCreditsBalance`) +
+            FfiConverterBoolean.allocationSize(value.`musicProFeatures`) +
+            FfiConverterBoolean.allocationSize(value.`alwaysOnCloudShareBridge`) +
+            FfiConverterBoolean.allocationSize(value.`crossDeviceSync`) +
+            FfiConverterBoolean.allocationSize(value.`managedWanMeshRelay`) +
+            FfiConverterBoolean.allocationSize(value.`workspacesRbacAndEncrypted`) +
+            FfiConverterBoolean.allocationSize(value.`zeroPrivacyPenaltyGuaranteed`) +
+            FfiConverterLong.allocationSize(value.`updatedAtUnix`)
+    )
+
+    override fun write(value: FfiBillingEntitlements, buf: ByteBuffer) {
+            FfiConverterString.write(value.`planTier`, buf)
+            FfiConverterOptionalString.write(value.`subscriptionStatus`, buf)
+            FfiConverterULong.write(value.`s3EdgeStorageBytes`, buf)
+            FfiConverterULong.write(value.`aiCreditsBalance`, buf)
+            FfiConverterBoolean.write(value.`musicProFeatures`, buf)
+            FfiConverterBoolean.write(value.`alwaysOnCloudShareBridge`, buf)
+            FfiConverterBoolean.write(value.`crossDeviceSync`, buf)
+            FfiConverterBoolean.write(value.`managedWanMeshRelay`, buf)
+            FfiConverterBoolean.write(value.`workspacesRbacAndEncrypted`, buf)
+            FfiConverterBoolean.write(value.`zeroPrivacyPenaltyGuaranteed`, buf)
+            FfiConverterLong.write(value.`updatedAtUnix`, buf)
+    }
+}
+
+
+
+data class FfiBillingPolicy (
+    var `market`: kotlin.String
+    , 
+    var `distributionChannel`: kotlin.String
+    , 
+    var `allowsExternalWebCheckout`: kotlin.Boolean
+    , 
+    var `allowedRails`: List<kotlin.String>
+    , 
+    var `zeroPrivacyPenaltyGuaranteed`: kotlin.Boolean
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeFfiBillingPolicy: FfiConverterRustBuffer<FfiBillingPolicy> {
+    override fun read(buf: ByteBuffer): FfiBillingPolicy {
+        return FfiBillingPolicy(
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterSequenceString.read(buf),
+            FfiConverterBoolean.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: FfiBillingPolicy) = (
+            FfiConverterString.allocationSize(value.`market`) +
+            FfiConverterString.allocationSize(value.`distributionChannel`) +
+            FfiConverterBoolean.allocationSize(value.`allowsExternalWebCheckout`) +
+            FfiConverterSequenceString.allocationSize(value.`allowedRails`) +
+            FfiConverterBoolean.allocationSize(value.`zeroPrivacyPenaltyGuaranteed`)
+    )
+
+    override fun write(value: FfiBillingPolicy, buf: ByteBuffer) {
+            FfiConverterString.write(value.`market`, buf)
+            FfiConverterString.write(value.`distributionChannel`, buf)
+            FfiConverterBoolean.write(value.`allowsExternalWebCheckout`, buf)
+            FfiConverterSequenceString.write(value.`allowedRails`, buf)
+            FfiConverterBoolean.write(value.`zeroPrivacyPenaltyGuaranteed`, buf)
     }
 }
 
@@ -6010,6 +6199,18 @@ public object FfiConverterSequenceTypeFfiSharePathOption: FfiConverterRustBuffer
     
         
         FfiConverterTypeFfiShareDeliveryContext.lower(`ctx`),_status)
+}
+    )
+    }
+    
+ fun `resolveMobileBillingPolicy`(`market`: kotlin.String, `distributionChannel`: kotlin.String): FfiBillingPolicy {
+            return FfiConverterTypeFfiBillingPolicy.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_roxifile_mobile_core_fn_func_resolve_mobile_billing_policy(
+    
+        
+        FfiConverterString.lower(`market`),
+        FfiConverterString.lower(`distributionChannel`),_status)
 }
     )
     }

@@ -119,6 +119,7 @@ object RoxiServerApiClient {
             val stateObj = runCatching { JSONObject(body).optJSONObject("state") }.getOrNull()
             playbackRevision = stateObj?.optLong("revision", 0L) ?: 0L
         }
+        probe("/api/v1/billing/entitlements", "billing:read", optionalOn404 = true) {}
 
         require(granted.isNotEmpty()) {
             "Token has no supported read scopes (${denied.joinToString(", ")})."
@@ -796,6 +797,169 @@ object RoxiServerApiClient {
 
     private fun JSONObject.optNullableInt(key: String): Int? =
         if (has(key) && !isNull(key)) optInt(key) else null
+
+    // ---- Billing & Entitlements (ROXI-MOBILE.15) ----
+
+    fun fetchBillingEntitlements(
+        serverUrl: String,
+        token: String,
+    ): Result<BillingEntitlementsResponse> = runCatching {
+        parseBillingEntitlements(getJson(serverUrl, token, "/api/v1/billing/entitlements"))
+    }
+
+    fun fetchBillingCatalog(
+        serverUrl: String,
+        token: String,
+        market: String,
+        distributionChannel: String,
+    ): Result<BillingCatalogResponse> = runCatching {
+        val m = URLEncoder.encode(market, "UTF-8")
+        val c = URLEncoder.encode(distributionChannel, "UTF-8")
+        val obj = getJson(serverUrl, token, "/api/v1/billing/catalog?market=$m&channel=$c")
+        val railsArr = obj.optJSONArray("allowed_rails") ?: JSONArray()
+        val rails = (0 until railsArr.length()).mapNotNull { idx ->
+            val r = railsArr.optJSONObject(idx) ?: return@mapNotNull null
+            BillingRailAvailability(
+                rail = r.optString("rail"),
+                status = r.optString("status"),
+                requiresStoreIapReceipt = r.optBoolean("requires_store_iap_receipt", false),
+            )
+        }
+        val offersArr = obj.optJSONArray("offers") ?: JSONArray()
+        val offers = (0 until offersArr.length()).mapNotNull { idx ->
+            val o = offersArr.optJSONObject(idx) ?: return@mapNotNull null
+            BillingOfferModel(
+                sku = o.optString("sku"),
+                kind = o.optString("kind"),
+                planTier = o.optString("plan_tier").takeIf { it.isNotBlank() && it != "null" },
+                billingPeriod = o.optString("billing_period"),
+                market = o.optString("market"),
+                currency = o.optString("currency"),
+                unitAmountMinor = o.optLong("unit_amount_minor", 0L),
+                formattedPrice = o.optString("formatted_price"),
+                edgeStorageBytes = o.optString("edge_storage_bytes", "0").toLongOrNull() ?: 0L,
+                aiCreditsGrant = o.optLong("ai_credits_grant", 0L),
+                seatsIncluded = o.optInt("seats_included", 1),
+            )
+        }
+        BillingCatalogResponse(
+            market = obj.optString("market"),
+            distributionChannel = obj.optString("distribution_channel"),
+            channelAllowsExternalWebCheckout = obj.optBoolean("channel_allows_external_web_checkout", false),
+            allowedRails = rails,
+            offers = offers,
+            zeroPrivacyPenaltyNote = obj.optString("zero_privacy_penalty_note"),
+        )
+    }
+
+    fun createBillingCheckout(
+        serverUrl: String,
+        token: String,
+        offerSku: String,
+        market: String,
+        distributionChannel: String,
+        paymentRail: String,
+        idempotencyKey: String,
+        seatCount: Int = 1,
+    ): Result<BillingCheckoutOrderResponse> = runCatching {
+        val body = JSONObject()
+            .put("offer_sku", offerSku)
+            .put("market", market)
+            .put("distribution_channel", distributionChannel)
+            .put("payment_rail", paymentRail)
+            .put("seat_count", seatCount.coerceIn(1, 500))
+            .put("idempotency_key", idempotencyKey)
+        val o = sendJson("POST", serverUrl, token, "/api/v1/billing/checkout", body)
+        BillingCheckoutOrderResponse(
+            orderId = o.optString("order_id"),
+            offerSku = o.optString("offer_sku"),
+            status = o.optString("status"),
+            market = o.optString("market"),
+            distributionChannel = o.optString("distribution_channel"),
+            paymentRail = o.optString("payment_rail"),
+            currency = o.optString("currency"),
+            amountMinor = o.optLong("amount_minor", 0L),
+            formattedAmount = o.optString("formatted_amount"),
+            checkoutUrl = o.optString("checkout_url").takeIf { it.isNotBlank() && it != "null" },
+            idempotentReplay = o.optBoolean("idempotent_replay", false),
+        )
+    }
+
+    fun verifyStoreIapReceipt(
+        serverUrl: String,
+        token: String,
+        offerSku: String,
+        market: String,
+        distributionChannel: String,
+        paymentRail: String,
+        transactionId: String,
+        purchaseToken: String,
+        signatureHex: String,
+        seatCount: Int = 1,
+    ): Result<BillingEntitlementsResponse> = runCatching {
+        val body = JSONObject()
+            .put("offer_sku", offerSku)
+            .put("market", market)
+            .put("distribution_channel", distributionChannel)
+            .put("payment_rail", paymentRail)
+            .put("transaction_id", transactionId)
+            .put("purchase_token", purchaseToken)
+            .put("signature_hex", signatureHex)
+            .put("seat_count", seatCount.coerceIn(1, 500))
+        val obj = sendJson("POST", serverUrl, token, "/api/v1/billing/iap/verify", body)
+        parseBillingEntitlements(obj.getJSONObject("entitlements"))
+    }
+
+    fun cancelBillingSubscription(
+        serverUrl: String,
+        token: String,
+    ): Result<BillingEntitlementsResponse> = runCatching {
+        parseBillingEntitlements(sendJson("POST", serverUrl, token, "/api/v1/billing/subscription/cancel", JSONObject()))
+    }
+
+    private fun parseBillingEntitlements(obj: JSONObject): BillingEntitlementsResponse {
+        val c = obj.getJSONObject("capabilities")
+        val subObj = obj.optJSONObject("subscription")
+        val addonsArr = obj.optJSONArray("active_addons") ?: JSONArray()
+        return BillingEntitlementsResponse(
+            effectiveTier = obj.optString("effective_tier", "free"),
+            capabilities = BillingCapabilitiesModel(
+                planTier = c.optString("plan_tier", "free"),
+                localTelegramDrivesUnlimited = c.optBoolean("local_telegram_drives_unlimited", true),
+                localRoxif001Vault = c.optBoolean("local_roxif001_vault", true),
+                directLanMeshP2p = c.optBoolean("direct_lan_mesh_p2p", true),
+                onDeviceMusicPlayer = c.optBoolean("on_device_music_player", true),
+                zeroPrivacyPenaltyGuaranteed = c.optBoolean("zero_privacy_penalty_guaranteed", true),
+                musicProFeatures = c.optBoolean("music_pro_features", false),
+                alwaysOnCloudShareBridge = c.optBoolean("always_on_cloud_share_bridge", false),
+                customShareBranding = c.optBoolean("custom_share_branding", false),
+                crossDeviceSync = c.optBoolean("cross_device_sync", false),
+                managedWanMeshRelay = c.optBoolean("managed_wan_mesh_relay", false),
+                workspacesRbacAndEncrypted = c.optBoolean("workspaces_rbac_and_encrypted", false),
+                hostedAiAndMcp = c.optBoolean("hosted_ai_and_mcp", false),
+                maxShareLinkTtlDays = if (c.isNull("max_share_link_ttl_days")) null else c.optInt("max_share_link_ttl_days"),
+                offlineCacheSoftCapMb = if (c.isNull("offline_cache_soft_cap_mb")) null else c.optLong("offline_cache_soft_cap_mb"),
+                workspaceSeatLimit = c.optInt("workspace_seat_limit", 1),
+                s3EdgeStorageBytes = c.optLong("s3_edge_storage_bytes", 0L),
+                aiCreditsBalance = c.optLong("ai_credits_balance", 0L),
+            ),
+            subscription = subObj?.let { s ->
+                BillingSubscriptionModel(
+                    id = s.optString("id"),
+                    planTier = s.optString("plan_tier"),
+                    status = s.optString("status"),
+                    market = s.optString("market"),
+                    distributionChannel = s.optString("distribution_channel"),
+                    paymentRail = s.optString("payment_rail"),
+                    billingPeriod = s.optString("billing_period"),
+                    seatCount = s.optInt("seat_count", 1),
+                    currentPeriodEndUnix = s.optString("current_period_end_unix").takeIf { it.isNotBlank() && it != "null" },
+                    cancelAtPeriodEnd = s.optBoolean("cancel_at_period_end", false),
+                )
+            },
+            activeAddonsCount = addonsArr.length(),
+        )
+    }
 
     private fun countItems(body: String): Int {
         val trimmed = body.trim()

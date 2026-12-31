@@ -310,6 +310,21 @@ interface AppStrings {
     val settingsIdentityLabel: String
     val settingsVersionLabel: String
 
+    // Billing & Entitlements (ROXI-MOBILE.15)
+    val billingSectionTitle: String
+    val billingTierLabel: String
+    val billingMarketIran: String
+    val billingMarketIntl: String
+    val billingChannelDirectApk: String
+    val billingChannelGooglePlay: String
+    val billingS3EdgeLabel: String
+    val billingAiCreditsLabel: String
+    val billingAllowedRailsLabel: String
+    val billingRefreshAction: String
+    val billingZeroPrivacyNote: String
+    val billingStandaloneNote: String
+    val billingAwaitingPspBadge: String
+
     // Four-Path Sharing Delivery, Mode B Sharing/Workspaces, Discover & Sync (ROXI-MOBILE.11-.13)
     val shareSheetTitle: String
     val shareSheetSubtitle: String
@@ -698,6 +713,20 @@ object EnStrings : AppStrings {
     override val settingsIdentityLabel = "Telegram session identity"
     override val settingsVersionLabel = "App version"
 
+    override val billingSectionTitle = "Plan & Add-ons"
+    override val billingTierLabel = "Current tier"
+    override val billingMarketIran = "Iran (Toman)"
+    override val billingMarketIntl = "International (USD)"
+    override val billingChannelDirectApk = "Direct Signed APK"
+    override val billingChannelGooglePlay = "Google Play"
+    override val billingS3EdgeLabel = "S3 Edge storage"
+    override val billingAiCreditsLabel = "AI credits"
+    override val billingAllowedRailsLabel = "Allowed payment rails"
+    override val billingRefreshAction = "Refresh Plan"
+    override val billingZeroPrivacyNote = "Core local Telegram drives, on-device music player, ROXIF001 Vault, and LAN Mesh P2P stay free with zero privacy penalty."
+    override val billingStandaloneNote = "Standalone Free mode — connect an optional server in Mode B to sync Plus/Pro, Workspaces, S3 Edge packs, or AI credits."
+    override val billingAwaitingPspBadge = "Gateway pending setup"
+
     override val shareSheetTitle = "Share Delivery"
     override val shareSheetSubtitle = "Choose the best delivery path without forcing central server payload relay."
     override val shareRecommendedBadge = "Recommended"
@@ -1082,6 +1111,20 @@ object FaStrings : AppStrings {
     override val settingsDisconnectSuccess = "اتصال سرور قطع شد. تمام درایوها و فایل‌های محلی دست‌نخورده باقی ماندند."
     override val settingsIdentityLabel = "هویت نشست تلگرام"
     override val settingsVersionLabel = "نسخهٔ اپلیکیشن"
+
+    override val billingSectionTitle = "پلن و افزونه‌ها"
+    override val billingTierLabel = "سطح فعلی"
+    override val billingMarketIran = "ایران (تومان)"
+    override val billingMarketIntl = "بین‌المللی (دلار)"
+    override val billingChannelDirectApk = "APK مستقیم امضاشده"
+    override val billingChannelGooglePlay = "گوگل پلی"
+    override val billingS3EdgeLabel = "فضای S3 Edge"
+    override val billingAiCreditsLabel = "اعتبار هوش مصنوعی"
+    override val billingAllowedRailsLabel = "روش‌های پرداخت مجاز"
+    override val billingRefreshAction = "بروزرسانی پلن"
+    override val billingZeroPrivacyNote = "درایوهای محلی تلگرام، پخش‌کننده موسیقی، خزانه ROXIF001 و انتقال LAN Mesh بدون هیچ جریمهٔ حریم خصوصی رایگان می‌مانند."
+    override val billingStandaloneNote = "حالت مستقل رایگان — برای همگام‌سازی Plus/Pro، فضاهای کاری، بسته‌های S3 Edge یا اعتبار هوش مصنوعی می‌توانید به سرور متصل شوید."
+    override val billingAwaitingPspBadge = "در انتظار تنظیم درگاه"
 
     override val shareSheetTitle = "ارسال و اشتراک‌گذاری"
     override val shareSheetSubtitle = "بهترین مسیر انتقال را بدون تحمیل مصرف پهنای باند سرور انتخاب کنید."

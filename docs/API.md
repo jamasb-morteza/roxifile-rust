@@ -8,7 +8,7 @@ Session-authenticated endpoints (`src/domains/identity/http/handlers/api_tokens.
 - `POST /account/api-tokens` — create token (`rxk_*`), returning the plaintext secret once and persisting only its lowercase SHA-256 hex digest.
 - `DELETE /account/api-tokens/{id}` — revoke an owned token immediately.
 
-Allowlisted scopes (14): `files:read`, `files:write`, `search:read`, `transfers:read`, `sharing:read`, `sharing:write`, `workspaces:read`, `workspaces:write`, `media:read`, `media:write`, `webhooks:write`, `sync:read`, `sync:write`, `tts:synthesize`.
+Allowlisted scopes (16): `files:read`, `files:write`, `search:read`, `transfers:read`, `sharing:read`, `sharing:write`, `workspaces:read`, `workspaces:write`, `media:read`, `media:write`, `webhooks:write`, `sync:read`, `sync:write`, `tts:synthesize`, `billing:read`, `billing:write`.
 
 ## Versioned REST Endpoints (`/api/v1/*`)
 
@@ -54,6 +54,11 @@ Router: `src/routes/api.rs` (`Throttle::per_minute(60)` on `/v1/*` authenticated
 | `/api/v1/media/recommendations` | `GET` | `media:read` | `media_api::get_recommendations` |
 | `/api/v1/media/recommendations/taste-signals` | `POST` / `DELETE` | `media:write` | `media_api::submit_taste_signals` / `media_api::withdraw_taste_signals` |
 | `/api/v1/sync/changes` | `GET` | `sync:read` | `api_v1::sync_changes` |
+| `/api/v1/billing/entitlements` | `GET` | `billing:read` | `billing_api::api_entitlements` |
+| `/api/v1/billing/catalog` | `GET` | `billing:read` | `billing_api::api_catalog` |
+| `/api/v1/billing/checkout` | `POST` | `billing:write` | `billing_api::api_checkout` |
+| `/api/v1/billing/iap/verify` | `POST` | `billing:write` | `billing_api::api_verify_iap` |
+| `/api/v1/billing/subscription/cancel` | `POST` | `billing:write` | `billing_api::api_cancel` |
 | `/api/v1/sync/playback` | `GET` / `PUT` | `sync:read` / `sync:write` | `media_api::get_playback_sync` / `media_api::upsert_playback_sync` |
 | `/api/v1/webhooks` | `GET` | `webhooks:write` | `api_v1::list_webhooks` |
 | `/api/v1/webhooks` | `POST` | `webhooks:write` | `api_v1::create_webhook` |
@@ -72,6 +77,16 @@ Apply migration `2026_12_30_000002_create_mobile_music_taste_signals` before ser
 - `DELETE /api/v1/media/recommendations/taste-signals` takes no body. It revokes the account-wide music taste purpose in the Consent Center, clears personal mobile and web signals, and returns `{"consent_granted":false,"signal_count":0}`. Historical web aggregates follow the existing retention policy. Disconnecting a device only removes its local server link.
 
 The shared Rust function `roxifile_core::music::taste_fingerprint` normalizes whitespace and case and hashes a versioned artist or genre label. These fingerprints are pseudonymous. A server can match predictable labels and link the snapshot to the authorized account through its consent record. The mobile app sends no audio, titles, paths, raw labels, Telegram identifiers or per-track history. It excludes protected items before computing signals. The server cannot infer the source file of an arbitrary digest submitted by a third-party client.
+
+## Entitlements & dual-market billing (`ROXI-MOBILE.15`)
+
+Apply migration `2026_12_31_000001_create_billing_entitlements` (native `tx.schema()` creating 6 billing tables, partial unique indexes, the `'workspaces'` `user_plans` row, and 20 seeded dual-market `iran` IRR / `international` USD offers) before serving this version. Responses return private, non-cacheable JSON (`Cache-Control: private, no-store`).
+
+- **Dual-market & channel policy:** `roxifile_core::billing` enforces allowed payment rails across `web_direct`, `android_direct_apk`, and `google_play` / store channels (`iran`: Zarinpal/IDPay/Cafe Bazaar/Myket; `international`: Stripe/Paddle/Google Play/Apple IAP), integer `irr_to_toman` formatting, and tier capabilities (`free`, `plus_pro`, `workspaces`). Core privacy rights (`ROXI-TRUST.14`) remain always `true` regardless of billing tier or consent state.
+- **Bearer API v1 & Web session endpoints:** `/api/v1/billing/{entitlements,catalog,checkout,iap/verify,subscription/cancel}` require `billing:read` or `billing:write` scopes. Equivalent session-authenticated web endpoints live under `/account/billing/{entitlements,catalog,checkout,subscription/cancel}`, plus password- and peer-admin-guarded `POST /admin/users/{id}/entitlements`. `effective_entitlements` lazily reconciles expired subscriptions and resets `users.plan_id = NULL`.
+- **Idempotent checkout & store IAP verification:** `POST .../checkout` validates offer/market/rail/channel compatibility (`422` invalid input, `404` missing offer) and guards reused `idempotency_key` values against parameter mismatches (`409`). `POST /api/v1/billing/iap/verify` fails closed with `503` when `ROXIFILE_BILLING_IAP_VERIFICATION_SECRET` is unset, `401` on invalid signature, and `409` on cross-user transaction replay.
+- **Signed PSP webhooks:** `POST /api/webhooks/billing/{rail}` (`Throttle::per_minute(120)`, `LimitBody::bytes(65536)`) verifies HMAC-SHA256 via `ring::hmac::verify` against `x-roxifile-billing-signature` (or `x-webhook-signature`), failing closed with `503` when the rail secret is unconfigured, `401` on bad signature, `422` on non-PSP rails / malformed JSON / tampered order details, and deduplicating repeated events while synchronizing `users.plan_id`. AI credit consumption returns `402` on insufficient balance.
+- **Live configuration:** All `ROXIFILE_BILLING_*` credentials default to `""` (`BillingConfig` redacts secrets in `Debug`). Live PSP merchant accounts and store verification credentials remain open release gates.
 
 ## Signed Webhooks (`webhook_subscriptions`, `webhook_deliveries`)
 

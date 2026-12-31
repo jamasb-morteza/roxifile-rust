@@ -1,5 +1,6 @@
 package com.roxifile.mobile.state
 
+import com.roxifile.mobile.core.BillingEntitlementCacheSummary
 import com.roxifile.mobile.core.CacheSummary
 import com.roxifile.mobile.core.DriveSummary
 import com.roxifile.mobile.core.FolderSummary
@@ -12,6 +13,7 @@ import com.roxifile.mobile.gallery.CameraBackupPolicy
 import com.roxifile.mobile.i18n.AppLanguage
 import com.roxifile.mobile.i18n.AppThemeMode
 import com.roxifile.mobile.media.MusicPlayerUiState
+import com.roxifile.mobile.server.BillingCatalogResponse
 import com.roxifile.mobile.server.CloudPlaylistSummary
 import com.roxifile.mobile.server.CloudRecommendationsResponse
 import com.roxifile.mobile.server.EncryptedGrantLists
@@ -156,6 +158,29 @@ data class RecommendationsUiState(
     val lastStatus: String? = null,
 )
 
+data class BillingUiState(
+    val loading: Boolean = false,
+    val market: String = "international",
+    val distributionChannel: String = "android_direct_apk",
+    val allowsExternalWebCheckout: Boolean = true,
+    val allowedRails: List<String> = emptyList(),
+    val cachedEntitlements: BillingEntitlementCacheSummary = BillingEntitlementCacheSummary(
+        planTier = "free",
+        subscriptionStatus = null,
+        s3EdgeStorageBytes = 0L,
+        aiCreditsBalance = 0L,
+        musicProFeatures = false,
+        alwaysOnCloudShareBridge = false,
+        crossDeviceSync = false,
+        managedWanMeshRelay = false,
+        workspacesRbacAndEncrypted = false,
+        zeroPrivacyPenaltyGuaranteed = true,
+        updatedAtUnix = 0L,
+    ),
+    val catalog: BillingCatalogResponse? = null,
+    val errorMessage: String? = null,
+)
+
 data class RoxiAppUiState(
     val initialized: Boolean = false,
     val busy: Boolean = false,
@@ -192,6 +217,7 @@ data class RoxiAppUiState(
     val cloudMusic: CloudMusicUiState = CloudMusicUiState(),
     val crossDeviceSync: CrossDeviceSyncUiState = CrossDeviceSyncUiState(),
     val recommendations: RecommendationsUiState = RecommendationsUiState(),
+    val billing: BillingUiState = BillingUiState(),
     val musicPlayer: MusicPlayerUiState = MusicPlayerUiState(),
     val cameraBackup: CameraBackupPolicy = CameraBackupPolicy(),
     val vault: VaultUiState = VaultUiState(),

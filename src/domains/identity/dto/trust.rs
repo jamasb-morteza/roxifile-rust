@@ -1,4 +1,5 @@
 use super::account::{TelegramConnectionSummary, WebSession};
+use super::billing::BillingExportSummary;
 use crate::domains::storage::dto::s3::S3ConnectionSummary;
 use serde::{Deserialize, Serialize};
 
@@ -138,4 +139,5 @@ pub struct AccountDataExport {
     pub protection_devices: Vec<ProtectionDeviceSummary>,
     pub trusted_recipients: Vec<TrustedRecipientSummary>,
     pub recent_security_events: Vec<SecurityAuditItem>,
+    pub billing: Option<BillingExportSummary>,
 }

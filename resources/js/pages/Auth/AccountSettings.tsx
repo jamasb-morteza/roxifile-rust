@@ -5,6 +5,7 @@ import { VaultSection } from '@/components/account/VaultSection';
 import { PasskeysSection } from '@/components/account/PasskeysSection';
 import { TelegramLoginWidget, TelegramOtpLinkForm } from '@/components/account/SocialAuthSection';
 import { StorageUsage, AdvancedSettings } from '@/components/account/StorageSettings';
+import { BillingEntitlementsSection } from '@/components/account/BillingEntitlementsSection';
 import { TelegramConnectionsSection } from '@/components/account/TelegramConnectionsSection';
 import { ProxyManagerSection } from '@/components/account/ProxyManagerSection';
 import { TwoFactorSection } from '@/components/account/TwoFactorSection';
@@ -17,7 +18,17 @@ import { IconBadge, type IconTone } from '@/components/ui/icon-badge';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { AccountField, AccountStatus, useAccountText } from '@/components/account/AccountFields';
 import { Head, Form, Link, usePage } from '@inertiajs/react';
-import { Activity, KeyRound, Laptop, LockKeyhole, ShieldCheck, UserCheck, UserRound, HardDrive } from 'lucide-react';
+import {
+    Activity,
+    CreditCard,
+    KeyRound,
+    Laptop,
+    LockKeyhole,
+    ShieldCheck,
+    UserCheck,
+    UserRound,
+    HardDrive,
+} from 'lucide-react';
 import { useState } from 'react';
 import { useLocale } from '../../lib/ui-preferences';
 import { useNavigationGuard } from '../../layouts/navigation-guard';
@@ -62,7 +73,7 @@ interface Props {
 type Section = 'profile' | 'security' | 'connections' | 'proxies' | 'encryption' | 'storage';
 type SecurityTab = 'password' | 'two_factor' | 'confirmation' | 'sessions' | 'activity' | 'consent';
 type EncryptionTab = 'device_keys' | 'vault';
-type StorageTab = 'usage' | 'advanced';
+type StorageTab = 'usage' | 'plan' | 'advanced';
 
 function resolveInitialNavigation(url: string): {
     section: Section;
@@ -110,6 +121,9 @@ function resolveInitialNavigation(url: string): {
             return { section: 'encryption', securityTab: 'password', encryptionTab: 'vault', storageTab: 'usage' };
         case 'storage':
             return { section: 'storage', securityTab: 'password', encryptionTab: 'device_keys', storageTab: 'usage' };
+        case 'plan':
+        case 'billing':
+            return { section: 'storage', securityTab: 'password', encryptionTab: 'device_keys', storageTab: 'plan' };
         case 'advanced':
             return {
                 section: 'storage',
@@ -665,6 +679,10 @@ export default function AccountSettings({
                                             <Database className="size-3.5" aria-hidden="true" />
                                             {t('Storage usage', 'مصرف فضا')}
                                         </TabsTrigger>
+                                        <TabsTrigger value="plan">
+                                            <CreditCard className="size-3.5" aria-hidden="true" />
+                                            {t('Plan & billing', 'پلن و پرداخت')}
+                                        </TabsTrigger>
                                         <TabsTrigger value="advanced">
                                             <SlidersHorizontal className="size-3.5" aria-hidden="true" />
                                             {t('Appearance & offline', 'ظاهر و آفلاین')}
@@ -672,6 +690,9 @@ export default function AccountSettings({
                                     </TabsList>
                                     <TabsContent value="usage">
                                         <StorageUsage />
+                                    </TabsContent>
+                                    <TabsContent value="plan">
+                                        <BillingEntitlementsSection />
                                     </TabsContent>
                                     <TabsContent value="advanced">
                                         <AdvancedSettings ownerId={owner_id} />

@@ -285,6 +285,28 @@ data class PseudonymousTasteSignalSummary(
     val completionRatioBp: Int,
 )
 
+data class BillingEntitlementCacheSummary(
+    val planTier: String,
+    val subscriptionStatus: String?,
+    val s3EdgeStorageBytes: Long,
+    val aiCreditsBalance: Long,
+    val musicProFeatures: Boolean,
+    val alwaysOnCloudShareBridge: Boolean,
+    val crossDeviceSync: Boolean,
+    val managedWanMeshRelay: Boolean,
+    val workspacesRbacAndEncrypted: Boolean,
+    val zeroPrivacyPenaltyGuaranteed: Boolean,
+    val updatedAtUnix: Long,
+)
+
+data class MobileBillingPolicySummary(
+    val market: String,
+    val distributionChannel: String,
+    val allowsExternalWebCheckout: Boolean,
+    val allowedRails: List<String>,
+    val zeroPrivacyPenaltyGuaranteed: Boolean,
+)
+
 interface LanReceiverSession {
     val info: LanReceiverInfoSummary
     fun stop()
@@ -367,6 +389,10 @@ interface MobileCoreGateway {
     ): ListeningEventResultSummary
     fun computeOnDeviceMixes(currentHour: Int, limitPerMix: Int = 15): List<OnDeviceMixSummary>
     fun buildPseudonymousTasteSignals(maxSignals: Int = 30): List<PseudonymousTasteSignalSummary>
+
+    fun resolveMobileBillingPolicy(market: String, distributionChannel: String): MobileBillingPolicySummary
+    fun saveCachedEntitlements(entitlements: BillingEntitlementCacheSummary)
+    fun loadCachedEntitlements(): BillingEntitlementCacheSummary
 
     fun lanDetectIpHint(): String
     fun startLanReceiver(inboxDir: java.io.File, bindPort: Int = 0): LanReceiverSession

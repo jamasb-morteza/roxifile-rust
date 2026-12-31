@@ -139,6 +139,8 @@ fun RoxiFileApp(
     onRefreshServerSnapshot: () -> Unit,
     onDisconnectServerLink: () -> Unit,
     onSyncCrossDeviceNow: () -> Unit,
+    onSelectBillingMarket: (String) -> Unit,
+    onRefreshBilling: () -> Unit,
     onShareItem: (ItemSummary) -> Unit,
     onDismissShareItem: () -> Unit,
     onToggleShareRecipientOffline: (Boolean) -> Unit,
@@ -450,6 +452,8 @@ fun RoxiFileApp(
                             onDisconnectServerLink = onDisconnectServerLink,
                             onSyncCrossDeviceNow = onSyncCrossDeviceNow,
                             onOpenSharingHub = onOpenSharingHub,
+                            onSelectBillingMarket = onSelectBillingMarket,
+                            onRefreshBilling = onRefreshBilling,
                         )
                     }
                 }

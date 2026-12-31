@@ -326,6 +326,7 @@ pub(crate) async fn export_account_data(actor: &User) -> laravel::Result<Account
     let protection_devices = load_protection_devices(owner, 200).await?;
     let trusted_recipients = load_trusted_recipients(owner, 200).await?;
     let recent_security_events = load_audit_events(owner, 100).await?;
+    let billing = Some(super::billing::billing_export_summary(owner).await?);
 
     let protected_files = files.iter().filter(|f| f.protected).count();
     let summary = ExportSummary {
@@ -374,6 +375,7 @@ pub(crate) async fn export_account_data(actor: &User) -> laravel::Result<Account
         protection_devices,
         trusted_recipients,
         recent_security_events,
+        billing,
     })
 }
 
@@ -486,6 +488,18 @@ pub(crate) async fn hard_delete_account(
             .delete()
             .await?;
         db::query!("DELETE FROM api_personal_tokens WHERE user_id = {owner}")
+            .delete()
+            .await?;
+        db::query!("DELETE FROM billing_ai_credit_ledger WHERE user_id = {owner}")
+            .delete()
+            .await?;
+        db::query!("DELETE FROM billing_entitlement_addons WHERE user_id = {owner}")
+            .delete()
+            .await?;
+        db::query!("DELETE FROM billing_checkout_orders WHERE user_id = {owner}")
+            .delete()
+            .await?;
+        db::query!("DELETE FROM billing_subscriptions WHERE user_id = {owner}")
             .delete()
             .await?;
         db::query!("DELETE FROM files WHERE user_id = {owner}").delete().await?;
