@@ -97,11 +97,15 @@ fun MusicScreen(
     onPlayRecommendedMix: (OnDeviceMixSummary) -> Unit,
     onSyncTasteSignals: () -> Unit,
     onWithdrawTasteSignals: () -> Unit,
+    onComputeWrapped: (String) -> com.roxifile.mobile.core.ListeningWrappedSummary,
     modifier: Modifier = Modifier,
 ) {
     val semantic = LocalRoxiSemanticColors.current
+    val context = androidx.compose.ui.platform.LocalContext.current
     var subTab by remember { mutableStateOf(MusicSubTab.TRACKS) }
     var showCreatePlaylistDialog by remember { mutableStateOf(false) }
+    var showWrappedDialog by remember { mutableStateOf(false) }
+    var wrappedPeriod by remember { mutableStateOf("monthly") }
     var saveQueueAsPlaylist by remember { mutableStateOf(false) }
     var addToPlaylistTarget by remember { mutableStateOf<ItemSummary?>(null) }
 
@@ -121,13 +125,21 @@ fun MusicScreen(
                     style = MaterialTheme.typography.titleLarge,
                     color = MaterialTheme.colorScheme.onBackground,
                 )
-                OutlinedButton(
-                    onClick = onRequestSyncAudioFolder,
-                    shape = RoundedCornerShape(10.dp),
-                ) {
-                    Icon(Icons.Outlined.FolderOpen, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(modifier = Modifier.size(6.dp))
-                    Text(strings.musicSyncFolderAction)
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    OutlinedButton(
+                        onClick = { showWrappedDialog = true },
+                        shape = RoundedCornerShape(10.dp),
+                    ) {
+                        Text(strings.wrappedActionLabel, maxLines = 1)
+                    }
+                    OutlinedButton(
+                        onClick = onRequestSyncAudioFolder,
+                        shape = RoundedCornerShape(10.dp),
+                    ) {
+                        Icon(Icons.Outlined.FolderOpen, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.size(6.dp))
+                        Text(strings.musicSyncFolderAction)
+                    }
                 }
             }
         }
@@ -686,6 +698,76 @@ fun MusicScreen(
                 }
             }
         }
+    }
+
+    if (showWrappedDialog) {
+        val wrapped = remember(wrappedPeriod, state.language, state.allAudioItems.size) {
+            runCatching { onComputeWrapped(wrappedPeriod) }.getOrNull()
+        }
+        AlertDialog(
+            onDismissRequest = { showWrappedDialog = false },
+            title = { Text(strings.wrappedTitle) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(
+                            onClick = { wrappedPeriod = "monthly" },
+                            modifier = Modifier.weight(1f),
+                        ) { Text(strings.wrappedMonthly, maxLines = 1) }
+                        OutlinedButton(
+                            onClick = { wrappedPeriod = "yearly" },
+                            modifier = Modifier.weight(1f),
+                        ) { Text(strings.wrappedYearly, maxLines = 1) }
+                    }
+                    if (wrapped != null) {
+                        Text(
+                            text = "${wrapped.periodLabel} · ${wrapped.totalPlays} plays · ${wrapped.totalListenedMinutes} min · ${wrapped.uniqueTracks} tracks (${wrapped.completionRatePct}%)",
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                        if (wrapped.topArtists.isNotEmpty()) {
+                            Text(
+                                text = wrapped.topArtists.take(3).joinToString(" · ") { "${it.label} (${it.plays})" },
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                        }
+                        if (wrapped.excludedProtectedCount > 0L) {
+                            Text(
+                                text = "${strings.wrappedExcludedNote}: ${wrapped.excludedProtectedCount}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = semantic.okFg,
+                            )
+                        } else {
+                            Text(
+                                text = strings.wrappedExcludedNote,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showWrappedDialog = false }) { Text(strings.wrappedClose) }
+            },
+            confirmButton = {
+                Button(
+                    enabled = wrapped != null,
+                    onClick = {
+                        wrapped?.let { w ->
+                            val text = com.roxifile.mobile.plg.PlgDeepLinkParser.buildWrappedShareText(
+                                w,
+                                isFa = state.language == AppLanguage.FA,
+                            )
+                            val sendIntent = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+                                type = "text/plain"
+                                putExtra(android.content.Intent.EXTRA_TEXT, text)
+                            }
+                            context.startActivity(android.content.Intent.createChooser(sendIntent, strings.wrappedTitle))
+                        }
+                    },
+                ) { Text(strings.wrappedShareTextAction) }
+            },
+        )
     }
 
     if (showCreatePlaylistDialog) {

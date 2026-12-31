@@ -17,6 +17,12 @@ export default function PublicHeader() {
                         <span>RoxiFile</span>
                     </Link>
                     <Link
+                        href="/app"
+                        className="text-xs font-medium text-muted-foreground transition-colors hover:text-foreground"
+                    >
+                        {locale === 'fa' ? 'اپلیکیشن' : 'App'}
+                    </Link>
+                    <Link
                         href="/privacy"
                         className="text-xs font-medium text-muted-foreground transition-colors hover:text-foreground"
                     >

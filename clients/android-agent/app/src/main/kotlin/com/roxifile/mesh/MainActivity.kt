@@ -238,6 +238,7 @@ class MainActivity : AppCompatActivity() {
                 },
                 onSyncTasteSignals = { viewModel.controller.syncOptInTasteSignals() },
                 onWithdrawTasteSignals = { viewModel.controller.withdrawOptInTasteSignals() },
+                onComputeWrapped = { period -> viewModel.computeLocalWrapped(period) },
                 onConsumeSnackbar = { viewModel.controller.consumeSnackbar() },
                 onLanStartReceive = { viewModel.startDirectLanReceive() },
                 onLanStopReceive = { viewModel.stopDirectLanReceive() },

@@ -70,6 +70,14 @@ This Android project pairs a native **Kotlin + Jetpack Compose + Material 3 + Me
     `gates_enforced`), exports `evaluate_mobile_feature_gate` over UniFFI (`roxifile_mobile_core.kt`
     `230K`), and surfaces a **Free Launch Mode** badge in `SettingsScreen` whenever
     `gates_enforced` is `false`.
+11. **PLG deep links & offline Listening Wrapped (`ROXI-MOBILE.17`):** `AndroidManifest.xml`
+    registers `roxifile://share` and `roxifile://playlist` deep links parsed strictly by
+    `PlgDeepLinkParser.kt` (exact single query parameter, no duplicate keys, strict token/ID
+    validation). `roxifile-mobile-core` exports `compute_listening_wrapped` over UniFFI
+    (`roxifile_mobile_core.kt` `238K`), excluding `is_protected`/`.roxif` items (with ingestion
+    refusal as defense in depth) and rendering an escaped EN/FA SVG card. `MusicScreen` adds a
+    Monthly/Yearly Wrapped `AlertDialog` with Android `ACTION_SEND` summary sharing. (Uncommitted
+    local implementation above `fbc9d2c`; JVM/UniFFI `PlgAndWrappedTest` **2/2**, **24/24** total.)
 
 ## Building APKs & Running Tests
 

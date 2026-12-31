@@ -246,6 +246,10 @@ pub async fn openapi() -> laravel::Result<Response> {
             }),
         ),
         (
+            "/media/wrapped",
+            serde_json::json!({ "get": { "summary": "Get monthly or yearly Listening Wrapped stats and SVG card (scope: media:read)" } }),
+        ),
+        (
             "/sync/changes",
             serde_json::json!({ "get": { "summary": "Desktop sync delta cursor (scope: sync:read)" } }),
         ),

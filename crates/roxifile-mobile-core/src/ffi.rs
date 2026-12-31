@@ -1299,6 +1299,50 @@ impl MobileCoreHandle {
         )
     }
 
+    pub fn compute_listening_wrapped(
+        &self,
+        period: String,
+        year: i32,
+        month: Option<u32>,
+        locale: String,
+    ) -> Result<FfiListeningWrapped, FfiError> {
+        let core = self.lock()?;
+        let w = core
+            .catalog
+            .compute_local_listening_wrapped(&period, year, month, &locale)?;
+        Ok(FfiListeningWrapped {
+            period_kind: w.period_kind,
+            year: w.year,
+            month: w.month,
+            period_label: w.period_label,
+            total_plays: w.total_plays,
+            total_listened_minutes: w.total_listened_minutes,
+            unique_tracks: w.unique_tracks,
+            completion_rate_pct: w.completion_rate_pct,
+            peak_hour_utc: w.peak_hour_utc,
+            excluded_protected_count: w.excluded_protected_count,
+            top_artists: w
+                .top_artists
+                .into_iter()
+                .map(|i| FfiWrappedStatItem {
+                    label: i.label,
+                    sublabel: i.sublabel,
+                    plays: i.plays,
+                })
+                .collect(),
+            top_tracks: w
+                .top_tracks
+                .into_iter()
+                .map(|i| FfiWrappedStatItem {
+                    label: i.label,
+                    sublabel: i.sublabel,
+                    plays: i.plays,
+                })
+                .collect(),
+            card_svg: w.card_svg,
+        })
+    }
+
     pub fn check_workload(&self, workload: FfiWorkload, state: FfiPowerState) -> Result<(), FfiError> {
         let core = self.lock()?;
         core.budget
@@ -1840,6 +1884,30 @@ pub struct FfiFeatureGateDecision {
     pub enforced: bool,
     pub required_tier: String,
     pub reason_code: String,
+}
+
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct FfiWrappedStatItem {
+    pub label: String,
+    pub sublabel: Option<String>,
+    pub plays: i64,
+}
+
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct FfiListeningWrapped {
+    pub period_kind: String,
+    pub year: i32,
+    pub month: Option<u32>,
+    pub period_label: String,
+    pub total_plays: i64,
+    pub total_listened_minutes: i64,
+    pub unique_tracks: i64,
+    pub completion_rate_pct: i64,
+    pub peak_hour_utc: Option<u8>,
+    pub excluded_protected_count: i64,
+    pub top_artists: Vec<FfiWrappedStatItem>,
+    pub top_tracks: Vec<FfiWrappedStatItem>,
+    pub card_svg: String,
 }
 
 #[uniffi::export]

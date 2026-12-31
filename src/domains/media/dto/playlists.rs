@@ -119,6 +119,31 @@ pub struct RestoreSnapshotResult {
     pub restored_count: i64,
 }
 
+#[derive(Clone, Debug, Serialize)]
+pub struct PublicPlaylistTrackPreview {
+    pub title: String,
+    pub artist: String,
+    pub album: String,
+    pub duration_seconds: Option<i32>,
+    pub copy_authorized: bool,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct PublicPlaylistPageData {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub curator_name: String,
+    pub tags: Vec<String>,
+    pub track_count: i64,
+    pub total_duration_seconds: i64,
+    pub follower_count: i64,
+    pub like_count: i64,
+    pub allow_guest_playback: bool,
+    pub deep_link_uri: String,
+    pub tracks: Vec<PublicPlaylistTrackPreview>,
+}
+
 #[derive(Clone, Debug)]
 pub struct MutatePlaylistTracksInput {
     pub op: String,

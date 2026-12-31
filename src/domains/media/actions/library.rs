@@ -1362,3 +1362,327 @@ pub async fn listening_stats(user: &User) -> laravel::Result<ListeningStatsSumma
     })
     .await
 }
+
+fn civil_from_days(z: i64) -> (i32, u32, u32) {
+    let z = z + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
+    let y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = if m <= 2 { y + 1 } else { y };
+    (y as i32, m as u32, d as u32)
+}
+
+fn days_from_civil(y: i32, m: u32, d: u32) -> i64 {
+    let y = i64::from(y) - i64::from(m <= 2);
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = (y - era * 400) as u64;
+    let m = u64::from(m);
+    let d = u64::from(d);
+    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + (doe as i64) - 719_468
+}
+
+fn month_name(month: u32, is_fa: bool) -> &'static str {
+    const EN: [&str; 12] = [
+        "January",
+        "February",
+        "March",
+        "April",
+        "May",
+        "June",
+        "July",
+        "August",
+        "September",
+        "October",
+        "November",
+        "December",
+    ];
+    const FA: [&str; 12] = [
+        "ژانویه",
+        "فوریه",
+        "مارس",
+        "آوریل",
+        "مه",
+        "ژوئن",
+        "ژوئیه",
+        "اوت",
+        "سپتامبر",
+        "اکتبر",
+        "نوامبر",
+        "دسامبر",
+    ];
+    let idx = month.saturating_sub(1).min(11) as usize;
+    if is_fa { FA[idx] } else { EN[idx] }
+}
+
+/// Computes privacy-preserving monthly or yearly Listening Wrapped metrics and an escaped SVG card.
+/// Always ungated under ROXI-TRUST.14; strictly excludes ROXIF001/protected tracks.
+pub async fn listening_wrapped(
+    user: &User,
+    period: roxifile_core::music::WrappedPeriodKind,
+    year_opt: Option<i32>,
+    month_opt: Option<u32>,
+    locale: &str,
+) -> laravel::Result<crate::domains::media::dto::library::ListeningWrappedSummary> {
+    use crate::domains::media::dto::library::ListeningWrappedSummary;
+    use roxifile_core::music::{WrappedCardData, WrappedPeriodKind, WrappedStatItem, render_wrapped_card_svg};
+
+    let owner = identity::owner(user)?;
+    let now_secs = laravel::now().timestamp().as_second();
+    let (cur_year, cur_month, _) = civil_from_days(now_secs.div_euclid(86_400));
+
+    let year = year_opt.unwrap_or(cur_year);
+    if !(2020..=2100).contains(&year) {
+        return Err(laravel::abort_with(422, "Year must be between 2020 and 2100."));
+    }
+    let month = match period {
+        WrappedPeriodKind::Monthly => {
+            let m = month_opt.unwrap_or(cur_month);
+            if !(1..=12).contains(&m) {
+                return Err(laravel::abort_with(422, "Month must be between 1 and 12."));
+            }
+            Some(m)
+        }
+        WrappedPeriodKind::Yearly => None,
+    };
+
+    let (start_unix, end_unix) = match month {
+        Some(m) => {
+            let (ny, nm) = if m == 12 { (year + 1, 1) } else { (year, m + 1) };
+            (
+                days_from_civil(year, m, 1) * 86_400,
+                days_from_civil(ny, nm, 1) * 86_400,
+            )
+        }
+        None => (
+            days_from_civil(year, 1, 1) * 86_400,
+            days_from_civil(year + 1, 1, 1) * 86_400,
+        ),
+    };
+
+    let is_fa = locale.trim().to_ascii_lowercase().starts_with("fa");
+    let period_label = match month {
+        Some(m) => format!("{} {year}", month_name(m, is_fa)),
+        None => year.to_string(),
+    };
+
+    let agg = db::query!(
+        "SELECT
+            count(*) FILTER (WHERE NOT is_prot)::bigint AS total_plays,
+            COALESCE(sum(listened_seconds) FILTER (WHERE NOT is_prot), 0)::bigint AS total_listened_seconds,
+            count(DISTINCT track_id) FILTER (WHERE NOT is_prot)::bigint AS unique_tracks,
+            count(*) FILTER (WHERE NOT is_prot AND completed)::bigint AS completed_plays,
+            count(*) FILTER (WHERE is_prot)::bigint AS excluded_protected_count
+         FROM (
+            SELECT e.track_id, e.listened_seconds, e.completed,
+                (
+                    lower(COALESCE(t.mime_type, '')) = 'application/x-roxifile-encrypted'
+                    OR lower(t.title) LIKE '%.roxif'
+                    OR (f.id IS NOT NULL AND (
+                        u.protected_header IS NOT NULL
+                        OR u.protected_metadata IS NOT NULL
+                        OR lower(COALESCE(o.mime_type, '')) = 'application/x-roxifile-encrypted'
+                        OR lower(f.name) LIKE '%.roxif'
+                    ))
+                ) AS is_prot
+            FROM media_listening_events e
+            JOIN media_tracks t ON t.id = e.track_id
+            LEFT JOIN files f ON f.id = t.file_id AND f.user_id = t.user_id
+            LEFT JOIN storage_objects o ON o.id = f.object_id AND o.user_id = f.user_id
+            LEFT JOIN upload_transfers u ON u.id = o.id AND u.user_id = o.user_id
+            WHERE e.owner_user_id = {owner}
+              AND e.played_at >= to_timestamp({start_unix})
+              AND e.played_at < to_timestamp({end_unix})
+         ) scoped"
+    )
+    .select_one()
+    .await?
+    .ok_or_else(|| laravel::abort_with(500, "Listening wrapped query failed."))?;
+
+    let total_plays: i64 = agg.try_get("total_plays")?;
+    let total_listened_seconds: i64 = agg.try_get("total_listened_seconds")?;
+    let unique_tracks: i64 = agg.try_get("unique_tracks")?;
+    let completed_plays: i64 = agg.try_get("completed_plays")?;
+    let excluded_protected_count: i64 = agg.try_get("excluded_protected_count")?;
+    let total_listened_minutes = total_listened_seconds / 60;
+    let completion_rate_pct = if total_plays > 0 {
+        completed_plays.saturating_mul(100) / total_plays
+    } else {
+        0
+    };
+
+    let peak_hour_utc: Option<u8> = db::query!(
+        "SELECT extract(hour FROM e.played_at AT TIME ZONE 'UTC')::int AS hr
+         FROM media_listening_events e
+         JOIN media_tracks t ON t.id = e.track_id
+         LEFT JOIN files f ON f.id = t.file_id AND f.user_id = t.user_id
+         LEFT JOIN storage_objects o ON o.id = f.object_id AND o.user_id = f.user_id
+         LEFT JOIN upload_transfers u ON u.id = o.id AND u.user_id = o.user_id
+         WHERE e.owner_user_id = {owner}
+           AND e.played_at >= to_timestamp({start_unix})
+           AND e.played_at < to_timestamp({end_unix})
+           AND lower(COALESCE(t.mime_type, '')) <> 'application/x-roxifile-encrypted'
+           AND lower(t.title) NOT LIKE '%.roxif'
+           AND (f.id IS NULL OR (
+               u.protected_header IS NULL
+               AND u.protected_metadata IS NULL
+               AND lower(COALESCE(o.mime_type, '')) <> 'application/x-roxifile-encrypted'
+               AND lower(f.name) NOT LIKE '%.roxif'
+           ))
+         GROUP BY hr
+         ORDER BY count(*) DESC, hr ASC
+         LIMIT 1"
+    )
+    .scalar::<i32>()
+    .await?
+    .and_then(|h| u8::try_from(h).ok())
+    .filter(|h| *h < 24);
+
+    let artist_rows = db::query!(
+        "SELECT btrim(t.artist) AS label, count(*)::bigint AS plays
+         FROM media_listening_events e
+         JOIN media_tracks t ON t.id = e.track_id
+         LEFT JOIN files f ON f.id = t.file_id AND f.user_id = t.user_id
+         LEFT JOIN storage_objects o ON o.id = f.object_id AND o.user_id = f.user_id
+         LEFT JOIN upload_transfers u ON u.id = o.id AND u.user_id = o.user_id
+         WHERE e.owner_user_id = {owner}
+           AND e.played_at >= to_timestamp({start_unix})
+           AND e.played_at < to_timestamp({end_unix})
+           AND length(btrim(t.artist)) > 0
+           AND lower(COALESCE(t.mime_type, '')) <> 'application/x-roxifile-encrypted'
+           AND lower(t.title) NOT LIKE '%.roxif'
+           AND (f.id IS NULL OR (
+               u.protected_header IS NULL
+               AND u.protected_metadata IS NULL
+               AND lower(COALESCE(o.mime_type, '')) <> 'application/x-roxifile-encrypted'
+               AND lower(f.name) NOT LIKE '%.roxif'
+           ))
+         GROUP BY btrim(t.artist)
+         ORDER BY plays DESC, label ASC
+         LIMIT 5"
+    )
+    .select()
+    .await?;
+    let top_artists = artist_rows
+        .into_iter()
+        .map(|r| {
+            Ok(WrappedStatItem {
+                label: r.try_get("label")?,
+                sublabel: None,
+                plays: r.try_get("plays")?,
+            })
+        })
+        .collect::<laravel::Result<Vec<_>>>()?;
+
+    let genre_rows = db::query!(
+        "SELECT btrim(t.genre) AS label, count(*)::bigint AS plays
+         FROM media_listening_events e
+         JOIN media_tracks t ON t.id = e.track_id
+         LEFT JOIN files f ON f.id = t.file_id AND f.user_id = t.user_id
+         LEFT JOIN storage_objects o ON o.id = f.object_id AND o.user_id = f.user_id
+         LEFT JOIN upload_transfers u ON u.id = o.id AND u.user_id = o.user_id
+         WHERE e.owner_user_id = {owner}
+           AND e.played_at >= to_timestamp({start_unix})
+           AND e.played_at < to_timestamp({end_unix})
+           AND length(btrim(t.genre)) > 0
+           AND lower(COALESCE(t.mime_type, '')) <> 'application/x-roxifile-encrypted'
+           AND lower(t.title) NOT LIKE '%.roxif'
+           AND (f.id IS NULL OR (
+               u.protected_header IS NULL
+               AND u.protected_metadata IS NULL
+               AND lower(COALESCE(o.mime_type, '')) <> 'application/x-roxifile-encrypted'
+               AND lower(f.name) NOT LIKE '%.roxif'
+           ))
+         GROUP BY btrim(t.genre)
+         ORDER BY plays DESC, label ASC
+         LIMIT 5"
+    )
+    .select()
+    .await?;
+    let top_genres = genre_rows
+        .into_iter()
+        .map(|r| {
+            Ok(WrappedStatItem {
+                label: r.try_get("label")?,
+                sublabel: None,
+                plays: r.try_get("plays")?,
+            })
+        })
+        .collect::<laravel::Result<Vec<_>>>()?;
+
+    let track_rows = db::query!(
+        "SELECT t.title AS label, btrim(t.artist) AS sublabel, count(*)::bigint AS plays
+         FROM media_listening_events e
+         JOIN media_tracks t ON t.id = e.track_id
+         LEFT JOIN files f ON f.id = t.file_id AND f.user_id = t.user_id
+         LEFT JOIN storage_objects o ON o.id = f.object_id AND o.user_id = f.user_id
+         LEFT JOIN upload_transfers u ON u.id = o.id AND u.user_id = o.user_id
+         WHERE e.owner_user_id = {owner}
+           AND e.played_at >= to_timestamp({start_unix})
+           AND e.played_at < to_timestamp({end_unix})
+           AND lower(COALESCE(t.mime_type, '')) <> 'application/x-roxifile-encrypted'
+           AND lower(t.title) NOT LIKE '%.roxif'
+           AND (f.id IS NULL OR (
+               u.protected_header IS NULL
+               AND u.protected_metadata IS NULL
+               AND lower(COALESCE(o.mime_type, '')) <> 'application/x-roxifile-encrypted'
+               AND lower(f.name) NOT LIKE '%.roxif'
+           ))
+         GROUP BY t.id, t.title, btrim(t.artist)
+         ORDER BY plays DESC, t.title ASC
+         LIMIT 5"
+    )
+    .select()
+    .await?;
+    let top_tracks = track_rows
+        .into_iter()
+        .map(|r| {
+            let sub: String = r.try_get("sublabel")?;
+            Ok(WrappedStatItem {
+                label: r.try_get("label")?,
+                sublabel: if sub.is_empty() { None } else { Some(sub) },
+                plays: r.try_get("plays")?,
+            })
+        })
+        .collect::<laravel::Result<Vec<_>>>()?;
+
+    let card_svg = render_wrapped_card_svg(
+        &WrappedCardData {
+            period_kind: period,
+            period_label: period_label.clone(),
+            total_plays,
+            total_listened_minutes,
+            unique_tracks,
+            completion_rate_pct,
+            peak_hour_utc,
+            top_artists: top_artists.clone(),
+            top_genres: top_genres.clone(),
+            top_tracks: top_tracks.clone(),
+        },
+        locale,
+    );
+
+    Ok(ListeningWrappedSummary {
+        period_kind: period.as_str().to_owned(),
+        year,
+        month,
+        period_label,
+        total_plays,
+        total_listened_seconds,
+        total_listened_minutes,
+        unique_tracks,
+        completion_rate_pct,
+        peak_hour_utc,
+        excluded_protected_count,
+        top_artists,
+        top_genres,
+        top_tracks,
+        card_svg,
+    })
+}

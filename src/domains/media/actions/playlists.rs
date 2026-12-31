@@ -1639,3 +1639,92 @@ pub async fn record_playlist_playback(
     })
     .await
 }
+
+pub async fn get_public_playlist_page(
+    playlist_id: i64,
+) -> laravel::Result<crate::domains::media::dto::playlists::PublicPlaylistPageData> {
+    use crate::domains::media::dto::playlists::{PublicPlaylistPageData, PublicPlaylistTrackPreview};
+
+    if playlist_id <= 0 {
+        return Err(laravel::abort_with(422, "Invalid playlist identifier."));
+    }
+
+    // Join users ONLY for public display name — never query or serialize email or Telegram IDs.
+    let meta = db::query!(
+        "SELECT p.id, p.name, p.description, p.allow_guest_playback, u.name AS curator_name,
+            (SELECT count(*)::bigint FROM media_playlist_follows f WHERE f.playlist_id = p.id) AS follower_count,
+            (SELECT count(*)::bigint FROM media_playlist_likes l WHERE l.playlist_id = p.id) AS like_count,
+            COALESCE((
+                SELECT jsonb_agg(dt.name ORDER BY dt.name, dt.id)
+                FROM discovery_tag_assignments dta
+                JOIN discovery_tags dt ON dt.user_id = dta.user_id AND dt.id = dta.tag_id
+                WHERE dta.user_id = p.owner_id AND dta.target_kind = 'playlist' AND dta.target_id = p.id
+            ), '[]'::jsonb)::text AS tags_json
+         FROM media_playlists p
+         JOIN users u ON u.id = p.owner_id
+         WHERE p.id = {playlist_id} AND p.visibility = 'public' AND p.encrypted = false"
+    )
+    .select_one()
+    .await?
+    .ok_or_else(|| laravel::abort_with(404, "Playlist unavailable."))?;
+
+    let tags_json: String = meta.try_get("tags_json")?;
+    let tags: Vec<String> = serde_json::from_str(&tags_json).unwrap_or_default();
+
+    let rows = db::query!(
+        "SELECT t.title, t.artist, t.album, t.duration_seconds, pt.copy_authorized
+         FROM media_playlist_tracks pt
+         JOIN media_tracks t ON t.id = pt.track_id
+         LEFT JOIN files f ON f.id = t.file_id AND f.user_id = t.user_id
+         LEFT JOIN storage_objects o ON o.id = f.object_id AND o.user_id = f.user_id
+         LEFT JOIN upload_transfers u ON u.id = o.id AND u.user_id = o.user_id
+         WHERE pt.playlist_id = {playlist_id}
+           AND lower(COALESCE(t.mime_type, '')) <> 'application/x-roxifile-encrypted'
+           AND lower(t.title) NOT LIKE '%.roxif'
+           AND (f.id IS NULL OR (
+               u.protected_header IS NULL
+               AND u.protected_metadata IS NULL
+               AND lower(COALESCE(o.mime_type, '')) <> 'application/x-roxifile-encrypted'
+               AND lower(f.name) NOT LIKE '%.roxif'
+           ))
+         ORDER BY pt.position ASC, pt.track_id ASC
+         LIMIT 50"
+    )
+    .select()
+    .await?;
+
+    let mut total_duration_seconds: i64 = 0;
+    let mut tracks = Vec::with_capacity(rows.len());
+    for row in rows {
+        let duration_seconds: Option<i32> = row.try_get("duration_seconds")?;
+        if let Some(secs) = duration_seconds {
+            total_duration_seconds = total_duration_seconds.saturating_add(i64::from(secs.max(0)));
+        }
+        tracks.push(PublicPlaylistTrackPreview {
+            title: row.try_get("title")?,
+            artist: row.try_get("artist")?,
+            album: row.try_get("album")?,
+            duration_seconds,
+            copy_authorized: row.try_get("copy_authorized")?,
+        });
+    }
+
+    let track_count = i64::try_from(tracks.len()).unwrap_or(0);
+    let deep_link_uri = roxifile_core::music::build_playlist_deep_link(playlist_id)
+        .ok_or_else(|| laravel::abort_with(422, "Invalid playlist identifier."))?;
+
+    Ok(PublicPlaylistPageData {
+        id: meta.try_get::<i64>("id")?.to_string(),
+        name: meta.try_get("name")?,
+        description: meta.try_get("description")?,
+        curator_name: meta.try_get("curator_name")?,
+        tags,
+        track_count,
+        total_duration_seconds,
+        follower_count: meta.try_get("follower_count")?,
+        like_count: meta.try_get("like_count")?,
+        allow_guest_playback: meta.try_get("allow_guest_playback")?,
+        deep_link_uri,
+        tracks,
+    })
+}

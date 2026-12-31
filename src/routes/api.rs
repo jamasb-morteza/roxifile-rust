@@ -145,6 +145,7 @@ pub fn routes(route: &mut Router) {
                 )
                 .middleware(LimitBody::bytes(0));
             route.get("/v1/media/recommendations", media_api::get_recommendations);
+            route.get("/v1/media/wrapped", media_api::get_wrapped);
             route
                 .post(
                     "/v1/media/recommendations/taste-signals",

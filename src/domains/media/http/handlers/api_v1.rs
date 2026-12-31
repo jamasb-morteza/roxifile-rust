@@ -430,3 +430,33 @@ pub async fn withdraw_taste_signals(user: Authenticated<User>, request: Request)
     let status = rec_actions::withdraw_mobile_taste_signals(&user).await?;
     json_api(status, StatusCode::OK)
 }
+
+#[laravel::query]
+pub struct WrappedApiQuery {
+    pub period: Option<String>,
+    pub year: Option<i32>,
+    pub month: Option<u32>,
+    pub locale: Option<String>,
+}
+
+pub async fn get_wrapped(
+    user: Authenticated<User>,
+    Query(q): Query<WrappedApiQuery>,
+    request: Request,
+) -> laravel::Result<Response> {
+    require_api_scope(&request, "media:read")?;
+    let period = match q.period.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        None => roxifile_core::music::WrappedPeriodKind::Monthly,
+        Some(v) => roxifile_core::music::WrappedPeriodKind::parse(v)
+            .ok_or_else(|| laravel::abort_with(422, "Period must be 'monthly' or 'yearly'."))?,
+    };
+    let data = crate::domains::media::actions::library::listening_wrapped(
+        &user,
+        period,
+        q.year,
+        q.month,
+        q.locale.as_deref().unwrap_or("en"),
+    )
+    .await?;
+    json_api(data, StatusCode::OK)
+}

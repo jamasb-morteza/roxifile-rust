@@ -1671,4 +1671,203 @@ impl MobileCatalog {
             usize::try_from(row.2).unwrap_or(0),
         ))
     }
+
+    pub fn compute_local_listening_wrapped(
+        &self,
+        period_raw: &str,
+        year: i32,
+        month_opt: Option<u32>,
+        locale: &str,
+    ) -> MobileResult<LocalListeningWrapped> {
+        use roxifile_core::music::{WrappedCardData, WrappedPeriodKind, WrappedStatItem, render_wrapped_card_svg};
+
+        let period = WrappedPeriodKind::parse(period_raw)
+            .ok_or_else(|| MobileCoreError::InvalidInput("period must be 'monthly' or 'yearly'".to_owned()))?;
+        if !(2020..=2100).contains(&year) {
+            return Err(MobileCoreError::InvalidInput(
+                "year must be between 2020 and 2100".to_owned(),
+            ));
+        }
+        let month = match period {
+            WrappedPeriodKind::Monthly => {
+                let m = month_opt.unwrap_or(1);
+                if !(1..=12).contains(&m) {
+                    return Err(MobileCoreError::InvalidInput(
+                        "month must be between 1 and 12".to_owned(),
+                    ));
+                }
+                Some(m)
+            }
+            WrappedPeriodKind::Yearly => None,
+        };
+
+        let (start_unix, end_unix) = match month {
+            Some(m) => {
+                let (ny, nm) = if m == 12 { (year + 1, 1) } else { (year, m + 1) };
+                (
+                    days_from_civil(year, m, 1) * 86_400,
+                    days_from_civil(ny, nm, 1) * 86_400,
+                )
+            }
+            None => (
+                days_from_civil(year, 1, 1) * 86_400,
+                days_from_civil(year + 1, 1, 1) * 86_400,
+            ),
+        };
+
+        let is_fa = locale.trim().to_ascii_lowercase().starts_with("fa");
+        let period_label = match month {
+            Some(m) => format!("{year}-{m:02}"),
+            None => year.to_string(),
+        };
+
+        let mut stmt = self.conn.prepare(
+            "SELECT e.item_id, e.listened_secs, e.completed, e.hour_of_day,
+                    i.name, i.artist, i.is_protected
+             FROM local_listening_events e
+             JOIN local_items i ON i.id = e.item_id
+             WHERE e.played_at_unix >= ?1 AND e.played_at_unix < ?2",
+        )?;
+
+        let mut total_plays: i64 = 0;
+        let mut total_secs: i64 = 0;
+        let mut completed_plays: i64 = 0;
+        let mut excluded_protected_count: i64 = 0;
+        let mut unique_ids = std::collections::HashSet::<String>::new();
+        let mut hour_counts = [0i64; 24];
+        let mut artist_counts: HashMap<String, i64> = HashMap::new();
+        let mut track_counts: HashMap<String, (String, Option<String>, i64)> = HashMap::new();
+
+        let rows = stmt.query_map(params![start_unix, end_unix], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, i64>(1)?,
+                r.get::<_, i64>(2)? != 0,
+                r.get::<_, i64>(3)?,
+                r.get::<_, String>(4)?,
+                r.get::<_, Option<String>>(5)?,
+                r.get::<_, i64>(6)? != 0,
+            ))
+        })?;
+
+        for row in rows {
+            let (item_id, secs, completed, hour, name, artist, is_protected) = row?;
+            if is_protected || name.to_ascii_lowercase().ends_with(".roxif") {
+                excluded_protected_count = excluded_protected_count.saturating_add(1);
+                continue;
+            }
+            total_plays = total_plays.saturating_add(1);
+            total_secs = total_secs.saturating_add(secs.max(0));
+            if completed {
+                completed_plays = completed_plays.saturating_add(1);
+            }
+            unique_ids.insert(item_id.clone());
+            if (0..24).contains(&hour) {
+                hour_counts[hour as usize] = hour_counts[hour as usize].saturating_add(1);
+            }
+            let clean_artist = artist
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned);
+            if let Some(ref a) = clean_artist {
+                *artist_counts.entry(a.clone()).or_insert(0) += 1;
+            }
+            let entry = track_counts.entry(item_id).or_insert((name, clean_artist, 0));
+            entry.2 = entry.2.saturating_add(1);
+        }
+
+        let peak_hour_utc = hour_counts
+            .iter()
+            .enumerate()
+            .filter(|(_, c)| **c > 0)
+            .max_by(|a, b| a.1.cmp(b.1).then_with(|| b.0.cmp(&a.0)))
+            .map(|(h, _)| h as u8);
+
+        let mut top_artists: Vec<WrappedStatItem> = artist_counts
+            .into_iter()
+            .map(|(label, plays)| WrappedStatItem {
+                label,
+                sublabel: None,
+                plays,
+            })
+            .collect();
+        top_artists.sort_by(|a, b| b.plays.cmp(&a.plays).then_with(|| a.label.cmp(&b.label)));
+        top_artists.truncate(5);
+
+        let mut top_tracks: Vec<WrappedStatItem> = track_counts
+            .into_values()
+            .map(|(label, sublabel, plays)| WrappedStatItem { label, sublabel, plays })
+            .collect();
+        top_tracks.sort_by(|a, b| b.plays.cmp(&a.plays).then_with(|| a.label.cmp(&b.label)));
+        top_tracks.truncate(5);
+
+        let unique_tracks = i64::try_from(unique_ids.len()).unwrap_or(0);
+        let total_listened_minutes = total_secs / 60;
+        let completion_rate_pct = if total_plays > 0 {
+            completed_plays.saturating_mul(100) / total_plays
+        } else {
+            0
+        };
+
+        let card_svg = render_wrapped_card_svg(
+            &WrappedCardData {
+                period_kind: period,
+                period_label: period_label.clone(),
+                total_plays,
+                total_listened_minutes,
+                unique_tracks,
+                completion_rate_pct,
+                peak_hour_utc,
+                top_artists: top_artists.clone(),
+                top_genres: Vec::new(),
+                top_tracks: top_tracks.clone(),
+            },
+            if is_fa { "fa" } else { "en" },
+        );
+
+        Ok(LocalListeningWrapped {
+            period_kind: period.as_str().to_owned(),
+            year,
+            month,
+            period_label,
+            total_plays,
+            total_listened_minutes,
+            unique_tracks,
+            completion_rate_pct,
+            peak_hour_utc,
+            excluded_protected_count,
+            top_artists,
+            top_tracks,
+            card_svg,
+        })
+    }
+}
+
+fn days_from_civil(y: i32, m: u32, d: u32) -> i64 {
+    let y = i64::from(y) - i64::from(m <= 2);
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = (y - era * 400) as u64;
+    let m = u64::from(m);
+    let d = u64::from(d);
+    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + (doe as i64) - 719_468
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LocalListeningWrapped {
+    pub period_kind: String,
+    pub year: i32,
+    pub month: Option<u32>,
+    pub period_label: String,
+    pub total_plays: i64,
+    pub total_listened_minutes: i64,
+    pub unique_tracks: i64,
+    pub completion_rate_pct: i64,
+    pub peak_hour_utc: Option<u8>,
+    pub excluded_protected_count: i64,
+    pub top_artists: Vec<roxifile_core::music::WrappedStatItem>,
+    pub top_tracks: Vec<roxifile_core::music::WrappedStatItem>,
+    pub card_svg: String,
 }

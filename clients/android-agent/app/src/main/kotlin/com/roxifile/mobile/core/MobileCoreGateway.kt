@@ -269,6 +269,28 @@ data class RecommendedTrackSummary(
     val reasonCode: String,
 )
 
+data class WrappedStatItemSummary(
+    val label: String,
+    val sublabel: String?,
+    val plays: Long,
+)
+
+data class ListeningWrappedSummary(
+    val periodKind: String,
+    val year: Int,
+    val month: Int?,
+    val periodLabel: String,
+    val totalPlays: Long,
+    val totalListenedMinutes: Long,
+    val uniqueTracks: Long,
+    val completionRatePct: Long,
+    val peakHourUtc: Int?,
+    val excludedProtectedCount: Long,
+    val topArtists: List<WrappedStatItemSummary>,
+    val topTracks: List<WrappedStatItemSummary>,
+    val cardSvg: String,
+)
+
 data class OnDeviceMixSummary(
     val id: String,
     val kind: String,
@@ -399,6 +421,7 @@ interface MobileCoreGateway {
     ): ListeningEventResultSummary
     fun computeOnDeviceMixes(currentHour: Int, limitPerMix: Int = 15): List<OnDeviceMixSummary>
     fun buildPseudonymousTasteSignals(maxSignals: Int = 30): List<PseudonymousTasteSignalSummary>
+    fun computeListeningWrapped(period: String, year: Int, month: Int?, locale: String): ListeningWrappedSummary
 
     fun resolveMobileBillingPolicy(market: String, distributionChannel: String): MobileBillingPolicySummary
     fun evaluateFeatureGate(entitlements: BillingEntitlementCacheSummary, feature: String): MobileFeatureGateDecisionSummary

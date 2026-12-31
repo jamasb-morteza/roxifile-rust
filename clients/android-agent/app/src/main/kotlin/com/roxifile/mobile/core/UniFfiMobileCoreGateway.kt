@@ -402,6 +402,30 @@ class UniFfiMobileCoreGateway(
             )
         }
 
+    override fun computeListeningWrapped(
+        period: String,
+        year: Int,
+        month: Int?,
+        locale: String,
+    ): ListeningWrappedSummary =
+        handle.computeListeningWrapped(period, year, month?.toUInt(), locale).let { w ->
+            ListeningWrappedSummary(
+                periodKind = w.periodKind,
+                year = w.year,
+                month = w.month?.toInt(),
+                periodLabel = w.periodLabel,
+                totalPlays = w.totalPlays,
+                totalListenedMinutes = w.totalListenedMinutes,
+                uniqueTracks = w.uniqueTracks,
+                completionRatePct = w.completionRatePct,
+                peakHourUtc = w.peakHourUtc?.toInt(),
+                excludedProtectedCount = w.excludedProtectedCount,
+                topArtists = w.topArtists.map { WrappedStatItemSummary(it.label, it.sublabel, it.plays) },
+                topTracks = w.topTracks.map { WrappedStatItemSummary(it.label, it.sublabel, it.plays) },
+                cardSvg = w.cardSvg,
+            )
+        }
+
     override fun resolveMobileBillingPolicy(market: String, distributionChannel: String): MobileBillingPolicySummary =
         ffiResolveMobileBillingPolicy(market, distributionChannel).let { p ->
             MobileBillingPolicySummary(

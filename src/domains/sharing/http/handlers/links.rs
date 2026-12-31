@@ -2,6 +2,7 @@ use crate::domains::sharing::actions::links as actions;
 use crate::domains::sharing::dto::links::CreateShareLinkInput;
 use crate::models::User;
 use laravel::auth::Auth;
+use laravel::inertia::{self, Page, props};
 use laravel::prelude::*;
 use serde::Serialize;
 
@@ -120,4 +121,24 @@ pub async fn save(
     )
     .await?;
     json(saved, StatusCode::CREATED)
+}
+
+pub async fn public_page(auth: Auth<User>, Params(token): Params<String>, request: Request) -> laravel::Result<Page> {
+    let actor = auth.user().await?;
+    let preview = actions::preview_public_share(actor.as_ref(), &token).await?;
+    let origin = crate::domains::storage::actions::clients::resolve_public_origin(&request.origin())
+        .unwrap_or_else(|_| request.origin());
+    let catalog = crate::domains::storage::actions::clients::build_client_catalog(&origin);
+    let android = catalog.platforms.iter().find(|p| p.platform == "android");
+    let android_apk_available = android.is_some_and(|p| p.available);
+    let android_download_url = android.and_then(|p| p.download_url.clone());
+    Ok(inertia::render(
+        "Public/ShareLink",
+        props! {
+            "preview" => preview,
+            "app_download_url" => "/app",
+            "android_apk_available" => android_apk_available,
+            "android_download_url" => android_download_url,
+        },
+    ))
 }

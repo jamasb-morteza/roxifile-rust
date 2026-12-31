@@ -169,6 +169,16 @@ pub fn routes(route: &mut Router) {
         .middleware(Throttle::per_minute(15).bucket("managed-inbox-retry"))
         .middleware(LimitBody::bytes(0));
     route.get("/", welcome::show);
+    route.get("/app", crate::domains::storage::http::handlers::clients::app_page);
+    route
+        .get(
+            "/s/{token}",
+            crate::domains::sharing::http::handlers::links::public_page,
+        )
+        .middleware(Throttle::per_minute(60).bucket("public-share-page"));
+    route
+        .get("/p/{id}", crate::domains::media::http::handlers::playlists::public_page)
+        .middleware(Throttle::per_minute(60).bucket("public-playlist-page"));
     route.get("/privacy", crate::http::handlers::privacy::show);
     route.get(
         "/.well-known/security.txt",
@@ -1215,6 +1225,14 @@ pub fn routes(route: &mut Router) {
     route.get(
         "/media/stats",
         crate::domains::media::http::handlers::library::listening_stats,
+    );
+    route.get(
+        "/media/wrapped",
+        crate::domains::media::http::handlers::library::wrapped,
+    );
+    route.get(
+        "/media/wrapped.svg",
+        crate::domains::media::http::handlers::library::wrapped_svg,
     );
     route.get(
         "/media/showcase",

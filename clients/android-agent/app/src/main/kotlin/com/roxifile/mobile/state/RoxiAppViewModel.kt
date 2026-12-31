@@ -2305,7 +2305,30 @@ class RoxiAppViewModel(application: Application) : AndroidViewModel(application)
         controller.selectDrivesSubTab(DrivesSubTab.MESH)
     }
 
+    fun computeLocalWrapped(period: String): com.roxifile.mobile.core.ListeningWrappedSummary {
+        val now = java.time.Instant.now().atZone(java.time.ZoneOffset.UTC)
+        val locale = if (uiState.value.language == AppLanguage.FA) "fa" else "en"
+        val month = if (period == "monthly") now.monthValue else null
+        return gateway.computeListeningWrapped(period, now.year, month, locale)
+    }
+
     fun handleIncomingPairingUri(raw: String?) {
+        val plgLink = com.roxifile.mobile.plg.PlgDeepLinkParser.parse(raw)
+        if (plgLink != null) {
+            val strings = stringsFor(uiState.value.language)
+            controller.completeOnboardingStandalone()
+            when (plgLink) {
+                is com.roxifile.mobile.plg.PlgDeepLink.Share -> {
+                    controller.selectTab(AppDestination.FILES)
+                    controller.postSnackbar("${strings.plgShareLinkOpened} (${plgLink.token.take(8)}…)")
+                }
+                is com.roxifile.mobile.plg.PlgDeepLink.Playlist -> {
+                    controller.selectTab(AppDestination.MUSIC)
+                    controller.postSnackbar("${strings.plgPlaylistOpened} #${plgLink.playlistId}")
+                }
+            }
+            return
+        }
         if (!raw.isNullOrBlank() && raw.trim().startsWith("roxifile://channel?")) {
             val strings = stringsFor(uiState.value.language)
             gateway.parseChannelReferenceUri(raw).fold(

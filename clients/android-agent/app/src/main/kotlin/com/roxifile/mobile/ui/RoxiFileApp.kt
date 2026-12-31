@@ -172,6 +172,7 @@ fun RoxiFileApp(
     onPlayRecommendedMix: (OnDeviceMixSummary) -> Unit,
     onSyncTasteSignals: () -> Unit,
     onWithdrawTasteSignals: () -> Unit,
+    onComputeWrapped: (String) -> com.roxifile.mobile.core.ListeningWrappedSummary,
     onConsumeSnackbar: () -> Unit,
     onLanStartReceive: () -> Unit,
     onLanStopReceive: () -> Unit,
@@ -399,6 +400,7 @@ fun RoxiFileApp(
                             onPlayRecommendedMix = onPlayRecommendedMix,
                             onSyncTasteSignals = onSyncTasteSignals,
                             onWithdrawTasteSignals = onWithdrawTasteSignals,
+                            onComputeWrapped = onComputeWrapped,
                         )
                         AppDestination.GALLERY -> GalleryScreen(
                             state = state,

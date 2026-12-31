@@ -51,6 +51,23 @@ pub struct AccessedShareResult {
 }
 
 #[derive(Clone, Debug, Serialize)]
+pub struct PublicSharePreview {
+    pub status: &'static str,
+    pub token: String,
+    pub share_id: Option<String>,
+    pub target_kind: Option<String>,
+    pub display_name: Option<String>,
+    pub size_bytes: Option<String>,
+    pub mime_type: Option<String>,
+    pub is_protected: bool,
+    pub has_password: bool,
+    pub allow_download: bool,
+    pub remaining_downloads: Option<i32>,
+    pub expires_at_unix: Option<String>,
+    pub deep_link_uri: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize)]
 pub struct SaveRequestSummary {
     pub id: String,
     pub share_link_id: String,

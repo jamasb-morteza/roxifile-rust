@@ -328,6 +328,17 @@ interface AppStrings {
     val billingFreeLaunchNote: String
     val billingGatesEnforcedNote: String
 
+    // PLG deep links & Listening Wrapped (ROXI-MOBILE.17)
+    val plgShareLinkOpened: String
+    val plgPlaylistOpened: String
+    val wrappedActionLabel: String
+    val wrappedTitle: String
+    val wrappedMonthly: String
+    val wrappedYearly: String
+    val wrappedShareTextAction: String
+    val wrappedClose: String
+    val wrappedExcludedNote: String
+
     // Four-Path Sharing Delivery, Mode B Sharing/Workspaces, Discover & Sync (ROXI-MOBILE.11-.13)
     val shareSheetTitle: String
     val shareSheetSubtitle: String
@@ -733,6 +744,16 @@ object EnStrings : AppStrings {
     override val billingFreeLaunchNote = "Free Launch Mode: all cloud & Pro features are currently unlocked."
     override val billingGatesEnforcedNote = "Plan limits apply to paid cloud features; local drives & privacy rights remain free."
 
+    override val plgShareLinkOpened = "Shared link received"
+    override val plgPlaylistOpened = "Opened shared playlist"
+    override val wrappedActionLabel = "Wrapped"
+    override val wrappedTitle = "Listening Wrapped"
+    override val wrappedMonthly = "Monthly"
+    override val wrappedYearly = "Yearly"
+    override val wrappedShareTextAction = "Share summary"
+    override val wrappedClose = "Close"
+    override val wrappedExcludedNote = "ROXIF001 protected plays excluded"
+
     override val shareSheetTitle = "Share Delivery"
     override val shareSheetSubtitle = "Choose the best delivery path without forcing central server payload relay."
     override val shareRecommendedBadge = "Recommended"
@@ -1134,6 +1155,16 @@ object FaStrings : AppStrings {
     override val billingFreeLaunchBadge = "حالت انتشار رایگان"
     override val billingFreeLaunchNote = "حالت انتشار رایگان: در حال حاضر همهٔ امکانات ابری و حرفه‌ای رایگان و فعال هستند."
     override val billingGatesEnforcedNote = "محدودیت پلن روی امکانات ابری اعمال می‌شود؛ درایوهای محلی و حقوق حریم خصوصی رایگان می‌مانند."
+
+    override val plgShareLinkOpened = "لینک اشتراکی دریافت شد"
+    override val plgPlaylistOpened = "پلی‌لیست اشتراکی باز شد"
+    override val wrappedActionLabel = "مرور شنیداری"
+    override val wrappedTitle = "کارت مرور شنیداری"
+    override val wrappedMonthly = "ماهانه"
+    override val wrappedYearly = "سالانه"
+    override val wrappedShareTextAction = "اشتراک‌گذاری خلاصه"
+    override val wrappedClose = "بستن"
+    override val wrappedExcludedNote = "پخش‌های محافظت‌شده ROXIF001 حذف شدند"
 
     override val shareSheetTitle = "ارسال و اشتراک‌گذاری"
     override val shareSheetSubtitle = "بهترین مسیر انتقال را بدون تحمیل مصرف پهنای باند سرور انتخاب کنید."

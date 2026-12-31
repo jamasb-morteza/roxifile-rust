@@ -781,6 +781,8 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_roxifile_mobile_core_checksum_method_mobilecorehandle_check_workload(
     ): Int
+    external fun uniffi_roxifile_mobile_core_checksum_method_mobilecorehandle_compute_listening_wrapped(
+    ): Int
     external fun uniffi_roxifile_mobile_core_checksum_method_mobilecorehandle_compute_on_device_mixes(
     ): Int
     external fun uniffi_roxifile_mobile_core_checksum_method_mobilecorehandle_create_playlist(
@@ -912,6 +914,8 @@ internal object UniffiLib {
     ): RustBuffer.ByValue
     external fun uniffi_roxifile_mobile_core_fn_method_mobilecorehandle_check_workload(`ptr`: Long,`workload`: RustBuffer.ByValue,`state`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): Unit
+    external fun uniffi_roxifile_mobile_core_fn_method_mobilecorehandle_compute_listening_wrapped(`ptr`: Long,`period`: RustBuffer.ByValue,`year`: Int,`month`: RustBuffer.ByValue,`locale`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
     external fun uniffi_roxifile_mobile_core_fn_method_mobilecorehandle_compute_on_device_mixes(`ptr`: Long,`currentHour`: Byte,`limitPerMix`: Int,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
     external fun uniffi_roxifile_mobile_core_fn_method_mobilecorehandle_create_playlist(`ptr`: Long,`id`: RustBuffer.ByValue,`name`: RustBuffer.ByValue,`description`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
@@ -1239,6 +1243,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_roxifile_mobile_core_checksum_method_mobilecorehandle_check_workload() and 0xFFFF) != 35434) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_roxifile_mobile_core_checksum_method_mobilecorehandle_compute_listening_wrapped() and 0xFFFF) != 14200) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_roxifile_mobile_core_checksum_method_mobilecorehandle_compute_on_device_mixes() and 0xFFFF) != 16164) {
@@ -1622,6 +1629,29 @@ public object FfiConverterUInt: FfiConverter<UInt, Int> {
 /**
  * @suppress
  */
+public object FfiConverterInt: FfiConverter<Int, Int> {
+    override fun lift(value: Int): Int {
+        return value
+    }
+
+    override fun read(buf: ByteBuffer): Int {
+        return buf.getInt()
+    }
+
+    override fun lower(value: Int): Int {
+        return value
+    }
+
+    override fun allocationSize(value: Int) = 4UL
+
+    override fun write(value: Int, buf: ByteBuffer) {
+        buf.putInt(value)
+    }
+}
+
+/**
+ * @suppress
+ */
 public object FfiConverterULong: FfiConverter<ULong, Long> {
     override fun lift(value: Long): ULong {
         return value.toULong()
@@ -1869,6 +1899,8 @@ public interface MobileCoreHandleInterface {
     fun `cacheUsage`(): FfiCacheUsage
     
     fun `checkWorkload`(`workload`: FfiWorkload, `state`: FfiPowerState)
+    
+    fun `computeListeningWrapped`(`period`: kotlin.String, `year`: kotlin.Int, `month`: kotlin.UInt?, `locale`: kotlin.String): FfiListeningWrapped
     
     fun `computeOnDeviceMixes`(`currentHour`: kotlin.UByte, `limitPerMix`: kotlin.UInt): List<FfiOnDeviceMix>
     
@@ -2126,6 +2158,24 @@ open class MobileCoreHandle: Disposable, AutoCloseable, MobileCoreHandleInterfac
 }
     }
     
+    
+
+    
+    @Throws(FfiException::class)override fun `computeListeningWrapped`(`period`: kotlin.String, `year`: kotlin.Int, `month`: kotlin.UInt?, `locale`: kotlin.String): FfiListeningWrapped {
+            return FfiConverterTypeFfiListeningWrapped.lift(
+    callWithHandle {
+    uniffiRustCallWithError(FfiException) { _status ->
+    UniffiLib.uniffi_roxifile_mobile_core_fn_method_mobilecorehandle_compute_listening_wrapped(
+        it,
+        
+        FfiConverterString.lower(`period`),
+        FfiConverterInt.lower(`year`),
+        FfiConverterOptionalUInt.lower(`month`),
+        FfiConverterString.lower(`locale`),_status)
+}
+    }
+    )
+    }
     
 
     
@@ -4032,6 +4082,99 @@ public object FfiConverterTypeFfiListeningEventResult: FfiConverterRustBuffer<Ff
 
 
 
+data class FfiListeningWrapped (
+    var `periodKind`: kotlin.String
+    , 
+    var `year`: kotlin.Int
+    , 
+    var `month`: kotlin.UInt?
+    , 
+    var `periodLabel`: kotlin.String
+    , 
+    var `totalPlays`: kotlin.Long
+    , 
+    var `totalListenedMinutes`: kotlin.Long
+    , 
+    var `uniqueTracks`: kotlin.Long
+    , 
+    var `completionRatePct`: kotlin.Long
+    , 
+    var `peakHourUtc`: kotlin.UByte?
+    , 
+    var `excludedProtectedCount`: kotlin.Long
+    , 
+    var `topArtists`: List<FfiWrappedStatItem>
+    , 
+    var `topTracks`: List<FfiWrappedStatItem>
+    , 
+    var `cardSvg`: kotlin.String
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeFfiListeningWrapped: FfiConverterRustBuffer<FfiListeningWrapped> {
+    override fun read(buf: ByteBuffer): FfiListeningWrapped {
+        return FfiListeningWrapped(
+            FfiConverterString.read(buf),
+            FfiConverterInt.read(buf),
+            FfiConverterOptionalUInt.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterLong.read(buf),
+            FfiConverterLong.read(buf),
+            FfiConverterLong.read(buf),
+            FfiConverterLong.read(buf),
+            FfiConverterOptionalUByte.read(buf),
+            FfiConverterLong.read(buf),
+            FfiConverterSequenceTypeFfiWrappedStatItem.read(buf),
+            FfiConverterSequenceTypeFfiWrappedStatItem.read(buf),
+            FfiConverterString.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: FfiListeningWrapped) = (
+            FfiConverterString.allocationSize(value.`periodKind`) +
+            FfiConverterInt.allocationSize(value.`year`) +
+            FfiConverterOptionalUInt.allocationSize(value.`month`) +
+            FfiConverterString.allocationSize(value.`periodLabel`) +
+            FfiConverterLong.allocationSize(value.`totalPlays`) +
+            FfiConverterLong.allocationSize(value.`totalListenedMinutes`) +
+            FfiConverterLong.allocationSize(value.`uniqueTracks`) +
+            FfiConverterLong.allocationSize(value.`completionRatePct`) +
+            FfiConverterOptionalUByte.allocationSize(value.`peakHourUtc`) +
+            FfiConverterLong.allocationSize(value.`excludedProtectedCount`) +
+            FfiConverterSequenceTypeFfiWrappedStatItem.allocationSize(value.`topArtists`) +
+            FfiConverterSequenceTypeFfiWrappedStatItem.allocationSize(value.`topTracks`) +
+            FfiConverterString.allocationSize(value.`cardSvg`)
+    )
+
+    override fun write(value: FfiListeningWrapped, buf: ByteBuffer) {
+            FfiConverterString.write(value.`periodKind`, buf)
+            FfiConverterInt.write(value.`year`, buf)
+            FfiConverterOptionalUInt.write(value.`month`, buf)
+            FfiConverterString.write(value.`periodLabel`, buf)
+            FfiConverterLong.write(value.`totalPlays`, buf)
+            FfiConverterLong.write(value.`totalListenedMinutes`, buf)
+            FfiConverterLong.write(value.`uniqueTracks`, buf)
+            FfiConverterLong.write(value.`completionRatePct`, buf)
+            FfiConverterOptionalUByte.write(value.`peakHourUtc`, buf)
+            FfiConverterLong.write(value.`excludedProtectedCount`, buf)
+            FfiConverterSequenceTypeFfiWrappedStatItem.write(value.`topArtists`, buf)
+            FfiConverterSequenceTypeFfiWrappedStatItem.write(value.`topTracks`, buf)
+            FfiConverterString.write(value.`cardSvg`, buf)
+    }
+}
+
+
+
 data class FfiMetadataEnvelope (
     var `version`: kotlin.UInt
     , 
@@ -5183,6 +5326,49 @@ public object FfiConverterTypeFfiVaultEnvelope: FfiConverterRustBuffer<FfiVaultE
 
 
 
+data class FfiWrappedStatItem (
+    var `label`: kotlin.String
+    , 
+    var `sublabel`: kotlin.String?
+    , 
+    var `plays`: kotlin.Long
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeFfiWrappedStatItem: FfiConverterRustBuffer<FfiWrappedStatItem> {
+    override fun read(buf: ByteBuffer): FfiWrappedStatItem {
+        return FfiWrappedStatItem(
+            FfiConverterString.read(buf),
+            FfiConverterOptionalString.read(buf),
+            FfiConverterLong.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: FfiWrappedStatItem) = (
+            FfiConverterString.allocationSize(value.`label`) +
+            FfiConverterOptionalString.allocationSize(value.`sublabel`) +
+            FfiConverterLong.allocationSize(value.`plays`)
+    )
+
+    override fun write(value: FfiWrappedStatItem, buf: ByteBuffer) {
+            FfiConverterString.write(value.`label`, buf)
+            FfiConverterOptionalString.write(value.`sublabel`, buf)
+            FfiConverterLong.write(value.`plays`, buf)
+    }
+}
+
+
+
 
 enum class FfiDriveKind {
     
@@ -5702,6 +5888,38 @@ public object FfiConverterOptionalUByte: FfiConverterRustBuffer<kotlin.UByte?> {
 /**
  * @suppress
  */
+public object FfiConverterOptionalUInt: FfiConverterRustBuffer<kotlin.UInt?> {
+    override fun read(buf: ByteBuffer): kotlin.UInt? {
+        if (buf.get().toInt() == 0) {
+            return null
+        }
+        return FfiConverterUInt.read(buf)
+    }
+
+    override fun allocationSize(value: kotlin.UInt?): ULong {
+        if (value == null) {
+            return 1UL
+        } else {
+            return 1UL + FfiConverterUInt.allocationSize(value)
+        }
+    }
+
+    override fun write(value: kotlin.UInt?, buf: ByteBuffer) {
+        if (value == null) {
+            buf.put(0)
+        } else {
+            buf.put(1)
+            FfiConverterUInt.write(value, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
 public object FfiConverterOptionalULong: FfiConverterRustBuffer<kotlin.ULong?> {
     override fun read(buf: ByteBuffer): kotlin.ULong? {
         if (buf.get().toInt() == 0) {
@@ -6196,6 +6414,34 @@ public object FfiConverterSequenceTypeFfiSharePathOption: FfiConverterRustBuffer
         buf.putInt(value.size)
         value.iterator().forEach {
             FfiConverterTypeFfiSharePathOption.write(it, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterSequenceTypeFfiWrappedStatItem: FfiConverterRustBuffer<List<FfiWrappedStatItem>> {
+    override fun read(buf: ByteBuffer): List<FfiWrappedStatItem> {
+        val len = buf.getInt()
+        return List<FfiWrappedStatItem>(len) {
+            FfiConverterTypeFfiWrappedStatItem.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<FfiWrappedStatItem>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterTypeFfiWrappedStatItem.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<FfiWrappedStatItem>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterTypeFfiWrappedStatItem.write(it, buf)
         }
     }
 }

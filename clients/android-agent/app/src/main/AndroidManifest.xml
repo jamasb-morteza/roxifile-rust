@@ -36,6 +36,8 @@
                 <data android:scheme="roxifile" android:host="pair" />
                 <data android:scheme="roxifile" android:host="lan" />
                 <data android:scheme="roxifile" android:host="channel" />
+                <data android:scheme="roxifile" android:host="share" />
+                <data android:scheme="roxifile" android:host="playlist" />
             </intent-filter>
         </activity>
 

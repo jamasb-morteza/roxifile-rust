@@ -261,6 +261,132 @@ pub async fn access_share_link(
     .await
 }
 
+pub async fn preview_public_share(
+    actor: Option<&User>,
+    token: &str,
+) -> laravel::Result<crate::domains::sharing::dto::links::PublicSharePreview> {
+    use crate::domains::sharing::dto::links::PublicSharePreview;
+
+    let clean_token = token.trim().to_owned();
+    let token_hash = hash_opaque_token(&clean_token)?;
+    let actor_id = actor.map(identity::owner).transpose()?;
+
+    let row = db::query!(
+        "SELECT id, owner_id, target_kind, target_id, audience, recipient_user_id,
+            (password_hash IS NOT NULL) AS has_password,
+            allow_download, max_downloads, download_count,
+            floor(extract(epoch FROM expires_at))::bigint AS expires_at_unix,
+            (revoked_at IS NOT NULL) AS revoked,
+            (expires_at IS NOT NULL AND expires_at <= clock_timestamp()) AS expired
+         FROM sharing_links
+         WHERE token_hash = {token_hash}"
+    )
+    .select_one()
+    .await?
+    .ok_or_else(|| laravel::abort_with(404, "Share link not found."))?;
+
+    let id: i64 = row.try_get("id")?;
+    let owner_id: i64 = row.try_get("owner_id")?;
+    let target_kind: String = row.try_get("target_kind")?;
+    let target_id: i64 = row.try_get("target_id")?;
+    let audience: String = row.try_get("audience")?;
+    let recipient_user_id: Option<i64> = row.try_get("recipient_user_id")?;
+    let has_password: bool = row.try_get("has_password")?;
+    let allow_download: bool = row.try_get("allow_download")?;
+    let max_downloads: Option<i32> = row.try_get("max_downloads")?;
+    let download_count: i32 = row.try_get("download_count")?;
+    let expires_at_unix = row.try_get::<Option<i64>>("expires_at_unix")?.map(|v| v.to_string());
+    let revoked: bool = row.try_get("revoked")?;
+    let expired: bool = row.try_get("expired")?;
+    let remaining_downloads = max_downloads.map(|max| (max - download_count).max(0));
+    let deep_link_uri = roxifile_core::music::build_share_deep_link(&clean_token);
+
+    let redacted = |status: &'static str| PublicSharePreview {
+        status,
+        token: clean_token.clone(),
+        share_id: None,
+        target_kind: None,
+        display_name: None,
+        size_bytes: None,
+        mime_type: None,
+        is_protected: false,
+        has_password,
+        allow_download,
+        remaining_downloads,
+        expires_at_unix: expires_at_unix.clone(),
+        deep_link_uri: if matches!(status, "ready" | "password_required") {
+            deep_link_uri.clone()
+        } else {
+            None
+        },
+    };
+
+    if revoked {
+        return Ok(redacted("revoked"));
+    }
+    if expired || max_downloads.is_some_and(|max| download_count >= max) {
+        return Ok(redacted("expired"));
+    }
+    if audience == "private" && actor_id.is_none() {
+        return Ok(redacted("requires_auth"));
+    }
+    if audience == "recipient" && actor_id != recipient_user_id && actor_id != Some(owner_id) {
+        return Ok(redacted("restricted"));
+    }
+    // Never reveal target name, size, or MIME type before password verification.
+    if has_password {
+        return Ok(redacted("password_required"));
+    }
+
+    let (display_name, size_bytes, mime_type, is_protected) = if target_kind == "file" {
+        let frow = db::query!(
+            "SELECT f.name, o.size_bytes::text AS size_bytes, o.mime_type,
+                (t.protected_header IS NOT NULL
+                 OR t.protected_metadata IS NOT NULL
+                 OR lower(f.name) LIKE '%.roxif'
+                 OR lower(o.mime_type) = 'application/x-roxifile-encrypted') AS is_protected
+             FROM files f
+             JOIN storage_objects o ON o.id = f.object_id AND o.user_id = f.user_id
+             JOIN upload_transfers t ON t.id = o.id AND t.user_id = o.user_id
+             WHERE f.id = {target_id} AND f.user_id = {owner_id} AND f.deleted_at IS NULL"
+        )
+        .select_one()
+        .await?
+        .ok_or_else(|| laravel::abort_with(404, "Shared file is no longer available."))?;
+        (
+            Some(frow.try_get::<String>("name")?),
+            Some(frow.try_get::<String>("size_bytes")?),
+            Some(frow.try_get::<String>("mime_type")?),
+            frow.try_get::<bool>("is_protected")?,
+        )
+    } else {
+        let drow = db::query!(
+            "SELECT name FROM directories
+             WHERE id = {target_id} AND user_id = {owner_id} AND deleted_at IS NULL"
+        )
+        .select_one()
+        .await?
+        .ok_or_else(|| laravel::abort_with(404, "Shared folder is no longer available."))?;
+        (Some(drow.try_get::<String>("name")?), None, None, false)
+    };
+
+    Ok(PublicSharePreview {
+        status: "ready",
+        token: clean_token,
+        share_id: Some(id.to_string()),
+        target_kind: Some(target_kind),
+        display_name,
+        size_bytes,
+        mime_type,
+        is_protected,
+        has_password: false,
+        allow_download,
+        remaining_downloads,
+        expires_at_unix,
+        deep_link_uri,
+    })
+}
+
 pub async fn save_shared_file_to_library(
     user: &User,
     share_link_id: i64,

@@ -620,3 +620,15 @@ Domain action module count unchanged: `97` top-level / `100` total (excluding `m
 | `media/actions/playback_sync.rs` & `catalog/actions/sync.rs` | Gates `upsert_playback_sync_state` and `delta_changes` under `CrossDeviceSync` (`get_playback_sync_state` remains readable). |
 | `storage/actions/mesh.rs` | Gates `relay_url` heartbeats (after `clean_iroh` `422` validation) and `iroh_p2p` transfers under `ManagedWanMeshRelay`; direct LAN heartbeats (`relay_url: None`) and `lan_direct` transfers remain free. |
 | `discovery/actions/ai.rs` & `identity/actions/consent.rs` | Gates `index_files`, `semantic_search`, `auto_tag_files` (after `>50` batch check), `apply_smart_organization`, and `synthesize_tts` via `require_hosted_ai_or_consume_credit`; gates `create_ai_mcp_token`, `mcp_list_files`, and `mcp_create_directory` after consent checks (logging `denied` / `billing_gate` on MCP denial). Consent Center, revocation, preferences, voluntary contributions, GDPR export, and hard delete remain unconditionally ungated (`ROXI-TRUST.14`). |
+
+## Product-Led Growth surfaces & Listening Wrapped — storage, sharing, media (`ROXI-MOBILE.17`)
+
+Domain action module count unchanged: `97` top-level / `100` total (excluding `mod.rs`; 3 nested under `networking/actions/proxy_probe/`). Uncommitted above `fbc9d2c`; zero new PostgreSQL migrations.
+
+| Component / Action | Implementation |
+| --- | --- |
+| `storage/http/handlers/clients.rs` (`app_page`) | Renders public Inertia `Public/AppDownload` page at `GET /app` reusing `clients::resolve_public_origin` and `clients::build_client_catalog`. |
+| `sharing/{dto,actions,http/handlers}/links.rs` (`preview_public_share`, `public_page`) | Renders branded public share preview at `GET /s/{token}` (`Throttle::per_minute(60)`), strictly redacting `display_name`, `size_bytes`, `mime_type`, and `share_id` when `password_required`, `requires_auth`, `restricted`, `revoked`, or `expired`, and emitting `roxifile://share?token=...` via `roxifile_core::music::build_share_deep_link`. |
+| `media/{dto,actions,http/handlers}/playlists.rs` (`get_public_playlist_page`, `public_page`) | Renders branded public playlist preview at `GET /p/{id}` (`Throttle::per_minute(60)`) for `visibility = 'public' AND encrypted = false`, excluding `ROXIF001`/`.roxif` tracks, joining `users` only for public display name (never `email` or Telegram IDs), and emitting `roxifile://playlist?id=...`. |
+| `media/{dto,actions,http/handlers}/library.rs` (`listening_wrapped`, `wrapped`, `wrapped_svg`) | Computes monthly/yearly UTC Listening Wrapped summaries and escaped 1080×1350 SVG cards (`ROXIF001`/`.roxif` excluded while returning `excluded_protected_count`), ungated under `ROXI-TRUST.14`, served at `GET /media/wrapped` and `GET /media/wrapped.svg` (`Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; sandbox`, `nosniff`, `private, no-store`). |
+| `media/http/handlers/api_v1.rs` (`get_wrapped`) | Bearer API v1 adapter at `GET /api/v1/media/wrapped` requiring `media:read` scope (OpenAPI entry added in `identity/http/handlers/api_v1.rs`). |

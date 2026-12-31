@@ -346,3 +346,41 @@ pub async fn listening_stats(user: Authenticated<User>) -> laravel::Result<Respo
     let stats = actions::listening_stats(&user).await?;
     json(stats, StatusCode::OK)
 }
+
+#[laravel::query]
+pub struct WrappedQuery {
+    pub period: Option<String>,
+    pub year: Option<i32>,
+    pub month: Option<u32>,
+    pub locale: Option<String>,
+}
+
+fn parse_wrapped_period(raw: Option<&str>) -> laravel::Result<roxifile_core::music::WrappedPeriodKind> {
+    match raw.map(str::trim).filter(|s| !s.is_empty()) {
+        None => Ok(roxifile_core::music::WrappedPeriodKind::Monthly),
+        Some(v) => roxifile_core::music::WrappedPeriodKind::parse(v)
+            .ok_or_else(|| laravel::abort_with(422, "Period must be 'monthly' or 'yearly'.")),
+    }
+}
+
+pub async fn wrapped(user: Authenticated<User>, Query(q): Query<WrappedQuery>) -> laravel::Result<Response> {
+    let period = parse_wrapped_period(q.period.as_deref())?;
+    let locale = q.locale.as_deref().unwrap_or("en");
+    let data = actions::listening_wrapped(&user, period, q.year, q.month, locale).await?;
+    json(data, StatusCode::OK)
+}
+
+pub async fn wrapped_svg(user: Authenticated<User>, Query(q): Query<WrappedQuery>) -> laravel::Result<Response> {
+    let period = parse_wrapped_period(q.period.as_deref())?;
+    let locale = q.locale.as_deref().unwrap_or("en");
+    let data = actions::listening_wrapped(&user, period, q.year, q.month, locale).await?;
+    Ok(Response::new(data.card_svg)
+        .with_status(StatusCode::OK)
+        .with_header("Content-Type", "image/svg+xml; charset=utf-8")
+        .with_header(
+            "Content-Security-Policy",
+            "default-src 'none'; style-src 'unsafe-inline'; sandbox",
+        )
+        .with_header("X-Content-Type-Options", "nosniff")
+        .with_header("Cache-Control", "private, no-store"))
+}

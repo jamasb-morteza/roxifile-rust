@@ -69,6 +69,7 @@ import { useLocale } from '@/lib/ui-preferences';
 import { TrackCollection } from '@/components/music/TrackCollection';
 import { MusicFiltersDialog, emptyMusicFilters } from '@/components/music/MusicFiltersDialog';
 import { MusicShowcaseView } from '@/components/music/MusicShowcaseView';
+import { ListeningWrappedCard } from '@/components/media/ListeningWrappedCard';
 import { PlaylistTracksDialog, type PlaylistTarget } from '@/components/music/PlaylistTracksDialog';
 import { TrackDossierSheet } from '@/components/music/TrackDossierSheet';
 import { TRACK_META_UPDATED_EVENT, type TrackMetaPatch } from '@/components/music/useMusicPlayer';
@@ -2359,6 +2360,7 @@ export default function MusicIndex() {
                 )}
                 {view === 'stats' && (
                     <section aria-label={t('Listening statistics', 'آمار گوش دادن')} className="space-y-4">
+                        <ListeningWrappedCard />
                         {stats ? (
                             <>
                                 <div className="grid grid-cols-2 gap-3 lg:grid-cols-3">

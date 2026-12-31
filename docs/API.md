@@ -53,6 +53,7 @@ Router: `src/routes/api.rs` (`Throttle::per_minute(60)` on `/v1/*` authenticated
 | `/api/v1/media/playlists/{id}/members/{member_id}` | `DELETE` | `media:write` | `media_api::remove_collaborator` |
 | `/api/v1/media/recommendations` | `GET` | `media:read` | `media_api::get_recommendations` |
 | `/api/v1/media/recommendations/taste-signals` | `POST` / `DELETE` | `media:write` | `media_api::submit_taste_signals` / `media_api::withdraw_taste_signals` |
+| `/api/v1/media/wrapped` | `GET` | `media:read` | `media_api::get_wrapped` |
 | `/api/v1/sync/changes` | `GET` | `sync:read` | `api_v1::sync_changes` |
 | `/api/v1/billing/entitlements` | `GET` | `billing:read` | `billing_api::api_entitlements` |
 | `/api/v1/billing/catalog` | `GET` | `billing:read` | `billing_api::api_catalog` |
@@ -88,6 +89,16 @@ Apply migration `2026_12_31_000001_create_billing_entitlements` (native `tx.sche
 - **Signed PSP webhooks:** `POST /api/webhooks/billing/{rail}` (`Throttle::per_minute(120)`, `LimitBody::bytes(65536)`) verifies HMAC-SHA256 via `ring::hmac::verify` against `x-roxifile-billing-signature` (or `x-webhook-signature`), failing closed with `503` when the rail secret is unconfigured, `401` on bad signature, `422` on non-PSP rails / malformed JSON / tampered order details, and deduplicating repeated events while synchronizing `users.plan_id`. AI credit consumption returns `402` on insufficient balance.
 - **Live configuration:** All `ROXIFILE_BILLING_*` credentials default to `""` (`BillingConfig` redacts secrets in `Debug`). Live PSP merchant accounts and store verification credentials remain open release gates.
 - **Feature gating & Free Launch Mode (`ROXI-MOBILE.16`):** `ROXIFILE_BILLING_ENFORCE_GATES` defaults to `false` (Free Launch Mode: all cloud and Pro features are unlocked while payment gateways remain unconfigured). `/api/v1/billing/entitlements` and `/account/billing/entitlements` expose `gates_enforced` and `free_launch_mode`. When enabled (`true`), unentitled calls return `402 Payment Required` across Pro Music (`smart`/`collaborative`/`encrypted` playlists, snapshots, collaborators), Always-On Sharing (links with no expiry, `>7d` TTL, password, `max_downloads`, or encrypted share grants), Workspaces (encrypted creation and invites beyond seat limit, serialized with `FOR UPDATE`), Cross-Device Sync (`GET /api/v1/sync/changes`, `PUT /api/v1/sync/playback`), Managed WAN Mesh Relay (`relay_url` heartbeats after `422` `iroh_node_id` validation, and `iroh_p2p` transfers), and Hosted AI/MCP (Free accounts holding AI credits consume 1 credit per hosted AI call; MCP denials log `billing_gate`). Under `ROXI-TRUST.14`, local Telegram drives, on-device `ROXIF001` Vault, direct LAN Mesh P2P, manual personal/public playlists, basic `<=7d` unpassworded share links, Consent Center/revocation, AI preferences, voluntary contributions, GDPR export, and permanent account deletion remain unconditionally free and ungated.
+
+## Branded PLG pages & Listening Wrapped (`ROXI-MOBILE.17`)
+
+Uncommitted local implementation above `fbc9d2c`; zero new PostgreSQL migrations. All endpoints remain free and ungated under `ROXI-TRUST.14`.
+
+- `GET /app` — Public Inertia page (`Public/AppDownload`) surfacing direct app downloads from the server client catalog. Direct Android APK downloads become active once a signed release APK (`./clients/android-agent/build-apk.sh --release`) is uploaded to the server.
+- `GET /s/{token}` (`Throttle::per_minute(60)`) — Branded public share page (`Public/ShareLink`) with `roxifile://share?token=...` deep-link handoff. Redacts `display_name`, `size_bytes`, `mime_type`, and `share_id` before unlock or access on `password_required`, `requires_auth`, `restricted`, `revoked`, and `expired` states; unknown tokens return `404`.
+- `GET /p/{id}` (`Throttle::per_minute(60)`) — Branded public playlist page (`Public/Playlist`) with `roxifile://playlist?id=...` deep-link handoff. Serves only `visibility = 'public' AND encrypted = false` playlists (`404` otherwise), strictly excludes `ROXIF001`/`.roxif` tracks, and joins `users` solely for display name (never `email` or Telegram identifiers).
+- `GET /media/wrapped?period=monthly|yearly&year=YYYY&month=1..12&locale=en|fa` (web session, `401` unauthenticated) and `GET /api/v1/media/wrapped` (Bearer `media:read`, `401` unauthenticated / `403` missing scope) — Return private, non-cacheable JSON Listening Wrapped aggregates plus an escaped 1080×1350 SVG card string, strictly excluding `ROXIF001`/`.roxif` items and counting `excluded_protected_count`.
+- `GET /media/wrapped.svg` (web session) — Returns the same self-contained SVG card with `Content-Type: image/svg+xml; charset=utf-8`, `Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; sandbox`, `X-Content-Type-Options: nosniff`, and `Cache-Control: private, no-store`.
 
 ## Signed Webhooks (`webhook_subscriptions`, `webhook_deliveries`)
 

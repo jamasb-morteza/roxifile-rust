@@ -408,3 +408,23 @@ pub async fn record_play(
     .await?;
     json(updated, StatusCode::OK)
 }
+
+pub async fn public_page(Params(id): Params<String>, request: Request) -> laravel::Result<laravel::inertia::Page> {
+    let playlist = actions::get_public_playlist_page(parse_id(&id)?).await?;
+    let origin = crate::domains::storage::actions::clients::resolve_public_origin(&request.origin())
+        .unwrap_or_else(|_| request.origin());
+    let catalog = crate::domains::storage::actions::clients::build_client_catalog(&origin);
+    let android_apk_available = catalog
+        .platforms
+        .iter()
+        .find(|p| p.platform == "android")
+        .is_some_and(|p| p.available);
+    Ok(laravel::inertia::render(
+        "Public/Playlist",
+        laravel::inertia::props! {
+            "playlist" => playlist,
+            "app_download_url" => "/app",
+            "android_apk_available" => android_apk_available,
+        },
+    ))
+}

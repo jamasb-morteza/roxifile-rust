@@ -194,6 +194,25 @@ pub struct ListeningStatsSummary {
     pub recent_events: Vec<ListeningEventSummary>,
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ListeningWrappedSummary {
+    pub period_kind: String,
+    pub year: i32,
+    pub month: Option<u32>,
+    pub period_label: String,
+    pub total_plays: i64,
+    pub total_listened_seconds: i64,
+    pub total_listened_minutes: i64,
+    pub unique_tracks: i64,
+    pub completion_rate_pct: i64,
+    pub peak_hour_utc: Option<u8>,
+    pub excluded_protected_count: i64,
+    pub top_artists: Vec<roxifile_core::music::WrappedStatItem>,
+    pub top_genres: Vec<roxifile_core::music::WrappedStatItem>,
+    pub top_tracks: Vec<roxifile_core::music::WrappedStatItem>,
+    pub card_svg: String,
+}
+
 pub fn validate_text_required(raw: &str, max_chars: usize, label: &str) -> laravel::Result<String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() || trimmed.chars().count() > max_chars || trimmed.chars().any(char::is_control) {

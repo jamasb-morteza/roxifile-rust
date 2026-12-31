@@ -1,4 +1,5 @@
 use laravel::http::{File, Redirect};
+use laravel::inertia::{self, Page, props};
 use laravel::prelude::*;
 
 use super::super::super::actions::clients::{self, ResolvedClientArtifact};
@@ -21,6 +22,18 @@ pub async fn manifest(request: Request) -> laravel::Result<Response> {
         .with_header("Content-Type", "application/json")
         .with_header("Cache-Control", "public, max-age=60")
         .with_header("X-Content-Type-Options", "nosniff"))
+}
+
+pub async fn app_page(request: Request) -> laravel::Result<Page> {
+    let origin = clients::resolve_public_origin(&request.origin())?;
+    let catalog = clients::build_client_catalog(&origin);
+    Ok(inertia::render(
+        "Public/AppDownload",
+        props! {
+            "catalog" => catalog,
+            "app_origin" => origin,
+        },
+    ))
 }
 
 pub async fn install_sh(Params(platform): Params<String>, request: Request) -> laravel::Result<Response> {

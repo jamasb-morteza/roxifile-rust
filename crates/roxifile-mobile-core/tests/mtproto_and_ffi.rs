@@ -1080,3 +1080,99 @@ fn billing_policy_and_entitlement_cache_reset_cleanly_on_disconnect() {
     assert!(!after.gates_enforced);
     assert!(after.zero_privacy_penalty_guaranteed);
 }
+
+#[test]
+fn local_listening_wrapped_excludes_protected_and_renders_escaped_svg() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let handle = MobileCoreHandle::open(
+        dir.path().to_string_lossy().into_owned(),
+        32 * 1024 * 1024,
+        FfiPlatform::Android,
+    )
+    .expect("open core");
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("unix time")
+        .as_secs() as i64;
+    handle
+        .upsert_drive(FfiDrive {
+            id: "drv_wrap".to_owned(),
+            kind: FfiDriveKind::LocalFolder,
+            label: "Music".to_owned(),
+            session_label: "RoxiFile Mobile".to_owned(),
+            keystore_alias: "alias_wrap".to_owned(),
+            telegram_peer_id: None,
+            proxy_url: None,
+            enabled: true,
+            created_at_unix: now,
+            updated_at_unix: now,
+        })
+        .expect("add drive");
+
+    let pub_item = FfiItem {
+        id: "wrap_pub".to_owned(),
+        drive_id: "drv_wrap".to_owned(),
+        folder_id: None,
+        kind: FfiItemKind::Audio,
+        name: "Evening <Set>.mp3".to_owned(),
+        mime_type: "audio/mpeg".to_owned(),
+        size_bytes: 512,
+        sha256_hex: "b".repeat(64),
+        is_protected: false,
+        favorite: true,
+        rating: Some(5),
+        play_count: 0,
+        duration_secs: Some(180),
+        artist: Some("A & B <Band>".to_owned()),
+        album: Some("Nights".to_owned()),
+        captured_at_unix: Some(now),
+        created_at_unix: now,
+        updated_at_unix: now,
+        trashed_at_unix: None,
+        protected_header_b64: None,
+        protected_metadata_json: None,
+        remote_locator_json: None,
+    };
+    let mut sec_item = pub_item.clone();
+    sec_item.id = "wrap_sec".to_owned();
+    sec_item.name = "Hidden.roxif".to_owned();
+    sec_item.artist = Some("SecretArtist".to_owned());
+    sec_item.is_protected = true;
+
+    handle.upsert_item(pub_item).expect("pub");
+    handle.upsert_item(sec_item).expect("sec");
+    handle
+        .record_listening_event("wrap_pub".to_owned(), 170, Some(180), 21)
+        .expect("evt pub");
+    // Protected items are already refused at listening-event ingestion time (defense in depth).
+    assert!(
+        handle
+            .record_listening_event("wrap_sec".to_owned(), 170, Some(180), 21)
+            .is_err()
+    );
+
+    // Compute current UTC year/month from `now`.
+    let days = now.div_euclid(86_400) + 719_468;
+    let era = if days >= 0 { days } else { days - 146_096 } / 146_097;
+    let doe = (days - era * 146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
+    let y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let cur_year = (if m <= 2 { y + 1 } else { y }) as i32;
+    let cur_month = m as u32;
+
+    let wrapped = handle
+        .compute_listening_wrapped("monthly".to_owned(), cur_year, Some(cur_month), "en".to_owned())
+        .expect("wrapped");
+    assert_eq!(wrapped.total_plays, 1);
+    assert_eq!(wrapped.unique_tracks, 1);
+    assert_eq!(wrapped.excluded_protected_count, 0);
+    assert_eq!(wrapped.completion_rate_pct, 100);
+    assert_eq!(wrapped.peak_hour_utc, Some(21));
+    assert!(!wrapped.card_svg.contains("SecretArtist"));
+    assert!(!wrapped.card_svg.contains("Hidden.roxif"));
+    assert!(wrapped.card_svg.contains("A &amp; B &lt;Band&gt;"));
+    assert!(wrapped.card_svg.contains("Evening &lt;Set&gt;.mp3"));
+}
