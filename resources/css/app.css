@@ -456,21 +456,21 @@ progress::-moz-progress-bar {
     }
 }
 
-/* Genuine graphite-pencil + selective colored-pencil sketchbook theme for Welcome. */
+/* Genuine graphite-pencil + selective colored-pencil white notebook theme for Welcome. */
 .welcome-page {
-    --sketch-paper: #faf7f0;
-    --sketch-sheet: #fffdf8;
-    --sketch-ink: #22211e;
-    --sketch-muted: #524e46;
-    --pencil-red: #cf4234;
-    --pencil-blue: #235db0;
+    --sketch-paper: #ffffff;
+    --sketch-sheet: #ffffff;
+    --sketch-ink: #171717;
+    --sketch-muted: #4a4a4a;
+    --pencil-red: #d03b2c;
+    --pencil-blue: #1f5cb8;
     --pencil-yellow: #d18610;
-    --pencil-green: #247c4f;
+    --pencil-green: #1f7d4c;
     background-color: var(--sketch-paper);
     color: var(--sketch-ink);
     background-image:
-        radial-gradient(color-mix(in oklab, var(--sketch-ink) 12%, transparent) 0.7px, transparent 0.7px),
-        linear-gradient(to bottom, transparent 31px, color-mix(in oklab, var(--sketch-ink) 4.5%, transparent) 32px);
+        radial-gradient(color-mix(in oklab, var(--sketch-ink) 10%, transparent) 0.65px, transparent 0.65px),
+        linear-gradient(to bottom, transparent 31px, color-mix(in oklab, var(--sketch-ink) 5%, transparent) 32px);
     background-size:
         22px 22px,
         100% 32px;
