@@ -1,4 +1,5 @@
 import { Head, router, usePage } from '@inertiajs/react';
+import { useToastAlert } from '@/hooks/use-toast-feedback';
 import {
     BookOpen,
     ArrowLeft,
@@ -288,6 +289,12 @@ export default function MusicIndex() {
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState<string | null>(null);
     const [notice, setNotice] = useState<string | null>(null);
+    useToastAlert(notice, { id: 'music-notice', type: 'success', onClear: () => setNotice(null) });
+    useToastAlert(error, {
+        id: 'music-error',
+        type: 'error',
+        onClear: () => setError(null),
+    });
 
     const [search, setSearch] = useState('');
     const [sort, setSort] = useState<'recent' | 'title' | 'artist' | 'plays' | 'rating'>('recent');
@@ -1123,20 +1130,6 @@ export default function MusicIndex() {
                         </button>
                     ))}
                 </nav>
-                {notice && (
-                    <p role="status" className="rounded-md border bg-muted/50 p-3 text-sm">
-                        {notice}
-                    </p>
-                )}
-
-                {error && !playlistFormOpen && !playlistManageOpen && !folderDialogOpen && (
-                    <p
-                        role="alert"
-                        className="rounded-md border border-destructive/40 bg-destructive/10 p-3 text-sm text-danger-text"
-                    >
-                        {error}
-                    </p>
-                )}
 
                 <TelegramSyncPanel
                     open={telegramSyncOpen}

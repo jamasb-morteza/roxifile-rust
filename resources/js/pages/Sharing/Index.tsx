@@ -1,4 +1,5 @@
 import { Head, usePage } from '@inertiajs/react';
+import { useToastAlert } from '@/hooks/use-toast-feedback';
 import {
     Check,
     Copy,
@@ -145,6 +146,8 @@ export default function SharingIndex() {
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState<string | null>(null);
     const [notice, setNotice] = useState<string | null>(null);
+    useToastAlert(error, { id: 'sharing-error', type: 'error', onClear: () => setError(null) });
+    useToastAlert(notice, { id: 'sharing-notice', type: 'success', onClear: () => setNotice(null) });
     const [createdToken, setCreatedToken] = useState<{ label: string; token: string } | null>(null);
     const [copiedToken, setCopiedToken] = useState(false);
     const [query, setQuery] = useState('');
@@ -574,21 +577,6 @@ export default function SharingIndex() {
                             </Button>
                         </div>
                     </section>
-                )}
-
-                {notice && (
-                    <p role="status" className="rounded-md border bg-muted/50 p-3 text-sm">
-                        {notice}
-                    </p>
-                )}
-
-                {error && (
-                    <p
-                        role="alert"
-                        className="rounded-md border border-destructive/40 bg-destructive/10 p-3 text-sm text-danger-text"
-                    >
-                        {error}
-                    </p>
                 )}
 
                 {confirmRevoke && (

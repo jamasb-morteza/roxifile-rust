@@ -10,6 +10,7 @@ import {
     UserCheck,
 } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
+import { useToastAlert } from '@/hooks/use-toast-feedback';
 import { Link } from '@inertiajs/react';
 import { AccountField, useAccountText } from '@/components/account/AccountFields';
 import { Badge } from '@/components/ui/badge';
@@ -88,6 +89,8 @@ export function SecurityOverviewSection({
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState('');
     const [notice, setNotice] = useState('');
+    useToastAlert(error, { id: 'security-overview-error', type: 'error', onClear: () => setError('') });
+    useToastAlert(notice, { id: 'security-overview-notice', type: 'success', onClear: () => setNotice('') });
     const [deletePassword, setDeletePassword] = useState('');
     const [deleteConfirm, setDeleteConfirm] = useState('');
 
@@ -180,23 +183,6 @@ export function SecurityOverviewSection({
                     </a>
                 </div>
             </div>
-
-            {error && (
-                <p
-                    role="alert"
-                    className="rounded-lg border border-destructive/40 bg-destructive/10 p-3 text-sm text-destructive"
-                >
-                    {error}
-                </p>
-            )}
-            {notice && (
-                <p
-                    role="status"
-                    className="rounded-lg border border-emerald-500/30 bg-emerald-500/10 p-3 text-sm text-foreground"
-                >
-                    {notice}
-                </p>
-            )}
 
             {loading && (
                 <p className="text-sm text-muted-foreground">

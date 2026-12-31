@@ -3828,9 +3828,14 @@ try {
     await button('Upload');
     await wait('!!document.querySelector("[data-upload-dialog]")');
     assert.equal(
-        await evaluate('document.querySelector("[data-transfer-slot] aside > button").getAttribute("aria-expanded")'),
-        'false',
-        'Opening Upload dialog must keep bottom Transfers drawer calmly collapsed',
+        await evaluate('document.querySelector("[data-transfer-slot]").getBoundingClientRect().height'),
+        0,
+        'Idle transfer engine must not consume bottom layout height',
+    );
+    assert.equal(
+        await evaluate('document.querySelector("[data-transfer-toast]")'),
+        null,
+        'Idle state must not render a floating transfer toast',
     );
     assert.equal(
         await evaluate('getComputedStyle(document.querySelector("[data-upload-dialog]")).position === "fixed"'),
@@ -3846,24 +3851,44 @@ try {
         `Array.from(document.querySelectorAll('[data-upload-dialog] button')).find(b => b.textContent.trim() === 'Close').click()`,
     );
     await wait('!document.querySelector("[data-upload-dialog]")');
-    await evaluate('document.querySelector("[data-transfer-slot] aside > button").click()');
-    await wait(
-        'document.querySelector("[data-transfer-slot] aside > button").getAttribute("aria-expanded") === "true"',
-    );
     assert.equal(
         await evaluate(
-            'document.querySelector("[data-shell-content]").getBoundingClientRect().bottom <= document.querySelector("[data-transfer-slot]").getBoundingClientRect().top',
+            'document.querySelector("[data-shell-content]").getBoundingClientRect().bottom <= document.querySelector("[data-transfer-slot]").getBoundingClientRect().top + 1',
         ),
         true,
     );
-    await evaluate('document.querySelector("[data-transfer-slot] aside > button").click()');
     await button('New folder');
     await wait('!!document.querySelector("dialog[open] input")');
     await button('Cancel', 'document.querySelector("dialog")');
     await wait('!document.querySelector("dialog")');
     catalogFailure = true;
     await button('Refresh');
-    await wait('document.querySelector("main [role=alert]")?.innerText.includes("503")');
+    await wait('document.querySelector("[data-slot=\\"toast-region\\"]")?.innerText.includes("503")');
+    assert.equal(
+        await evaluate('document.querySelector("main [role=alert]")'),
+        null,
+        'Files refresh error must render as a toast, not an inline alert banner inside main',
+    );
+    assert.equal(
+        await evaluate('!!document.querySelector("[data-slot=\\"toast-region\\"] [data-toast-countdown]")'),
+        true,
+        'Error toast must display a countdown progress bar',
+    );
+    assert.equal(
+        await evaluate('!!document.querySelector("[data-slot=\\"toast-region\\"] [data-toast-close]")'),
+        true,
+        'Error toast must display a close button',
+    );
+    // Verify hovering the toast region pauses the countdown animation.
+    await evaluate(
+        '(() => { const r = document.querySelector("[data-slot=\\"toast-region\\"]"); r.dispatchEvent(new PointerEvent("pointerenter", { bubbles: true })); })()',
+    );
+    await wait('document.querySelector("[data-slot=\\"toast-region\\"]")?.hasAttribute("data-expanded")');
+    await evaluate(
+        '(() => { const r = document.querySelector("[data-slot=\\"toast-region\\"]"); r.dispatchEvent(new PointerEvent("pointerleave", { bubbles: true })); })()',
+    );
+    await evaluate('document.querySelector("[data-slot=\\"toast-region\\"] [data-toast-close]").click()');
+    await wait('!document.querySelector("[data-slot=\\"toast-region\\"]")?.innerText.includes("503")');
     assert.equal(
         await evaluate(row('file:9007199254740993') + '!==null'),
         true,
@@ -4357,7 +4382,7 @@ try {
     await accountClick('[data-proxy-diagnostics="71"]');
     await wait(accountElement('[data-proxy-diagnostics-dialog]') + '?.innerText.includes("120ms")');
     await button('Extended test', accountElement('[data-proxy-diagnostics-dialog]'));
-    await wait(accountElement('[data-proxy-diagnostics-dialog]') + '?.innerText.includes("Probe completed")');
+    await wait('document.querySelector("[data-slot=\\"toast-region\\"]")?.innerText.includes("Probe completed")');
     assert.equal(extendedProbe, true);
     await closeAccountDialog('[data-proxy-diagnostics-dialog]');
     await accountClick('[data-proxy-menu="71"]');
@@ -4397,7 +4422,11 @@ try {
     await evaluate(managedEditor + '.querySelector("[data-allow-inbox]").click()');
     assert.equal(managedMode, 'paused');
     await button('Save', managedEditor);
-    await wait('!' + managedEditor + ' && ' + servicePanel + '?.innerText.includes("Settings saved")');
+    await wait(
+        '!' +
+            managedEditor +
+            ' && document.querySelector("[data-slot=\\"toast-region\\"]")?.innerText.includes("Settings saved")',
+    );
     assert.equal(managedMode, 'pairing');
     assert.equal(managedAllowChannelDrives, true);
     assert.equal(managedAllowGroupDrives, true);
@@ -5182,24 +5211,8 @@ try {
         await evaluate('document.activeElement === document.querySelector("header button[aria-haspopup=dialog]")'),
         true,
     );
-    assert.equal(
-        await evaluate(
-            'document.querySelector("[data-shell-content]").getBoundingClientRect().bottom <= document.querySelector("[data-transfer-slot]").getBoundingClientRect().top',
-        ),
-        true,
-    );
-    await evaluate('document.querySelector("[data-transfer-slot] aside > button").click()');
-    await wait(
-        'document.querySelector("[data-transfer-slot] aside > button").getAttribute("aria-expanded") === "true"',
-    );
-    assert.equal(
-        await evaluate(
-            'document.querySelector("[data-shell-content]").getBoundingClientRect().bottom <= document.querySelector("[data-transfer-slot]").getBoundingClientRect().top',
-        ),
-        true,
-    );
-    await evaluate('document.querySelector("[data-transfer-slot] aside > button").click()');
-    console.log('PASS: mobile RTL drawer, focus restoration and non-overlapping collapsed/expanded transfer slot.');
+    assert.equal(await evaluate('document.querySelector("[data-transfer-slot]").getBoundingClientRect().height'), 0);
+    console.log('PASS: mobile RTL drawer, focus restoration and zero-height persistent transfer slot.');
     assert.deepEqual(runtimeErrors, []);
     const image = await cdp('Page.captureScreenshot', { format: 'png' });
     const screenshot = join(temp, 'file-manager-rtl-mobile.png');
@@ -5819,7 +5832,7 @@ try {
     })()`);
     const submitCopy = "document.querySelector('#cross-mesh-path').form.requestSubmit()";
     await evaluate(submitCopy);
-    await wait(crossPanel + ".innerText.includes('موقتاً متوقف')");
+    await wait('document.querySelector("[data-slot=\\"toast-region\\"]")?.innerText.includes("موقتاً متوقف")');
     await evaluate(submitCopy);
     await wait(crossPanel + ".querySelector('button[type=submit]')?.disabled === false");
     assert.equal(crossRequests.length, 2);
@@ -6816,7 +6829,7 @@ try {
     await evaluate('document.querySelector(\'[role="dialog"] button[type="submit"]\').click()');
     await wait('!document.querySelector(\'[role="dialog"]\')');
     await wait(
-        'document.querySelector("main [role=status]")?.innerText.includes("قطعه به کتابخانه موسیقی شما اضافه شد")',
+        'document.querySelector("[data-slot=\\"toast-region\\"]")?.innerText.includes("قطعه به کتابخانه موسیقی شما اضافه شد")',
     );
     assert.equal(registeredTracks.length, 1, 'Add audio file modal submits /media/tracks/from-file');
     assert.equal(registeredTracks[0].file_id, 5501);

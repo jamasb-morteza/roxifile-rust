@@ -45,6 +45,7 @@ import { Button } from '../components/ui/button';
 import { Spinner } from '../components/ui/spinner';
 import { MusicPlayback } from '../components/music/MusicPlayback';
 import TransferManager from '../components/transfers/TransferManager';
+import { TransferHistoryHostProvider } from '../components/transfers/TransferHistoryContext';
 import { NavigationGuard } from './navigation-guard';
 import { workspaces, type Workspace } from './workspaces';
 import { useLocale } from '../lib/ui-preferences';
@@ -137,6 +138,10 @@ export default function AppShell({
     const WorkspaceIcon = workspace.icon;
     const t = (en: string, fa: string) => (locale === 'fa' ? fa : en);
     const inFiles = page.component === 'Files/Index';
+    const pageQuery = new URLSearchParams(page.url.split('#')[0].split('?')[1]);
+    const historyRouteActive =
+        page.component === 'Auth/AccountSettings' &&
+        ['history', 'reports', 'transfers'].includes(pageQuery.get('section') ?? pageQuery.get('tab') ?? '');
     const direction = locale === 'fa' ? 'rtl' : 'ltr';
     const fileLinks: ShellLink[] = [
         {
@@ -838,64 +843,66 @@ export default function AppShell({
                         </BreadcrumbList>
                     </Breadcrumb>
                 </div>
-                <MusicPlayback
-                    locale={locale}
-                    ownerKey={page.props.playbackOwner ?? null}
-                    player={player}
-                    key={page.props.playbackOwner ?? 'guest'}
-                >
-                    {!isOnline && (
-                        <div
-                            data-offline-banner
-                            role="status"
-                            className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-amber-500/30 bg-amber-500/12 px-3 py-1.5 text-xs text-amber-950 dark:text-amber-100"
-                        >
-                            <span className="inline-flex items-center gap-1.5 font-medium">
-                                <WifiOff className="size-3.5 shrink-0" aria-hidden="true" />
-                                {t(
-                                    'You are offline — saved files remain available.',
-                                    'اینترنت قطع است — فایل‌های آفلاین شما همچنان در دسترس‌اند.',
-                                )}
-                            </span>
-                            {page.component !== 'Offline/Index' && (
-                                <Link
-                                    href="/offline"
-                                    className="font-semibold underline underline-offset-2 hover:opacity-85"
-                                >
-                                    {t('Open Offline files', 'باز کردن فایل‌های آفلاین')}
-                                </Link>
-                            )}
-                        </div>
-                    )}
-                    <div
-                        id="shell-content"
-                        data-shell-content
-                        tabIndex={-1}
-                        className="relative min-h-0 flex-1 overflow-auto [scrollbar-gutter:stable]"
-                        scroll-region=""
-                    >
-                        <NavigationGuard.Provider value={setNavigationBlocked}>
-                            <div
-                                key={[
-                                    page.component,
-                                    page.props.collection ?? '',
-                                    page.props.trash ? '1' : '0',
-                                    page.props.directory ?? '',
-                                ].join(':')}
-                                className="page-enter min-h-full"
-                            >
-                                {children}
-                            </div>
-                        </NavigationGuard.Provider>
-                    </div>
-                </MusicPlayback>
-                <div data-transfer-slot className="shrink-0 border-t border-border/75 bg-background">
-                    <TransferManager
-                        directory={inFiles ? (page.props.directory ?? null) : null}
-                        trash={inFiles && (page.props.trash === true || !!page.props.collection)}
+                <TransferHistoryHostProvider historyRouteActive={historyRouteActive}>
+                    <MusicPlayback
                         locale={locale}
-                    />
-                </div>
+                        ownerKey={page.props.playbackOwner ?? null}
+                        player={player}
+                        key={page.props.playbackOwner ?? 'guest'}
+                    >
+                        {!isOnline && (
+                            <div
+                                data-offline-banner
+                                role="status"
+                                className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-amber-500/30 bg-amber-500/12 px-3 py-1.5 text-xs text-amber-950 dark:text-amber-100"
+                            >
+                                <span className="inline-flex items-center gap-1.5 font-medium">
+                                    <WifiOff className="size-3.5 shrink-0" aria-hidden="true" />
+                                    {t(
+                                        'You are offline — saved files remain available.',
+                                        'اینترنت قطع است — فایل‌های آفلاین شما همچنان در دسترس‌اند.',
+                                    )}
+                                </span>
+                                {page.component !== 'Offline/Index' && (
+                                    <Link
+                                        href="/offline"
+                                        className="font-semibold underline underline-offset-2 hover:opacity-85"
+                                    >
+                                        {t('Open Offline files', 'باز کردن فایل‌های آفلاین')}
+                                    </Link>
+                                )}
+                            </div>
+                        )}
+                        <div
+                            id="shell-content"
+                            data-shell-content
+                            tabIndex={-1}
+                            className="relative min-h-0 flex-1 overflow-auto [scrollbar-gutter:stable]"
+                            scroll-region=""
+                        >
+                            <NavigationGuard.Provider value={setNavigationBlocked}>
+                                <div
+                                    key={[
+                                        page.component,
+                                        page.props.collection ?? '',
+                                        page.props.trash ? '1' : '0',
+                                        page.props.directory ?? '',
+                                    ].join(':')}
+                                    className="page-enter min-h-full"
+                                >
+                                    {children}
+                                </div>
+                            </NavigationGuard.Provider>
+                        </div>
+                    </MusicPlayback>
+                    <div data-transfer-slot className="h-0 shrink-0">
+                        <TransferManager
+                            directory={inFiles ? (page.props.directory ?? null) : null}
+                            trash={inFiles && (page.props.trash === true || !!page.props.collection)}
+                            locale={locale}
+                        />
+                    </div>
+                </TransferHistoryHostProvider>
                 <nav
                     aria-label={t('Mobile quick navigation', 'ناوبری سریع موبایل')}
                     className="flex shrink-0 items-center justify-around border-t border-border/75 bg-background/95 px-2 py-1 lg:hidden"
@@ -971,7 +978,7 @@ export default function AppShell({
                     onSummaryChange={setOnboardingSummary}
                 />
             )}
-            <Toaster className="bottom-16" />
+            <Toaster side="top" align="end" />
             {mobileOpen && (
                 <dialog
                     ref={setDrawer}

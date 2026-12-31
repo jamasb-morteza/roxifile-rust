@@ -1,5 +1,6 @@
 import { AlertTriangle, CheckCircle2, LoaderCircle, Plus, RefreshCw, Save, ShieldCheck } from 'lucide-react';
 import { useCallback, useEffect, useId, useState } from 'react';
+import { useToastAlert } from '@/hooks/use-toast-feedback';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import {
@@ -129,6 +130,13 @@ export function ManagedTelegramAccountsPanel({ locale, connections }: { locale: 
     const [notice, setNotice] = useState<string | null>(null);
     const [registerOpen, setRegisterOpen] = useState(false);
     const [editingId, setEditingId] = useState<string | null>(null);
+    useToastAlert(error, {
+        id: 'managed-accounts-error',
+        type: 'error',
+        disabled: Boolean(editingId || registerOpen),
+        onClear: () => setError(null),
+    });
+    useToastAlert(notice, { id: 'managed-accounts-notice', type: 'success', onClear: () => setNotice(null) });
 
     const load = useCallback(async () => {
         setLoading(true);
@@ -297,16 +305,6 @@ export function ManagedTelegramAccountsPanel({ locale, connections }: { locale: 
                     )}
                 </div>
             </div>
-            {!editingId && !registerOpen && error && (
-                <p role="alert" className="text-sm text-destructive">
-                    {error}
-                </p>
-            )}
-            {notice && (
-                <p role="status" className="text-sm text-emerald-700 dark:text-emerald-300">
-                    {notice}
-                </p>
-            )}
             {registerOpen && eligible.length > 0 && (
                 <Dialog
                     open={registerOpen}

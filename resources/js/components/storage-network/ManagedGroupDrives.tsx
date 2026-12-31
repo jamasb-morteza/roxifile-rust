@@ -1,5 +1,6 @@
 import { Check, Copy, RefreshCw, ShieldAlert, Trash2, Users } from 'lucide-react';
 import { useEffect, useId, useRef, useState } from 'react';
+import { useToastAlert } from '@/hooks/use-toast-feedback';
 import { useAccountText } from '@/components/account/AccountFields';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -113,6 +114,8 @@ export function ManagedGroupDrives() {
     const [busy, setBusy] = useState(false);
     const [notice, setNotice] = useState('');
     const [error, setError] = useState('');
+    useToastAlert(notice, { id: 'managed-groups-notice', type: 'success', onClear: () => setNotice('') });
+    useToastAlert(error, { id: 'managed-groups-error', type: 'error', onClear: () => setError('') });
     const [refresh, setRefresh] = useState(0);
     const generation = useRef(0);
 
@@ -487,17 +490,6 @@ export function ManagedGroupDrives() {
                     {t('.', ' استفاده کنید.')}
                 </span>
             </p>
-
-            {notice && (
-                <p role="status" className="text-xs text-foreground">
-                    {notice}
-                </p>
-            )}
-            {error && (
-                <p role="alert" className="text-xs text-destructive">
-                    {error}
-                </p>
-            )}
 
             {overview.group_drives_allowed && !challengePending && (
                 <div className="space-y-2 rounded-md border bg-muted/20 p-3">

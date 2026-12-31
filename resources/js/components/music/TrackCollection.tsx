@@ -1,7 +1,6 @@
 import {
     ArrowDown,
     ArrowUp,
-    AudioLines,
     BookOpen,
     Clock3,
     Copy,
@@ -153,6 +152,7 @@ export function TrackCollection({
                                         type="button"
                                         size="icon"
                                         variant="ghost"
+                                        fx="upload"
                                         className="size-7 rounded-full"
                                         disabled={busy || !allowMoveUp}
                                         data-playlist-move-up-btn={track.id}
@@ -165,6 +165,7 @@ export function TrackCollection({
                                         type="button"
                                         size="icon"
                                         variant="ghost"
+                                        fx="download"
                                         className="size-7 rounded-full"
                                         disabled={busy || !allowMoveDown}
                                         data-playlist-move-down-btn={track.id}
@@ -180,6 +181,7 @@ export function TrackCollection({
                                     type="button"
                                     size="icon"
                                     variant="ghost"
+                                    fx="download"
                                     disabled={busy || isDownloadingOffline}
                                     data-track-offline-btn={track.id}
                                     className={cn('size-8 rounded-full', !grid && 'hidden @min-[36rem]:inline-flex')}
@@ -222,6 +224,7 @@ export function TrackCollection({
                                     type="button"
                                     size="icon"
                                     variant="ghost"
+                                    fx="heart"
                                     disabled={busy}
                                     className="size-8 rounded-full"
                                     aria-label={
@@ -403,7 +406,12 @@ export function TrackCollection({
                                             ? t(`Pause ${title}`, `توقف ${title}`)
                                             : t(`Play ${title}`, `پخش ${title}`)
                                     }
-                                    onClick={() => onPlay(track)}
+                                    onClick={(event) => {
+                                        const card =
+                                            event.currentTarget.closest<HTMLElement>('article[data-music-track]');
+                                        if (card) card.dataset.fxTick = card.dataset.fxTick === 'a' ? 'b' : 'a';
+                                        onPlay(track);
+                                    }}
                                 >
                                     <span
                                         className={cn(
@@ -447,7 +455,17 @@ export function TrackCollection({
                                                 active && 'text-primary',
                                             )}
                                         >
-                                            {playing && <AudioLines className="size-3.5 shrink-0" aria-hidden="true" />}
+                                            {active && (
+                                                <span
+                                                    className="music-eq-bars"
+                                                    data-playing={playing && !player.loading ? 'true' : 'false'}
+                                                    aria-hidden="true"
+                                                >
+                                                    <i />
+                                                    <i />
+                                                    <i />
+                                                </span>
+                                            )}
                                             <bdi className="truncate" title={title}>
                                                 {title}
                                             </bdi>

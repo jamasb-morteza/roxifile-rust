@@ -17,6 +17,7 @@ import {
     FolderPlus,
     HardDrive,
     HardDriveDownload,
+    History,
     Images,
     Languages,
     Moon,
@@ -264,6 +265,12 @@ export function CommandPalette({
             label: t('Trash', 'سطل زباله'),
             keywords: ['trash', 'delete', 'زباله'],
             icon: Trash2,
+        },
+        {
+            value: '/account?section=history',
+            label: t('Transfer history & reports', 'تاریخچه و گزارشات انتقال'),
+            keywords: ['history', 'reports', 'transfers', 'uploads', 'تاریخچه', 'گزارش', 'انتقال', 'آپلود'],
+            icon: History,
         },
         {
             value: '/account',

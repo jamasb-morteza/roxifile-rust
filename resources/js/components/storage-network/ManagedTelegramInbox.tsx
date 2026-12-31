@@ -1,5 +1,6 @@
 import { Inbox, RefreshCw, ShieldAlert, SlidersHorizontal } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
+import { useToastAlert } from '@/hooks/use-toast-feedback';
 import { useAccountText } from '@/components/account/AccountFields';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -107,6 +108,8 @@ export function ManagedTelegramInbox() {
     const [openRulesId, setOpenRulesId] = useState<string | null>(null);
     const [error, setError] = useState('');
     const [notice, setNotice] = useState('');
+    useToastAlert(error, { id: 'managed-inbox-error', type: 'error', onClear: () => setError('') });
+    useToastAlert(notice, { id: 'managed-inbox-notice', type: 'success', onClear: () => setNotice('') });
     const [refresh, setRefresh] = useState(0);
     const generation = useRef(0);
 
@@ -299,17 +302,6 @@ export function ManagedTelegramInbox() {
                     {t('.', '.')}
                 </span>
             </p>
-
-            {notice && (
-                <p role="status" className="text-xs text-foreground">
-                    {notice}
-                </p>
-            )}
-            {error && (
-                <p role="alert" className="text-xs text-destructive">
-                    {error}
-                </p>
-            )}
 
             {overview.drives.length > 0 && (
                 <ul className="space-y-2">

@@ -1,4 +1,5 @@
 import { Head, Link, router } from '@inertiajs/react';
+import { useToastAlert } from '@/hooks/use-toast-feedback';
 import {
     Activity,
     ArrowDownToLine,
@@ -169,6 +170,11 @@ function TelegramMessagingCard({ settings }: { settings: TelegramSystemMessaging
     const [testStatus, setTestStatus] = useState<string | null>(null);
     const [testError, setTestError] = useState<string | null>(null);
 
+    useToastAlert(saveMessage, { id: 'admin-tg-save-ok', type: 'success', onClear: () => setSaveMessage(null) });
+    useToastAlert(saveError, { id: 'admin-tg-save-err', type: 'error', onClear: () => setSaveError(null) });
+    useToastAlert(testStatus, { id: 'admin-tg-test-ok', type: 'success', onClear: () => setTestStatus(null) });
+    useToastAlert(testError, { id: 'admin-tg-test-err', type: 'error', onClear: () => setTestError(null) });
+
     const authorizedAdminSessions = settings.admin_sessions.filter((item) => item.state === 'authorized');
 
     async function handleSave(event: React.FormEvent) {
@@ -324,17 +330,6 @@ function TelegramMessagingCard({ settings }: { settings: TelegramSystemMessaging
                         required
                     />
 
-                    {saveMessage && (
-                        <p role="status" className="text-xs text-muted-foreground">
-                            {saveMessage}
-                        </p>
-                    )}
-                    {saveError && (
-                        <p role="alert" className="text-xs text-danger-text">
-                            {saveError}
-                        </p>
-                    )}
-
                     <Button type="submit" size="sm" disabled={saving}>
                         {t('Save messaging settings', 'ذخیره تنظیمات پیام‌رسانی')}
                     </Button>
@@ -364,16 +359,6 @@ function TelegramMessagingCard({ settings }: { settings: TelegramSystemMessaging
                         value={testMessage}
                         onChange={(event) => setTestMessage(event.target.value)}
                     />
-                    {testStatus && (
-                        <p role="status" className="text-xs text-muted-foreground">
-                            {testStatus}
-                        </p>
-                    )}
-                    {testError && (
-                        <p role="alert" className="text-xs text-danger-text">
-                            {testError}
-                        </p>
-                    )}
                     <Button type="submit" variant="outline" size="sm" disabled={testing || !settings.effective_ready}>
                         {t('Enqueue / send test message', 'ارسال / ثبت پیام آزمایشی')}
                     </Button>

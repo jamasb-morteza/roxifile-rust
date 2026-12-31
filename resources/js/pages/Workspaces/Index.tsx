@@ -1,4 +1,5 @@
 import { Head } from '@inertiajs/react';
+import { useToastAlert } from '@/hooks/use-toast-feedback';
 import {
     Activity,
     ArrowLeft,
@@ -119,6 +120,8 @@ export default function WorkspacesIndex() {
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState<string | null>(null);
     const [notice, setNotice] = useState<string | null>(null);
+    useToastAlert(error, { id: 'workspaces-error', type: 'error', onClear: () => setError(null) });
+    useToastAlert(notice, { id: 'workspaces-notice', type: 'success', onClear: () => setNotice(null) });
     const [inviteToken, setInviteToken] = useState<string | null>(null);
     const [copiedToken, setCopiedToken] = useState(false);
 
@@ -507,21 +510,6 @@ export default function WorkspacesIndex() {
                         )}
                     </div>
                 </header>
-
-                {notice && (
-                    <p role="status" className="rounded-md border bg-muted/50 p-3 text-sm">
-                        {notice}
-                    </p>
-                )}
-
-                {error && (
-                    <p
-                        role="alert"
-                        className="rounded-md border border-destructive/40 bg-destructive/10 p-3 text-sm text-danger-text"
-                    >
-                        {error}
-                    </p>
-                )}
 
                 {inviteToken && (
                     <section

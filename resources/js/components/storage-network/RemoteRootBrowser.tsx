@@ -11,6 +11,7 @@ import {
     X,
 } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { useToastAlert } from '@/hooks/use-toast-feedback';
 import { useAccountText } from '@/components/account/AccountFields';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -55,7 +56,9 @@ export function RemoteRootBrowser({ target, existingSession, onSessionReady, onC
     const [entries, setEntries] = useState<ConfinedFileEntry[]>([]);
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState<string | null>(null);
+    useToastAlert(error, { id: 'remote-root-error', type: 'error', onClear: () => setError(null) });
     const [status, setStatus] = useState<string | null>(null);
+    useToastAlert(status, { id: 'remote-root-status', type: 'info', onClear: () => setStatus(null) });
     const [connected, setConnected] = useState(() => existingSession?.getDataChannel() !== null);
     const clientRef = useRef<MeshRemoteFsClient | null>(null);
 
@@ -279,17 +282,6 @@ export function RemoteRootBrowser({ target, existingSession, onSessionReady, onC
                     </Button>
                 )}
             </div>
-
-            {error && (
-                <p role="alert" className="rounded-md border border-destructive/50 p-3 text-xs text-destructive">
-                    {error}
-                </p>
-            )}
-            {status && (
-                <p role="status" className="rounded-md border bg-muted/40 p-3 text-xs">
-                    {status}
-                </p>
-            )}
 
             {entries.length === 0 ? (
                 <p className="text-xs text-muted-foreground">

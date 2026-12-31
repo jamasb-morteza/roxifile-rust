@@ -252,6 +252,7 @@ export default function MusicPlayerBar({
                 type="button"
                 size="icon"
                 variant="ghost"
+                fx="pop"
                 className="size-7 shrink-0"
                 aria-label={p.muted ? t('Unmute', 'وصل صدا') : t('Mute', 'بی‌صدا')}
                 aria-pressed={p.muted}
@@ -281,6 +282,7 @@ export default function MusicPlayerBar({
             <Button
                 size="icon"
                 variant="ghost"
+                fx="prev"
                 className="size-8 rounded-full"
                 aria-label={t('Previous track', 'قطعه قبلی')}
                 disabled={!canPrevious}
@@ -290,6 +292,7 @@ export default function MusicPlayerBar({
             </Button>
             <Button
                 size="icon"
+                fx="play"
                 className="size-9 rounded-full shadow-sm"
                 data-playback-retry={p.error || undefined}
                 aria-label={
@@ -315,6 +318,7 @@ export default function MusicPlayerBar({
             <Button
                 size="icon"
                 variant="ghost"
+                fx="next"
                 className="size-8 rounded-full"
                 aria-label={t('Next track', 'قطعه بعدی')}
                 disabled={!canNext}
@@ -385,6 +389,7 @@ export default function MusicPlayerBar({
                             type="button"
                             size="icon"
                             variant="ghost"
+                            fx="heart"
                             disabled={liking}
                             aria-pressed={Boolean(track?.favorite)}
                             aria-label={
@@ -413,6 +418,7 @@ export default function MusicPlayerBar({
                         <Button
                             size="icon"
                             variant="ghost"
+                            fx="shuffle"
                             className={icon}
                             aria-label={t('Shuffle', 'تصادفی')}
                             title={t('Shuffle', 'تصادفی')}
@@ -424,6 +430,7 @@ export default function MusicPlayerBar({
                         <Button
                             size="icon"
                             variant="ghost"
+                            fx="repeat"
                             className={icon}
                             aria-label={repeatLabel}
                             title={repeatLabel}
@@ -501,6 +508,7 @@ export default function MusicPlayerBar({
                         ref={queueButton}
                         size="icon"
                         variant="ghost"
+                        fx="pop"
                         className={icon}
                         aria-label={t('Queue', 'صف پخش')}
                         title={t('Queue', 'صف پخش')}
@@ -514,6 +522,7 @@ export default function MusicPlayerBar({
                         ref={settingsButton}
                         size="icon"
                         variant="ghost"
+                        fx="pop"
                         className={icon}
                         aria-label={t('Player options', 'تنظیمات پخش')}
                         title={t('Player options', 'تنظیمات پخش')}

@@ -349,6 +349,7 @@ export function NowPlayingDrawer({
                                                 type="button"
                                                 size="icon"
                                                 variant="ghost"
+                                                fx="heart"
                                                 className="size-8 rounded-full"
                                                 disabled={savingMeta}
                                                 aria-pressed={favorite}
@@ -396,6 +397,7 @@ export function NowPlayingDrawer({
                                     <Button
                                         size="icon"
                                         variant="ghost"
+                                        fx="shuffle"
                                         aria-pressed={p.shuffle}
                                         aria-label={t('Shuffle', 'تصادفی')}
                                         className="size-9 rounded-full aria-pressed:bg-primary/15 aria-pressed:text-primary"
@@ -406,6 +408,7 @@ export function NowPlayingDrawer({
                                     <Button
                                         size="icon"
                                         variant="ghost"
+                                        fx="prev"
                                         disabled={!canPrevious}
                                         aria-label={t('Previous track', 'قطعه قبلی')}
                                         className="size-10 rounded-full"
@@ -415,6 +418,7 @@ export function NowPlayingDrawer({
                                     </Button>
                                     <Button
                                         size="icon"
+                                        fx="play"
                                         className="size-14 rounded-full shadow-lg"
                                         aria-label={p.playing ? t('Pause', 'توقف') : t('Play', 'پخش')}
                                         onClick={p.togglePlay}
@@ -430,6 +434,7 @@ export function NowPlayingDrawer({
                                     <Button
                                         size="icon"
                                         variant="ghost"
+                                        fx="next"
                                         disabled={!canNext}
                                         aria-label={t('Next track', 'قطعه بعدی')}
                                         className="size-10 rounded-full"
@@ -440,6 +445,7 @@ export function NowPlayingDrawer({
                                     <Button
                                         size="icon"
                                         variant="ghost"
+                                        fx="repeat"
                                         aria-pressed={p.repeat !== 'off'}
                                         aria-label={t('Repeat', 'تکرار')}
                                         className="size-9 rounded-full aria-pressed:bg-primary/15 aria-pressed:text-primary"
@@ -767,6 +773,7 @@ export function NowPlayingDrawer({
                                                         type="button"
                                                         size="sm"
                                                         loading={postingComment}
+                                                        fx="upload"
                                                         disabled={postingComment || !commentBody.trim()}
                                                         onClick={() => void handlePostComment()}
                                                     >

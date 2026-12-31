@@ -1,5 +1,6 @@
 import { Award, Bot, Copy, Eye, FolderLock, Music, ShieldAlert, ShieldCheck, Trash2, UploadCloud } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
+import { useToastAlert } from '@/hooks/use-toast-feedback';
 import { useAccountText } from '@/components/account/AccountFields';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -138,6 +139,8 @@ export function ConsentCenterSection({ onPendingChange }: { onPendingChange?: (p
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState('');
     const [notice, setNotice] = useState('');
+    useToastAlert(error, { id: 'consent-error', type: 'error', onClear: () => setError('') });
+    useToastAlert(notice, { id: 'consent-notice', type: 'success', onClear: () => setNotice('') });
 
     // Voluntary file contributions state
     const [selectedFileId, setSelectedFileId] = useState('');
@@ -458,23 +461,6 @@ export function ConsentCenterSection({ onPendingChange }: { onPendingChange?: (p
                     </Button>
                 </div>
             </div>
-
-            {error && (
-                <div
-                    role="alert"
-                    className="rounded-lg border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive"
-                >
-                    {error}
-                </div>
-            )}
-            {notice && (
-                <div
-                    role="status"
-                    className="rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-800 dark:text-emerald-200"
-                >
-                    {notice}
-                </div>
-            )}
 
             <section className="space-y-3" aria-labelledby="consent-purposes-heading">
                 <h3 id="consent-purposes-heading" className="text-sm font-semibold">

@@ -314,33 +314,54 @@ export function UploadDialog({
                             onDragLeave={handleDragLeave}
                             onDrop={(e) => void handleDrop(e)}
                             className={
-                                'flex flex-col items-center justify-center gap-3 rounded-2xl border-2 border-dashed px-4 py-7 text-center transition-colors ' +
+                                'group/drop relative flex flex-col items-center justify-center gap-3 overflow-hidden rounded-2xl border-2 border-dashed px-4 py-7 text-center transition-all duration-200 ' +
                                 (isDragging
-                                    ? 'border-primary bg-primary/8'
-                                    : 'border-border/90 bg-muted/15 hover:border-primary/45 hover:bg-muted/25')
+                                    ? 'dropzone-active scale-[1.01] border-primary bg-primary/10 shadow-inner'
+                                    : 'border-border/90 bg-muted/15 hover:border-primary/50 hover:bg-muted/25')
                             }
                         >
+                            {isDragging && (
+                                <div className="pointer-events-none absolute inset-0" aria-hidden="true">
+                                    <Sparkles className="dropzone-spark-1 absolute start-7 top-5 size-4 text-amber-500" />
+                                    <Sparkles className="dropzone-spark-2 absolute end-8 top-6 size-3.5 text-sky-500" />
+                                    <Sparkles className="dropzone-spark-3 absolute bottom-5 start-12 size-3 text-primary" />
+                                </div>
+                            )}
                             {readingFiles ? (
                                 <Spinner className="size-7 text-primary" aria-hidden="true" />
                             ) : (
-                                <IconBadge icon={UploadCloud} tone="sky" size="md" />
+                                <span
+                                    className={
+                                        'inline-flex transition-transform duration-200 ' +
+                                        (isDragging ? 'dropzone-bounce' : 'group-hover/drop:-translate-y-0.5')
+                                    }
+                                >
+                                    <IconBadge icon={UploadCloud} tone="sky" size="md" />
+                                </span>
                             )}
                             <div className="space-y-1">
                                 <p className="text-sm font-semibold text-foreground">
                                     {readingFiles
                                         ? t('Preparing files…', 'در حال آماده‌سازی فایل‌ها…')
-                                        : t('Drop files or folders here', 'فایل‌ها را اینجا بکشید و رها کنید')}
+                                        : isDragging
+                                          ? t('Drop it — I got it!', 'ولش کن، بقیش با من!')
+                                          : t('Drop files or folders here', 'فایل‌ها را اینجا بندازید')}
                                 </p>
                                 <p className="text-xs text-muted-foreground">
-                                    {t('or pick from your device', 'یا از دستگاه خود انتخاب کنید')}
+                                    {isDragging
+                                        ? t('Release to launch them into your queue', 'رها کن تا همین الان بره توی صف!')
+                                        : t('or pick from your device', 'یا از دستگاه خود انتخاب کنید')}
                                 </p>
                             </div>
                             <div className="flex flex-wrap items-center justify-center gap-2 pt-0.5">
-                                <label className="inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-xl bg-primary px-4 text-xs font-medium text-primary-foreground shadow-xs transition-colors hover:bg-primary/90 focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-ring has-[:disabled]:cursor-not-allowed has-[:disabled]:opacity-50">
+                                <label className="group/btn inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-xl bg-primary px-4 text-xs font-medium text-primary-foreground shadow-xs transition-all hover:bg-primary/90 active:scale-[0.97] focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-ring has-[:disabled]:cursor-not-allowed has-[:disabled]:opacity-50">
                                     {readingFiles ? (
                                         <Spinner className="size-3.5" aria-hidden="true" />
                                     ) : (
-                                        <Upload className="size-3.5" aria-hidden="true" />
+                                        <Upload
+                                            className="size-3.5 transition-transform duration-200 group-hover/btn:-translate-y-0.5"
+                                            aria-hidden="true"
+                                        />
                                     )}
                                     {t('Choose files', 'انتخاب فایل')}
                                     <input
@@ -351,8 +372,11 @@ export function UploadDialog({
                                         className="sr-only"
                                     />
                                 </label>
-                                <label className="inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-xl border border-input bg-background px-4 text-xs font-medium text-foreground shadow-2xs transition-colors hover:bg-accent focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-ring has-[:disabled]:cursor-not-allowed has-[:disabled]:opacity-50">
-                                    <FolderOpen className="size-3.5" aria-hidden="true" />
+                                <label className="group/btn inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-xl border border-input bg-background px-4 text-xs font-medium text-foreground shadow-2xs transition-all hover:bg-accent active:scale-[0.97] focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-ring has-[:disabled]:cursor-not-allowed has-[:disabled]:opacity-50">
+                                    <FolderOpen
+                                        className="size-3.5 transition-transform duration-200 group-hover/btn:-rotate-6"
+                                        aria-hidden="true"
+                                    />
                                     {t('Choose folder', 'انتخاب پوشه')}
                                     <input
                                         type="file"
@@ -726,8 +750,8 @@ export function UploadDialog({
                     </summary>
                     <p className="mt-1.5 leading-5">
                         {t(
-                            'Dropped folders keep their path up to 100 files, 1,000 entries and 32 levels. Progress continues calmly in the bottom Transfers bar once you choose a file. After a browser reload, pick the exact same file again to continue.',
-                            'مسیر پوشه‌های رهاشده تا ۱۰۰ فایل، ۱۰۰۰ مورد و ۳۲ سطح حفظ می‌شود. بعد از انتخاب فایل، پیشرفت ارسال خیلی آرام در نوار «انتقال‌ها» پایین صفحه ادامه پیدا می‌کند. اگر صفحه بسته شد، همان فایل را دوباره انتخاب کنید تا از ادامه ارسال شود.',
+                            'Dropped folders keep their path up to 100 files, 1,000 entries and 32 levels. Progress appears in a draggable, compactable floating toast, and full history lives in Settings → History & reports. After a browser reload, pick the exact same file again to continue.',
+                            'مسیر پوشه‌های رهاشده تا ۱۰۰ فایل، ۱۰۰۰ مورد و ۳۲ سطح حفظ می‌شود. پیشرفت در یک اعلان شناور و قابل جابه‌جایی نمایش داده می‌شود و تاریخچه کامل در «تنظیمات ← تاریخچه و گزارشات» قرار دارد. اگر صفحه بسته شد، همان فایل را دوباره انتخاب کنید تا از ادامه ارسال شود.',
                         )}
                     </p>
                 </details>

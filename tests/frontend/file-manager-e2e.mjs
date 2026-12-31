@@ -390,18 +390,10 @@ try {
         const a = await folder('Browser uploads');
         const b = await folder('Browser destination');
         await openFolder(a);
-        await ev('document.querySelector("aside[aria-label=\\\"Transfer manager\\\"] > button").click()');
-        await wait(
-            '!!document.querySelector(' +
-                JSON.stringify('aside select option[value="' + process.env.ROXI_E2E_SESSION + '"]') +
-                ')',
-        );
-        await ev(
-            '(()=>{const s=document.querySelector("aside select");s.value=' +
-                JSON.stringify(process.env.ROXI_E2E_SESSION) +
-                ';s.dispatchEvent(new Event("change",{bubbles:true}));})()',
-        );
-        const fileSelector = 'aside input[type=file]:not([webkitdirectory])';
+        await ev('window.dispatchEvent(new Event("roxifile:open-upload"))');
+        const dialogSelector = '[data-upload-dialog]';
+        await wait('!!document.querySelector(' + JSON.stringify(dialogSelector) + ')');
+        const fileSelector = '[data-upload-dialog] input[type=file]:not([webkitdirectory])';
         await wait(
             '!!document.querySelector(' +
                 JSON.stringify(fileSelector) +
@@ -413,7 +405,6 @@ try {
         const node = await cdp('DOM.querySelector', { nodeId: doc.root.nodeId, selector: fileSelector });
         await cdp('DOM.setFileInputFiles', { nodeId: node.nodeId, files: [join(root, 'browser-source.bin')] });
         await marker('browser-retired');
-        await ev('document.querySelector("aside[aria-label=\\\"Transfer manager\\\"] > button").click()');
         await button('Refresh');
         const original = await keyOf('browser-source.bin', 'file');
         assert.ok(requests.some(([m, p]) => m === 'POST' && p === '/tus'));

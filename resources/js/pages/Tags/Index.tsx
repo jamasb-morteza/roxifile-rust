@@ -6,12 +6,13 @@ import { Input } from '@/components/ui/input';
 import { AppSelect } from '@/components/ui/select';
 import { Skeleton } from '@/components/ui/skeleton';
 import { useLoadingIndicator } from '@/hooks/use-loading-indicator';
+import { useToastAlert } from '@/hooks/use-toast-feedback';
 import { useNavigationGuard } from '@/layouts/navigation-guard';
 import { errorLabel, json, mutate } from '@/lib/catalog-ui';
 import { useLocale } from '@/lib/ui-preferences';
 import { Head, Link } from '@inertiajs/react';
 import { toast } from '@ui-sdk/react/toast';
-import { GitMerge, Pencil, Plus, RotateCcw, Search, Sparkles, Tag, Trash2, X } from 'lucide-react';
+import { GitMerge, Pencil, Plus, Search, Sparkles, Tag, Trash2, X } from 'lucide-react';
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 
 type TagSummary = {
@@ -83,6 +84,20 @@ export default function TagExplorer() {
     const [deleteConfirmId, setDeleteConfirmId] = useState<string | null>(null);
 
     const showLoading = useLoadingIndicator(loading && tags.length === 0);
+    useToastAlert(error, {
+        id: 'tags-error',
+        type: 'error',
+        action: {
+            label: t('Retry', 'تلاش مجدد'),
+            onAction: () => setRevision((v) => v + 1),
+        },
+        onClear: () => setError(''),
+    });
+    useToastAlert(notice, {
+        id: 'tags-notice',
+        type: 'success',
+        onClear: () => setNotice(''),
+    });
     useNavigationGuard(busyAction);
 
     useEffect(() => {
@@ -706,25 +721,6 @@ export default function TagExplorer() {
                         </div>
                     )}
                 </div>
-
-                {error && (
-                    <div
-                        role="alert"
-                        className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-destructive/40 bg-destructive/5 px-3 py-2 text-sm text-danger-text"
-                    >
-                        <span>{error}</span>
-                        <Button type="button" variant="outline" size="sm" onClick={() => setRevision((v) => v + 1)}>
-                            <RotateCcw className="size-3.5" aria-hidden="true" />
-                            {t('Retry', 'تلاش مجدد')}
-                        </Button>
-                    </div>
-                )}
-
-                {notice && (
-                    <p role="status" className="text-sm text-muted-foreground">
-                        {notice}
-                    </p>
-                )}
 
                 {showLoading ? (
                     <div className="space-y-2">

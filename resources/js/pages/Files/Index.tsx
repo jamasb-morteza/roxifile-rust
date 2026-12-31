@@ -9,6 +9,7 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { IconButton } from '@/components/ui/icon-button';
 import { toast } from '@ui-sdk/react/toast';
 import { useLoadingIndicator } from '@/hooks/use-loading-indicator';
+import { useToastAlert } from '@/hooks/use-toast-feedback';
 import { Breadcrumb, BreadcrumbList, BreadcrumbItem } from '@/components/ui/breadcrumb';
 import {
     DropdownMenu,
@@ -51,6 +52,7 @@ import {
     Star,
     ClipboardPaste,
     Scissors,
+    Sparkles,
     type LucideIcon,
 } from 'lucide-react';
 import CatalogIcon from '../../components/file-manager/CatalogIcon';
@@ -544,6 +546,29 @@ function FileManager({
         if (firstAudio) playAudioFile(firstAudio);
     }, [visibleEntries, files.data, playAudioFile]);
     const showLoading = useLoadingIndicator(loading && !entries.length);
+    useToastAlert(error, {
+        id: 'files-error',
+        type: 'error',
+        disabled: Boolean(action),
+        action:
+            !loading && !entries.length && !action
+                ? {
+                      label: t('Refresh', 'تازه‌سازی'),
+                      onAction: () => {
+                          if (!locked.current) {
+                              setNotice('');
+                              setRevision((n) => n + 1);
+                          }
+                      },
+                  }
+                : undefined,
+        onClear: () => setError(''),
+    });
+    useToastAlert(notice, {
+        id: 'files-notice',
+        type: 'success',
+        onClear: () => setNotice(''),
+    });
     const keys = visibleEntries.map(itemKey);
     const selection = selectedItems(entries, selected);
     const parent = crumbs.length > 1 ? crumbs[crumbs.length - 2].id : null;
@@ -2077,12 +2102,34 @@ function FileManager({
             {externalDragDepth > 0 && canAcceptExternalDrop && (
                 <div
                     data-files-drop-overlay
-                    className="pointer-events-none absolute inset-2 z-30 flex flex-col items-center justify-center gap-2 rounded-2xl border-2 border-dashed border-primary bg-primary/10 backdrop-blur-[2px]"
+                    className="dropzone-active pointer-events-none absolute inset-2 z-30 flex flex-col items-center justify-center gap-2.5 overflow-hidden rounded-2xl border-2 border-dashed border-primary bg-primary/10 backdrop-blur-[2px]"
                 >
-                    <IconBadge icon={UploadCloud} tone="sky" size="md" />
-                    <p className="text-sm font-semibold text-foreground">
-                        {t('Drop files to upload here', 'فایل‌ها را اینجا رها کنید تا آپلود شوند')}
-                    </p>
+                    <Sparkles
+                        className="dropzone-spark-1 absolute start-[18%] top-[24%] size-5 text-amber-500"
+                        aria-hidden="true"
+                    />
+                    <Sparkles
+                        className="dropzone-spark-2 absolute end-[20%] top-[28%] size-4 text-sky-500"
+                        aria-hidden="true"
+                    />
+                    <Sparkles
+                        className="dropzone-spark-3 absolute bottom-[26%] start-[26%] size-4 text-primary"
+                        aria-hidden="true"
+                    />
+                    <span className="dropzone-bounce inline-flex">
+                        <IconBadge icon={UploadCloud} tone="sky" size="md" />
+                    </span>
+                    <div className="space-y-0.5 text-center">
+                        <p className="text-base font-semibold text-foreground">
+                            {t('Drop it — I got it!', 'ولش کن اینجا، بقیش با من!')}
+                        </p>
+                        <p className="text-xs text-muted-foreground">
+                            {t(
+                                'Files & folders fly straight into your upload queue',
+                                'فایل‌ها و پوشه‌ها مستقیم می‌پرن توی صف آپلود',
+                            )}
+                        </p>
+                    </div>
                 </div>
             )}
             <Head title={t('Files — RoxiFile', 'فایل‌ها — RoxiFile')} />
@@ -2155,19 +2202,24 @@ function FileManager({
                                     type="button"
                                     size="sm"
                                     variant="default"
+                                    fx="upload"
                                     aria-label={t('Upload', 'بارگذاری')}
                                     title={t('Upload', 'بارگذاری')}
-                                    className="h-8 shrink-0 gap-1.5 rounded-lg px-2.5 shadow-2xs max-md:size-8 max-md:px-0 max-[360px]:size-7"
+                                    className="group/up h-8 shrink-0 gap-1.5 rounded-lg px-2.5 shadow-2xs max-md:size-8 max-md:px-0 max-[360px]:size-7"
                                     disabled={unavailable || !!action}
                                     onClick={() => window.dispatchEvent(new Event('roxifile:open-upload'))}
                                 >
-                                    <Upload className="size-3.5 shrink-0" aria-hidden="true" />
+                                    <Upload
+                                        className="size-3.5 shrink-0 transition-transform duration-200 group-hover/up:-translate-y-0.5"
+                                        aria-hidden="true"
+                                    />
                                     <span className="max-md:sr-only">{t('Upload', 'بارگذاری')}</span>
                                 </Button>
                                 <Button
                                     type="button"
                                     size="sm"
                                     variant="outline"
+                                    fx="pop"
                                     aria-label={label('create')}
                                     title={label('create')}
                                     className="h-8 shrink-0 gap-1.5 rounded-lg border-amber-500/30 bg-amber-500/[0.06] px-2.5 text-amber-700 hover:bg-amber-500/12 hover:text-amber-800 max-md:size-8 max-md:px-0 max-[360px]:size-7 dark:text-amber-300"
@@ -2188,6 +2240,7 @@ function FileManager({
                                 <IconButton
                                     label={label('copy')}
                                     icon={Copy}
+                                    fx="pop"
                                     className="max-[360px]:size-7"
                                     disabled={unavailable || !selection.length}
                                     onClick={() => bulk('copy')}
@@ -2195,6 +2248,7 @@ function FileManager({
                                 <IconButton
                                     label={label('move')}
                                     icon={FolderInput}
+                                    fx="pop"
                                     className="max-[360px]:size-7"
                                     disabled={unavailable || !selection.length}
                                     onClick={() => bulk('move')}
@@ -2202,6 +2256,7 @@ function FileManager({
                                 <IconButton
                                     label={label('rename')}
                                     icon={Pencil}
+                                    fx="pop"
                                     className="max-[360px]:size-7"
                                     disabled={unavailable || selection.length !== 1}
                                     onClick={() => begin({ kind: 'rename', item: selection[0] })}
@@ -2211,6 +2266,7 @@ function FileManager({
                         <IconButton
                             label={label(trash ? 'restore' : 'trash')}
                             icon={trash ? RotateCcw : Trash2}
+                            fx={trash ? 'refresh' : 'trash'}
                             className="max-[360px]:size-7"
                             disabled={unavailable || !selection.length}
                             onClick={() => bulk(trash ? 'restore' : 'trash')}
@@ -2219,6 +2275,7 @@ function FileManager({
                             <IconButton
                                 label={label('purge')}
                                 icon={Trash2}
+                                fx="trash"
                                 className="text-danger-text max-[360px]:size-7"
                                 disabled={unavailable || !selection.length}
                                 onClick={() => bulk('purge')}
@@ -2294,6 +2351,7 @@ function FileManager({
                             <IconButton
                                 label={t('Refresh', 'تازه‌سازی')}
                                 icon={RefreshCw}
+                                fx="refresh"
                                 className="max-[360px]:size-7"
                                 disabled={busy || !!action}
                                 onClick={refresh}
@@ -2504,19 +2562,6 @@ function FileManager({
                         </Breadcrumb>
                     )}
                 </header>
-                {error && (
-                    <p
-                        role="alert"
-                        className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-destructive/40 bg-destructive/5 p-3 text-sm text-danger-text"
-                    >
-                        {error}
-                        {!loading && !entries.length && !action && (
-                            <Button variant="outline" size="sm" disabled={busy} onClick={refresh}>
-                                {t('Refresh', 'تازه‌سازی')}
-                            </Button>
-                        )}
-                    </p>
-                )}
                 {clipboard && clipboard.items.length > 0 && !trash && !collection && (
                     <div
                         data-testid="catalog-clipboard-bar"
@@ -2612,11 +2657,6 @@ function FileManager({
                             {t('Cancel', 'لغو')}
                         </Button>
                     </div>
-                )}
-                {notice && (
-                    <p role="status" className="rounded-md border bg-muted/40 p-3 text-sm">
-                        {notice}
-                    </p>
                 )}
                 {
                     <div

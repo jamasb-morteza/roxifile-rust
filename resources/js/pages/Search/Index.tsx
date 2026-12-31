@@ -9,6 +9,7 @@ import { Sheet, SheetContent, SheetDescription, SheetFooter, SheetHeader, SheetT
 import { Skeleton } from '@/components/ui/skeleton';
 import { Switch } from '@/components/ui/switch';
 import { useLoadingIndicator } from '@/hooks/use-loading-indicator';
+import { useToastAlert } from '@/hooks/use-toast-feedback';
 import { toast } from '@ui-sdk/react/toast';
 import {
     Bookmark,
@@ -195,6 +196,35 @@ export default function Search() {
     const queryRef = useRef<HTMLInputElement>(null);
     const resultRef = useRef<HTMLUListElement>(null);
     const t = (en: string, fa: string) => (locale === 'fa' ? fa : en);
+    useToastAlert(savedError ? t('Saved view operation failed.', 'عملیات نمای ذخیره‌شده ناموفق بود.') : null, {
+        id: 'search-saved-error',
+        type: 'error',
+        action: {
+            label: t('Reload saved views', 'بارگذاری مجدد نماها'),
+            onAction: () => setSavedRevision((v) => v + 1),
+        },
+        onClear: () => setSavedError(false),
+    });
+    useToastAlert(savedNotice, {
+        id: 'search-saved-notice',
+        type: 'success',
+        onClear: () => setSavedNotice(''),
+    });
+    useToastAlert(
+        error ? t('Search failed or filters are invalid.', 'جست‌وجو ناموفق بود یا فیلتر نامعتبر است.') : null,
+        {
+            id: 'search-error',
+            type: 'error',
+            action: {
+                label: t('Retry', 'تلاش مجدد'),
+                onAction: () => {
+                    setBusy(true);
+                    setRevision((v) => v + 1);
+                },
+            },
+            onClear: () => setError(false),
+        },
+    );
     const isPhotoActive = isMimePreset(definition.conditions, 'image/');
     const isAudioActive = isMimePreset(definition.conditions, 'audio/');
     const activeFilterEntries = Object.entries(definition).filter(
@@ -1191,27 +1221,6 @@ export default function Search() {
                                 )}
                             </div>
                         </form>
-                        {savedError && (
-                            <div
-                                role="alert"
-                                className="flex flex-wrap items-center justify-between gap-2 text-sm text-danger-text"
-                            >
-                                {t('Saved view operation failed.', 'عملیات نمای ذخیره‌شده ناموفق بود.')}
-                                <Button
-                                    variant="outline"
-                                    size="sm"
-                                    disabled={saving || savedLoading}
-                                    onClick={() => setSavedRevision((v) => v + 1)}
-                                >
-                                    {t('Reload saved views', 'بارگذاری مجدد نماها')}
-                                </Button>
-                            </div>
-                        )}
-                        {savedNotice && (
-                            <p role="status" className="text-sm text-muted-foreground">
-                                {savedNotice}
-                            </p>
-                        )}
                         {showSavedLoading ? (
                             <div className="flex items-center gap-3 p-3">
                                 <Skeleton className="size-6" />

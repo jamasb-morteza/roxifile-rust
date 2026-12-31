@@ -1,5 +1,6 @@
 import { Link } from '@inertiajs/react';
 import { toast } from '@ui-sdk/react/toast';
+import { useToastAlert } from '@/hooks/use-toast-feedback';
 import { useCallback, useEffect, useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { ChoiceCard, ChoiceCardGroup } from '@/components/ui/choice-card';
@@ -70,6 +71,16 @@ export function StorageUsage() {
     const t = useAccountText();
     const [usage, setUsage] = useState<ReturnType<typeof parseStorageUsage> | null>(null);
     const [error, setError] = useState(false);
+    useToastAlert(
+        error
+            ? t('Storage usage is unavailable. Try refreshing.', 'اطلاعات مصرف در دسترس نیست؛ دوباره تازه‌سازی کنید.')
+            : null,
+        {
+            id: 'storage-usage-error',
+            type: 'error',
+            onClear: () => setError(false),
+        },
+    );
     const [loading, setLoading] = useState(true);
     const [revision, setRevision] = useState(0);
     const showLoading = useLoadingIndicator(loading && !usage);
@@ -132,17 +143,6 @@ export function StorageUsage() {
                         ))}
                     </div>
                 </div>
-            )}
-            {error && (
-                <p
-                    role="alert"
-                    className="rounded-xl border border-destructive/40 bg-destructive/10 p-3 text-sm text-danger-text"
-                >
-                    {t(
-                        'Storage usage is unavailable. Try refreshing.',
-                        'اطلاعات مصرف در دسترس نیست؛ دوباره تازه‌سازی کنید.',
-                    )}
-                </p>
             )}
             {!showLoading && usage && (
                 <div className="content-arrive space-y-4">

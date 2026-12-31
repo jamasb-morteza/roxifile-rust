@@ -1,5 +1,6 @@
 import { KeyRound, RefreshCw, ShieldAlert, Trash2 } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
+import { useToastAlert } from '@/hooks/use-toast-feedback';
 import { AccountField, useAccountText } from '@/components/account/AccountFields';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -52,6 +53,8 @@ export function DeviceKeysSection({ ownerId }: { ownerId?: string }) {
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState<string | null>(null);
     const [statusMessage, setStatusMessage] = useState<string | null>(null);
+    useToastAlert(error, { id: 'device-keys-error', type: 'error', onClear: () => setError(null) });
+    useToastAlert(statusMessage, { id: 'device-keys-status', type: 'success', onClear: () => setStatusMessage(null) });
     const [deviceName, setDeviceName] = useState('');
     const [confirmRevokeId, setConfirmRevokeId] = useState<string | null>(null);
     const [rotatingId, setRotatingId] = useState<string | null>(null);
@@ -222,20 +225,6 @@ export function DeviceKeysSection({ ownerId }: { ownerId?: string }) {
 
     return (
         <div className="space-y-5">
-            {statusMessage && (
-                <p role="status" className="rounded-md border bg-muted/50 p-3 text-sm">
-                    {statusMessage}
-                </p>
-            )}
-            {error && (
-                <p
-                    role="alert"
-                    className="rounded-md border border-destructive/40 bg-destructive/10 p-3 text-sm text-danger-text"
-                >
-                    {error}
-                </p>
-            )}
-
             {!cryptoSupported || !ownerId ? (
                 <div className="flex items-start gap-2.5 rounded-md border bg-muted/40 p-3 text-xs text-muted-foreground">
                     <ShieldAlert className="mt-0.5 size-4 shrink-0" aria-hidden="true" />

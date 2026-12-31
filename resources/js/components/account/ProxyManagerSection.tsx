@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
 import { useAccountText } from '@/components/account/AccountFields';
+import { useToastAlert } from '@/hooks/use-toast-feedback';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
@@ -94,6 +95,8 @@ export function ProxyManagerSection() {
     const [busy, setBusy] = useState(false);
     const [notice, setNotice] = useState<string | null>(null);
     const [error, setError] = useState<string | null>(null);
+    useToastAlert(notice, { id: 'proxy-notice', type: 'success', onClear: () => setNotice(null) });
+    useToastAlert(error, { id: 'proxy-error', type: 'error', onClear: () => setError(null) });
 
     const [editorOpen, setEditorOpen] = useState(false);
     const [deleteTarget, setDeleteTarget] = useState<ProxySummary | null>(null);
@@ -265,26 +268,7 @@ export function ProxyManagerSection() {
         }
     }
 
-    const feedback = (
-        <>
-            {notice && (
-                <p
-                    role="status"
-                    className="rounded-xl border border-emerald-500/25 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-800 dark:text-emerald-200"
-                >
-                    {notice}
-                </p>
-            )}
-            {error && (
-                <p
-                    role="alert"
-                    className="rounded-xl border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-danger-text"
-                >
-                    {error}
-                </p>
-            )}
-        </>
-    );
+    const feedback = null;
     return (
         <section className="space-y-4" aria-label={t('Proxy management', 'مدیریت پروکسی‌ها')}>
             <div className="flex flex-wrap items-center justify-between gap-3">

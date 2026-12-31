@@ -1,5 +1,6 @@
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
+import { useToastAlert } from '@/hooks/use-toast-feedback';
 import { type ComponentProps } from 'react';
 import { useLocale } from '../../lib/ui-preferences';
 import { localizeValidationMessage } from '../../lib/localized-errors';
@@ -33,12 +34,9 @@ const statuses: Record<string, string> = {
 
 export function AccountStatus({ status }: { status: unknown }) {
     const locale = useLocale();
-    if (typeof status !== 'string') return null;
-    return (
-        <p role="status" className="rounded-md border bg-muted/50 p-3 text-sm">
-            {locale === 'fa' ? (statuses[status] ?? status) : status}
-        </p>
-    );
+    const message = typeof status === 'string' ? (locale === 'fa' ? (statuses[status] ?? status) : status) : null;
+    useToastAlert(message, { id: 'account-status', type: 'success', duration: 5500 });
+    return null;
 }
 
 type FieldProps = ComponentProps<typeof Input> & {

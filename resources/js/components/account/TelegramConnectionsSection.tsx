@@ -1,5 +1,6 @@
 import { isRecipientDrive } from '@/components/transfers/upload-drive-options';
 import { toast } from '@ui-sdk/react/toast';
+import { useToastAlert } from '@/hooks/use-toast-feedback';
 import {
     Bookmark,
     Bot,
@@ -429,6 +430,12 @@ export function TelegramConnectionsSection({
     const [busyKey, setBusyKey] = useState<string | null>(null);
     const [statusMessage, setStatusMessage] = useState<string | null>(null);
     const [actionError, setActionError] = useState<string | null>(null);
+    useToastAlert(statusMessage, {
+        id: 'tg-connections-status',
+        type: 'success',
+        onClear: () => setStatusMessage(null),
+    });
+    useToastAlert(actionError, { id: 'tg-connections-error', type: 'error', onClear: () => setActionError(null) });
 
     const [showCreateForm, setShowCreateForm] = useState(
         () =>
@@ -2071,26 +2078,7 @@ export function TelegramConnectionsSection({
         );
     }
 
-    const feedback = (
-        <>
-            {statusMessage && (
-                <div
-                    role="status"
-                    className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-3.5 py-2.5 text-xs font-medium text-emerald-800 dark:text-emerald-200"
-                >
-                    {statusMessage}
-                </div>
-            )}
-            {actionError && (
-                <div
-                    role="alert"
-                    className="rounded-xl border border-destructive/40 bg-destructive/10 px-3.5 py-2.5 text-xs font-medium text-danger-text"
-                >
-                    {actionError}
-                </div>
-            )}
-        </>
-    );
+    const feedback = null;
 
     function renderConnectionDialog(connection: TelegramConnectionItem, view: ConnectionView) {
         if (view === 'details') {

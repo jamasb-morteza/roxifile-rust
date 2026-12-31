@@ -1,5 +1,6 @@
 import { Download, ShieldAlert } from 'lucide-react';
 import { useEffect, useState } from 'react';
+import { useToastAlert } from '@/hooks/use-toast-feedback';
 import { useAccountText } from '@/components/account/AccountFields';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -37,6 +38,7 @@ export function ManagedBackupExport() {
     const [data, setData] = useState<BackupExport | null>(null);
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState('');
+    useToastAlert(error, { id: 'managed-backup-error', type: 'error', onClear: () => setError('') });
 
     useEffect(() => {
         const controller = new AbortController();
@@ -129,11 +131,6 @@ export function ManagedBackupExport() {
                     {t(`${data.summary.vault_count} vaults`, `${data.summary.vault_count} Vault`)}
                 </Badge>
             </div>
-            {error && (
-                <p role="alert" className="text-xs text-destructive">
-                    {error}
-                </p>
-            )}
         </section>
     );
 }

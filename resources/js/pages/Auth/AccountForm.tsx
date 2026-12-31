@@ -24,6 +24,7 @@ import SocialAuthSection, { TelegramRecoveryPanel } from '@/components/account/S
 import { useLocale } from '../../lib/ui-preferences';
 import { localizeValidationMessage } from '../../lib/localized-errors';
 import PublicHeader from '@/components/account/PublicHeader';
+import { Toaster } from '@/components/ui/sonner';
 import { Head, Form, Link, router, usePage } from '@inertiajs/react';
 
 type Mode = 'login' | 'register' | 'forgot' | 'reset' | 'verify' | 'expired';
@@ -569,6 +570,7 @@ export default function AccountForm({
                     )}
                 </div>
             </main>
+            <Toaster />
         </div>
     );
 }

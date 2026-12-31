@@ -125,15 +125,62 @@ const server = createServer(async (req, res) => {
             send(res, 200, { id: '77' });
             return;
         }
-        if (path === '/files') {
+        if (path === '/account') {
+            const urlObj = new URL(req.url, 'http://127.0.0.1');
             const page = {
-                component: 'Files/Index',
-                props: { directory: null, trash: false, collection: null, errors: {} },
-                url: '/files',
+                component: 'Auth/AccountSettings',
+                props: {
+                    name: 'Fixture User',
+                    email: 'fixture@example.test',
+                    verified: true,
+                    session_inventory_supported: true,
+                    sessions: [],
+                    telegram_connections: [],
+                    owner_id: '9007199254740993',
+                    playbackOwner: '9007199254740993',
+                    errors: {},
+                },
+                url: urlObj.pathname + urlObj.search,
                 version: 'fixture',
                 clearHistory: false,
                 encryptHistory: false,
             };
+            if (req.headers['x-inertia']) {
+                send(res, 200, page, { 'X-Inertia': 'true', Vary: 'X-Inertia' });
+                return;
+            }
+            res.writeHead(200, { 'Content-Type': 'text/html' });
+            res.end(
+                '<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="csrf-token" content="fixture-token">' +
+                    app.css.map((c) => '<link rel="stylesheet" href="/build/' + c + '">').join('') +
+                    '<script type="module" src="/build/' +
+                    app.file +
+                    '"></script></head><body><script data-page="app" type="application/json">' +
+                    JSON.stringify(page) +
+                    '</script><div id="app"></div></body></html>',
+            );
+            return;
+        }
+        if (path === '/files') {
+            const urlObj = new URL(req.url, 'http://127.0.0.1');
+            const page = {
+                component: 'Files/Index',
+                props: {
+                    directory: null,
+                    trash: false,
+                    collection: null,
+                    playbackOwner: '9007199254740993',
+                    errors: {},
+                },
+                url: urlObj.pathname + urlObj.search,
+                version: 'fixture',
+                clearHistory: false,
+                encryptHistory: false,
+            };
+            if (req.headers['x-inertia']) {
+                send(res, 200, page, { 'X-Inertia': 'true', Vary: 'X-Inertia' });
+                return;
+            }
             res.writeHead(200, { 'Content-Type': 'text/html' });
             res.end(
                 '<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="csrf-token" content="fixture-token">' +
@@ -597,22 +644,13 @@ async function evaluate(expression) {
     return r.result.value;
 }
 async function notificationPreference(enabled) {
-    await evaluate(`document.querySelector('button[aria-label="Transfer settings"]').click()`);
-    await wait(`!!document.querySelector('[role="menuitem"]')`);
-    const action = enabled ? 'Enable browser notifications' : 'Disable browser notifications';
-    const selector =
-        `Array.from(document.querySelectorAll('[role="menuitem"]')).find(item=>item.textContent.trim()===` +
-        JSON.stringify(action) +
-        ')';
-    if (await evaluate('!!(' + selector + ')')) await evaluate(selector + '.click()');
-    else
-        await cdp('Input.dispatchKeyEvent', {
-            type: 'keyDown',
-            key: 'Escape',
-            code: 'Escape',
-            windowsVirtualKeyCode: 27,
-        });
-    await wait(`!document.querySelector('[role="menuitem"]')`);
+    const btnSel = `Array.from(document.querySelectorAll('[data-transfer-history-panel] button')).find(b => b.getAttribute('aria-pressed') !== null && (b.textContent.includes('Browser alerts') || b.textContent.includes('Alerts on') || b.textContent.includes('Alerts blocked')))`;
+    await wait(`Boolean(${btnSel})`);
+    const pressed = await evaluate(`${btnSel}.getAttribute('aria-pressed') === 'true'`);
+    if (pressed !== enabled) {
+        await evaluate(`${btnSel}.click()`);
+        await wait(`${btnSel}.getAttribute('aria-pressed') === ${JSON.stringify(String(enabled))}`);
+    }
 }
 async function wait(expression, attempts = 100) {
     for (let i = 0; i < attempts; i++) {
@@ -632,7 +670,7 @@ async function wait(expression, attempts = 100) {
     );
 }
 
-async function preparePage() {
+async function preparePage(startPath = '/files') {
     await cdp('Page.enable');
     await cdp('Runtime.enable');
     await cdp('Page.addScriptToEvaluateOnNewDocument', {
@@ -668,13 +706,16 @@ async function preparePage() {
             Object.defineProperty(document, 'hidden', { configurable: true, get: () => window.__docHidden ?? false });
         `,
     });
-    await cdp('Page.navigate', { url: base + '/files' });
+    await cdp('Page.navigate', { url: base + startPath });
 }
 try {
     await connectBrowser();
     await preparePage();
-    const aside = 'document.querySelector(' + JSON.stringify('aside[aria-label="Transfer manager"]') + ')';
+    const aside = 'document.querySelector("[data-transfer-history-panel]")';
+    const toastSel = 'document.querySelector("[data-transfer-toast]")';
     const uploadDialog = 'document.querySelector("[data-upload-dialog]")';
+    const openUploadBtn =
+        'Array.from(document.querySelectorAll("[data-transfer-history-panel] button")).find(b => b.textContent.includes("Upload files"))';
     const pickSelect = async (selector, value) => {
         await wait(`!!document.querySelector(${JSON.stringify(selector)})`);
         await evaluate(`document.querySelector(${JSON.stringify(selector)}).click()`);
@@ -685,11 +726,35 @@ try {
             `document.querySelector(${JSON.stringify(selector)})?.getAttribute("data-select-value") === ${JSON.stringify(String(value))}`,
         );
     };
-    await wait(aside + '!==null');
-    await evaluate(aside + '.querySelector("button").click()');
-    await evaluate(
-        `Array.from(document.querySelectorAll('button')).find(b => b.getAttribute('aria-label') === 'New upload').click()`,
+    await wait('document.querySelector("[data-transfer-engine]") !== null');
+    await wait(toastSel + ' !== null');
+    // Verify floating toast drag-and-drop repositioning and compact mode on /files.
+    const beforeRect = await evaluate(
+        `(() => { const r = ${toastSel}.getBoundingClientRect(); return { x: Math.round(r.left), y: Math.round(r.top) }; })()`,
     );
+    await evaluate(
+        `(() => {
+            const h = document.querySelector("[data-transfer-toast-handle]");
+            const r = h.getBoundingClientRect();
+            const sx = r.left + r.width / 2, sy = r.top + r.height / 2;
+            h.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 0, pointerId: 1, clientX: sx, clientY: sy }));
+            h.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, button: 0, pointerId: 1, clientX: sx - 180, clientY: sy - 140 }));
+            h.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, button: 0, pointerId: 1, clientX: sx - 180, clientY: sy - 140 }));
+        })()`,
+    );
+    const afterRect = await evaluate(
+        `(() => { const r = ${toastSel}.getBoundingClientRect(); return { x: Math.round(r.left), y: Math.round(r.top) }; })()`,
+    );
+    assert.ok(afterRect.x < beforeRect.x - 40 && afterRect.y < beforeRect.y - 40, 'toast dragged to new coordinates');
+    await evaluate('document.querySelector("[data-transfer-toast-compact-toggle]").click()');
+    await wait(`${toastSel}.getAttribute("data-transfer-toast-compact") === "true"`);
+    await evaluate('document.querySelector("[data-transfer-toast-handle]").click()');
+    await wait(`${toastSel}.getAttribute("data-transfer-toast-compact") === "false"`);
+    // Navigate via Inertia from toast History link into Settings -> History & reports.
+    await evaluate('document.querySelector("[data-transfer-toast-history-link]").click()');
+    await wait(aside + ' !== null');
+    assert.equal(await evaluate(toastSel), null, 'floating toast hides while viewing Settings -> History & reports');
+    await evaluate(`${openUploadBtn}.click()`);
     await wait(
         uploadDialog + '!==null && ' + uploadDialog + '.querySelector("[data-upload-connection-card=\\"42\\"]")!==null',
     );
@@ -723,10 +788,7 @@ try {
                 'const fileEntry={name:file.name,isFile:true,isDirectory:false,file:done=>done(file)};' +
                 'let reads=0;const folder={name:"album",isFile:false,isDirectory:true,createReader:()=>({readEntries:done=>done(reads++===0?[fileEntry]:[])})};' +
                 'Object.defineProperty(dt,"items",{value:[{kind:"file",getAsFile:()=>null,webkitGetAsEntry:()=>folder}]});' +
-                aside +
-                '.dispatchEvent(new DragEvent("dragover",{bubbles:true,cancelable:true,dataTransfer:dt}));' +
-                aside +
-                '.dispatchEvent(new DragEvent("drop",{bubbles:true,cancelable:true,dataTransfer:dt}));})()',
+                'window.dispatchEvent(new CustomEvent("roxifile:drop-files",{detail:{files:[{file,folders:["album"]}]}}));})()',
         );
     await wait('!' + uploadDialog + '.querySelector("input[type=file]").disabled');
     await evaluate(
@@ -886,7 +948,9 @@ try {
     assert.ok(transferDetails.includes(upload.meta['roxifile-fingerprint']));
     assert.ok(transferDetails.includes('77'));
     await evaluate(
-        'Array.from(document.querySelectorAll("button")).find(button=>button.getAttribute("aria-label")==="History").click()',
+        'Array.from(' +
+            aside +
+            '.querySelectorAll("nav button")).find(button=>button.textContent.trim()==="History").click()',
     );
     await wait(aside + '.innerText.includes("archive-older.bin")');
     await evaluate(
@@ -958,7 +1022,7 @@ try {
     await wait(
         'matchMedia("(prefers-color-scheme: dark)").matches && document.documentElement.classList.contains("dark")',
     );
-    const darkPanel = await evaluate('getComputedStyle(' + aside + ').backgroundColor');
+    const darkPanel = await evaluate('getComputedStyle(document.querySelector("main section")).backgroundColor');
     const darkCardBorder = await evaluate('getComputedStyle(' + aside + '.querySelector("article")).borderTopColor');
     const darkFailure = await evaluate(
         'getComputedStyle(Array.from(' +
@@ -969,7 +1033,7 @@ try {
     await wait(
         'matchMedia("(prefers-color-scheme: light)").matches && !document.documentElement.classList.contains("dark")',
     );
-    const lightPanel = await evaluate('getComputedStyle(' + aside + ').backgroundColor');
+    const lightPanel = await evaluate('getComputedStyle(document.querySelector("main section")).backgroundColor');
     const lightCardBorder = await evaluate('getComputedStyle(' + aside + '.querySelector("article")).borderTopColor');
     const lightFailure = await evaluate(
         'getComputedStyle(Array.from(' +
@@ -988,8 +1052,6 @@ try {
     await wait(aside + '.innerText.includes("Reselect exact source")');
     await cdp('Page.reload', { ignoreCache: true });
     await wait(aside + '!==null');
-    if (!(await evaluate(aside + '.querySelector("button").getAttribute("aria-expanded")==="true"')))
-        await evaluate(aside + '.querySelector("button").click()');
     await wait(aside + '.innerText.includes("Reselect exact source")');
     const reselect =
         'Array.from(' +
@@ -1008,10 +1070,8 @@ try {
     await rm(join(profile, 'DevToolsActivePort'), { force: true });
     await connectBrowser();
     assert.notEqual(child.pid, oldPid);
-    await preparePage();
+    await preparePage('/account?section=history');
     await wait(aside + '!==null');
-    if (!(await evaluate(aside + '.querySelector("button").getAttribute("aria-expanded")==="true"')))
-        await evaluate(aside + '.querySelector("button").click()');
     assert.equal(await evaluate('sessionStorage.getItem("roxifile.transfer-queue.v1:9007199254740993")'), null);
     assert.equal(creations, 1);
     const remoteReselect =
@@ -1219,12 +1279,7 @@ try {
     };
     await evaluate('window.dispatchEvent(new Event("roxifile:transfer-refresh"))');
     await evaluate(viewButton('Uploads') + '.click()');
-    await evaluate(
-        `(() => {
-            const btn = Array.from(document.querySelectorAll('button')).find(b => b.getAttribute('aria-label') === 'New upload');
-            if (btn) btn.click();
-        })()`,
-    );
+    await evaluate(`${openUploadBtn}.click()`);
     await wait(
         uploadDialog + '!==null && ' + uploadDialog + '.querySelector("[data-managed-drive-card=\\"98\\"]")!==null',
     );
@@ -1252,9 +1307,7 @@ try {
     assert.equal(managedCreatedHeaders?.['roxifile-managed-drive'], '98');
     assert.equal(managedCreatedHeaders?.['roxifile-telegram-session'], undefined);
     managedDriveOption = null;
-    await evaluate(
-        `Array.from(document.querySelectorAll('button')).find(b => b.getAttribute('aria-label') === 'New upload').click()`,
-    );
+    await evaluate(`${openUploadBtn}.click()`);
     await wait(uploadDialog + '!==null');
     await evaluate(
         '(()=>{const c=' + uploadDialog + '.querySelector("[data-managed-drive-card=\\"\\"]"); if (c) c.click();})()',
@@ -1319,9 +1372,13 @@ try {
     await evaluate(viewButton('All') + '.click()');
     await cdp('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
     await chooseLocale({ evaluate, wait }, 'fa');
-    await wait('document.querySelector("aside[dir=rtl]")!==null');
-    await inspectPersianFont({ cdp, evaluate }, '[data-transfer-slot] aside');
-    assert.ok(await evaluate('document.querySelector("aside[dir=rtl]").getBoundingClientRect().width <= innerWidth'));
+    await wait('document.querySelector("[data-transfer-history-panel][dir=rtl]")!==null');
+    await inspectPersianFont({ cdp, evaluate }, '[data-transfer-history-panel]');
+    assert.ok(
+        await evaluate(
+            'document.querySelector("[data-transfer-history-panel]").getBoundingClientRect().width <= innerWidth',
+        ),
+    );
     const mobileTransfer = join(tmpdir(), 'roxifile-transfer-ux07-rtl-mobile-' + process.pid + '.png');
     await writeFile(
         mobileTransfer,

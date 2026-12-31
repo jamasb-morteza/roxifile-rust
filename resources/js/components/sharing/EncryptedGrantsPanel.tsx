@@ -1,6 +1,7 @@
 import { Link } from '@inertiajs/react';
 import { KeyRound, LockKeyhole, ShieldAlert, Trash2, Upload } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
+import { useToastAlert } from '@/hooks/use-toast-feedback';
 import { useAccountText } from '@/components/account/AccountFields';
 import type { TrustedRecipientSummary } from '@/components/account/DeviceKeysSection';
 import { Badge } from '@/components/ui/badge';
@@ -93,6 +94,8 @@ export function EncryptedGrantsPanel({ ownerId, files }: { ownerId: string | nul
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState<string | null>(null);
     const [notice, setNotice] = useState<string | null>(null);
+    useToastAlert(error, { id: 'encrypted-grants-error', type: 'error', onClear: () => setError(null) });
+    useToastAlert(notice, { id: 'encrypted-grants-notice', type: 'success', onClear: () => setNotice(null) });
     const [formOpen, setFormOpen] = useState(false);
     const [confirmRevokeId, setConfirmRevokeId] = useState<string | null>(null);
 
@@ -402,17 +405,6 @@ export function EncryptedGrantsPanel({ ownerId, files }: { ownerId: string | nul
                     </Button>
                 </div>
             </div>
-
-            {error && (
-                <p role="alert" className="rounded-md border border-destructive/50 p-3 text-xs text-destructive">
-                    {error}
-                </p>
-            )}
-            {notice && (
-                <p role="status" className="rounded-md border bg-muted/50 p-3 text-xs">
-                    {notice}
-                </p>
-            )}
 
             {formOpen && (
                 <form

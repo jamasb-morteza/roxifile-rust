@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { useToastAlert } from '@/hooks/use-toast-feedback';
 import { useAccountText } from '@/components/account/AccountFields';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -31,6 +32,8 @@ export function TwoFactorSection({ onPendingChange }: { onPendingChange?: (pendi
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState<string | null>(null);
     const [notice, setNotice] = useState<string | null>(null);
+    useToastAlert(error, { id: 'two-factor-error', type: 'error', onClear: () => setError(null) });
+    useToastAlert(notice, { id: 'two-factor-notice', type: 'success', onClear: () => setNotice(null) });
 
     async function refreshStatus() {
         try {
@@ -145,17 +148,6 @@ export function TwoFactorSection({ onPendingChange }: { onPendingChange?: (pendi
                     </span>
                 )}
             </div>
-
-            {error && (
-                <p role="alert" className="text-sm text-danger-text">
-                    {error}
-                </p>
-            )}
-            {notice && (
-                <p role="status" className="text-sm text-muted-foreground">
-                    {notice}
-                </p>
-            )}
 
             {recoveryCodes && (
                 <div className="space-y-2 rounded-md border bg-muted/40 p-3">

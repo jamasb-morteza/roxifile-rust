@@ -1,4 +1,5 @@
 import { Head, router, usePage } from '@inertiajs/react';
+import { useToastAlert } from '@/hooks/use-toast-feedback';
 import {
     ArrowLeft,
     ChevronLeft,
@@ -163,6 +164,7 @@ export default function GalleryIndex() {
     const [albumsLoading, setAlbumsLoading] = useState(false);
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState<string | null>(null);
+    useToastAlert(error, { id: 'gallery-error', type: 'error', onClear: () => setError(null) });
     const [search, setSearch] = useState('');
     const [monthFilter, setMonthFilter] = useState(monthParam);
     const [viewerIndex, setViewerIndex] = useState<number | null>(null);
@@ -1451,15 +1453,6 @@ export default function GalleryIndex() {
                             {t('Clear', 'پاک کردن')}
                         </Button>
                     </div>
-                )}
-
-                {error && (
-                    <p
-                        role="alert"
-                        className="rounded-md border border-destructive/40 bg-destructive/10 p-3 text-sm text-danger-text"
-                    >
-                        {error}
-                    </p>
                 )}
 
                 {albumsView ? (

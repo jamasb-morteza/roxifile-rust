@@ -1,5 +1,6 @@
 import { Download, FileLock2, Lock, LockOpen, ShieldAlert, ShieldCheck } from 'lucide-react';
 import { useCallback, useEffect, useState, useSyncExternalStore } from 'react';
+import { useToastAlert } from '@/hooks/use-toast-feedback';
 import { AccountField, useAccountText } from '@/components/account/AccountFields';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -93,6 +94,8 @@ export function VaultSection({ ownerId }: { ownerId?: string }) {
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState<string | null>(null);
     const [message, setMessage] = useState<string | null>(null);
+    useToastAlert(error, { id: 'vault-error', type: 'error', onClear: () => setError(null) });
+    useToastAlert(message, { id: 'vault-message', type: 'success', onClear: () => setMessage(null) });
     const [password, setPassword] = useState('');
     const [newPassword, setNewPassword] = useState('');
     const [activeId, setActiveId] = useState<string | null>(null);
@@ -195,16 +198,6 @@ export function VaultSection({ ownerId }: { ownerId?: string }) {
                     'کلیدهای Vault فقط در همین مرورگر ساخته و استفاده می‌شوند. سرور فقط یک پوشش رمزشده را نگه می‌دارد و هرگز رمز Vault یا راز بازیابی را نمی‌بیند. اگر هر دو را از دست بدهید، فایل‌های رمزنگاری‌شده قابل بازیابی نیستند.',
                 )}
             </p>
-            {error && (
-                <p role="alert" className="rounded-md border border-destructive/50 p-3 text-sm text-destructive">
-                    {error}
-                </p>
-            )}
-            {message && (
-                <p role="status" className="rounded-md border bg-muted/50 p-3 text-sm">
-                    {message}
-                </p>
-            )}
             {loading && <p className="text-sm text-muted-foreground">{t('Loading…', 'در حال بارگذاری…')}</p>}
             {!loading && vaults.length === 0 && (
                 <p className="text-sm text-muted-foreground">

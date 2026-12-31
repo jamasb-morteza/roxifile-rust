@@ -1,5 +1,6 @@
 import { Check, Copy, RefreshCw, ShieldAlert, Trash2 } from 'lucide-react';
 import { useEffect, useId, useRef, useState } from 'react';
+import { useToastAlert } from '@/hooks/use-toast-feedback';
 import { useAccountText } from '@/components/account/AccountFields';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -77,6 +78,7 @@ export function ManagedChannelDrives() {
     const [copied, setCopied] = useState(false);
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState('');
+    useToastAlert(error, { id: 'managed-channels-error', type: 'error', onClear: () => setError('') });
     const [refresh, setRefresh] = useState(0);
     const generation = useRef(0);
 
@@ -330,12 +332,6 @@ export function ManagedChannelDrives() {
                     {t('.', ' استفاده کنید.')}
                 </span>
             </p>
-
-            {error && (
-                <p role="alert" className="text-sm text-destructive">
-                    {error}
-                </p>
-            )}
 
             {overview.paired && !overview.channel_drives_allowed && !challengePending && (
                 <p className="text-xs text-muted-foreground">

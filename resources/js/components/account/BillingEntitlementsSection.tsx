@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
+import { useToastAlert } from '@/hooks/use-toast-feedback';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
@@ -28,6 +29,7 @@ export function BillingEntitlementsSection() {
     const [busySku, setBusySku] = useState<string | null>(null);
     const [canceling, setCanceling] = useState(false);
     const [error, setError] = useState<string | null>(null);
+    useToastAlert(error, { id: 'billing-error', type: 'error', onClear: () => setError(null) });
 
     const load = useCallback(
         async (selectedMarket: BillingMarket) => {
@@ -179,12 +181,6 @@ export function BillingEntitlementsSection() {
                         )}
                     </p>
                 </div>
-            )}
-
-            {error && (
-                <p className="rounded-lg border border-destructive/30 bg-destructive/5 p-3 text-xs text-destructive">
-                    {error}
-                </p>
             )}
 
             {loading && !entitlements ? (

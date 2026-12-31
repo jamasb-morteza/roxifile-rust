@@ -1,5 +1,6 @@
 import { Head, Link, router, usePage } from '@inertiajs/react';
 import { toast } from '@ui-sdk/react/toast';
+import { useToastAlert } from '@/hooks/use-toast-feedback';
 import {
     ArrowRightLeft,
     CheckCircle2,
@@ -230,6 +231,11 @@ export default function StorageNetworkIndex({
     const [reenrollPassword, setReenrollPassword] = useState('');
 
     const [actionError, setActionError] = useState<string | null>(null);
+    useToastAlert(actionError, {
+        id: 'storage-network-error',
+        type: 'error',
+        onClear: () => setActionError(null),
+    });
     const [copiedValue, setCopiedValue] = useState<string | null>(null);
 
     const [rootFormDevice, setRootFormDevice] = useState<string | null>(null);
@@ -763,15 +769,6 @@ export default function StorageNetworkIndex({
                         {t('Refresh', 'تازه‌سازی')}
                     </Button>
                 </header>
-
-                {actionError && (
-                    <p
-                        role="alert"
-                        className="rounded-md border border-danger-text/30 bg-muted/40 p-3 text-sm text-danger-text"
-                    >
-                        {actionError}
-                    </p>
-                )}
 
                 <section
                     aria-label={t('Network summary', 'خلاصه وضعیت شبکه')}

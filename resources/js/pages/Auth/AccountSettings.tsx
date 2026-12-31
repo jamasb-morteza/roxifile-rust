@@ -9,7 +9,8 @@ import { BillingEntitlementsSection } from '@/components/account/BillingEntitlem
 import { TelegramConnectionsSection } from '@/components/account/TelegramConnectionsSection';
 import { ProxyManagerSection } from '@/components/account/ProxyManagerSection';
 import { TwoFactorSection } from '@/components/account/TwoFactorSection';
-import { SlidersHorizontal, Database, Fingerprint, Waypoints } from 'lucide-react';
+import { TransferHistoryMount } from '@/components/transfers/TransferHistoryContext';
+import { SlidersHorizontal, Database, Download, Fingerprint, History, Waypoints } from 'lucide-react';
 import { Avatar, AvatarFallback } from '@/components/ui/avatar';
 import { Badge } from '@/components/ui/badge';
 import { Button, buttonVariants } from '@/components/ui/button';
@@ -29,7 +30,7 @@ import {
     UserRound,
     HardDrive,
 } from 'lucide-react';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useLocale } from '../../lib/ui-preferences';
 import { useNavigationGuard } from '../../layouts/navigation-guard';
 
@@ -70,7 +71,7 @@ interface Props {
     telegram_code_enabled?: boolean;
     owner_id?: string;
 }
-type Section = 'profile' | 'security' | 'connections' | 'proxies' | 'encryption' | 'storage';
+type Section = 'profile' | 'security' | 'connections' | 'proxies' | 'encryption' | 'storage' | 'history';
 type SecurityTab = 'password' | 'two_factor' | 'confirmation' | 'sessions' | 'activity' | 'consent';
 type EncryptionTab = 'device_keys' | 'vault';
 type StorageTab = 'usage' | 'plan' | 'advanced';
@@ -82,8 +83,13 @@ function resolveInitialNavigation(url: string): {
     storageTab: StorageTab;
 } {
     const query = new URLSearchParams(url.split('#')[0].split('?')[1]);
-    const raw = query.get('section') ?? (query.get('tab') === 'telegram' ? 'connections' : 'profile');
+    const raw =
+        query.get('section') ?? (query.get('tab') === 'telegram' ? 'connections' : (query.get('tab') ?? 'profile'));
     switch (raw) {
+        case 'history':
+        case 'reports':
+        case 'transfers':
+            return { section: 'history', securityTab: 'password', encryptionTab: 'device_keys', storageTab: 'usage' };
         case 'password':
             return { section: 'security', securityTab: 'password', encryptionTab: 'device_keys', storageTab: 'usage' };
         case 'two_factor':
@@ -169,6 +175,15 @@ export default function AccountSettings({
     const [encryptionTab, setEncryptionTab] = useState<EncryptionTab>(initialNav.encryptionTab);
     const [storageTab, setStorageTab] = useState<StorageTab>(initialNav.storageTab);
     const [pending, setPending] = useState(false);
+    useEffect(() => {
+        const query = new URLSearchParams(url.split('#')[0].split('?')[1]);
+        if (!query.has('section') && !query.has('tab')) return;
+        const resolved = resolveInitialNavigation(url);
+        setSection(resolved.section);
+        setSecurityTab(resolved.securityTab);
+        setEncryptionTab(resolved.encryptionTab);
+        setStorageTab(resolved.storageTab);
+    }, [url]);
     useNavigationGuard(pending);
     const lifecycle = { onStart: () => setPending(true), onFinish: () => setPending(false) };
     const sections = [
@@ -230,6 +245,16 @@ export default function AccountSettings({
             description: t(
                 'Storage quota, color palette, display mode, language and offline cache.',
                 'سهمیه فضا، پالت رنگی، حالت نمایش، زبان و تنظیمات آفلاین.',
+            ),
+        },
+        {
+            id: 'history',
+            title: t('History & reports', 'تاریخچه و گزارشات'),
+            icon: History,
+            tone: 'teal' as IconTone,
+            description: t(
+                'Live upload queue, download cache, completed transfer history and activity reports.',
+                'صف زنده آپلودها، کش دانلود، تاریخچه انتقال‌های تکمیل‌شده و گزارش وضعیت.',
             ),
         },
     ] as const;
@@ -707,6 +732,41 @@ export default function AccountSettings({
                                 />
                             )}
                             {section === 'proxies' && <ProxyManagerSection />}
+                            {section === 'history' && (
+                                <div className="space-y-4">
+                                    <TransferHistoryMount />
+                                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border/75 bg-muted/20 p-3 text-xs">
+                                        <span className="text-muted-foreground">
+                                            {t(
+                                                'Looking for security events, active shares, or a full JSON export?',
+                                                'دنبال رویدادهای امنیتی، اشتراک‌های فعال یا خروجی کامل JSON هستید؟',
+                                            )}
+                                        </span>
+                                        <div className="flex flex-wrap items-center gap-2">
+                                            <Button
+                                                type="button"
+                                                size="sm"
+                                                variant="outline"
+                                                fx="pop"
+                                                onClick={() => {
+                                                    setSection('security');
+                                                    setSecurityTab('activity');
+                                                }}
+                                            >
+                                                <Activity className="size-3.5" aria-hidden="true" />
+                                                {t('Security & activity', 'امنیت و فعالیت')}
+                                            </Button>
+                                            <a
+                                                href="/account/data-export?download=1"
+                                                className={buttonVariants({ variant: 'outline', size: 'sm' })}
+                                            >
+                                                <Download className="size-3.5" aria-hidden="true" />
+                                                {t('Export JSON', 'خروجی JSON')}
+                                            </a>
+                                        </div>
+                                    </div>
+                                </div>
+                            )}
                         </div>
                     </section>
                 </div>

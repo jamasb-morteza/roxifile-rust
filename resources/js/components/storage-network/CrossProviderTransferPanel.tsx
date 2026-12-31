@@ -1,5 +1,6 @@
 import { ArrowRightLeft, CheckCircle2, RefreshCw, ShieldCheck, XCircle } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { useToastAlert } from '@/hooks/use-toast-feedback';
 import { useAccountText } from '@/components/account/AccountFields';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -131,6 +132,12 @@ export function CrossProviderTransferPanel({ s3Count, deviceCount }: Props) {
     const [busyKey, setBusyKey] = useState<string | null>(null);
     const [errorText, setErrorText] = useState<string | null>(null);
     const [refreshError, setRefreshError] = useState<string | null>(null);
+    useToastAlert(errorText, { id: 'cross-transfer-error', type: 'error', onClear: () => setErrorText(null) });
+    useToastAlert(refreshError, {
+        id: 'cross-transfer-refresh-error',
+        type: 'warning',
+        onClear: () => setRefreshError(null),
+    });
 
     const [routeMode, setRouteMode] = useState<TransferRoute>('telegram_to_mesh');
     const [operation, setOperation] = useState<'copy' | 'move' | 'migrate'>('copy');
@@ -708,12 +715,6 @@ export function CrossProviderTransferPanel({ s3Count, deviceCount }: Props) {
                                   'The Linux Mesh agent copies through the server when the folder is online. The source is kept.',
                                   'عامل لینوکس Mesh پس از اتصال پوشه، فایل را از طریق سرور کپی می‌کند. فایل مبدأ باقی می‌ماند.',
                               )}
-                    </p>
-                )}
-                {errorText && <p className="text-xs text-destructive">{errorText}</p>}
-                {refreshError && (
-                    <p role="status" className="text-xs text-destructive">
-                        {refreshError}
                     </p>
                 )}
 

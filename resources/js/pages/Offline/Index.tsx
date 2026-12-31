@@ -2,6 +2,7 @@ import { Head, Link } from '@inertiajs/react';
 import { Download, Eye, HardDriveDownload, Search, Settings, ShieldCheck, Trash2, WifiOff } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { toast } from '@ui-sdk/react/toast';
+import { useToastAlert } from '@/hooks/use-toast-feedback';
 import CatalogIcon from '@/components/file-manager/CatalogIcon';
 import { OfflineFilePreviewModal } from '@/components/file-manager/OfflineFilePreviewModal';
 import { Button } from '@/components/ui/button';
@@ -66,6 +67,7 @@ export default function OfflineIndex({
     const [activeDriver, setActiveDriver] = useState<OfflineDriverId | null>(null);
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState('');
+    useToastAlert(error, { id: 'offline-error', type: 'error', onClear: () => setError('') });
     const [query, setQuery] = useState('');
     const [busyKey, setBusyKey] = useState<string | null>(null);
     const [clearOpen, setClearOpen] = useState(false);
@@ -327,13 +329,6 @@ export default function OfflineIndex({
                     <div className="flex items-center justify-center gap-2 rounded-2xl border border-border/75 bg-card p-8 text-xs text-muted-foreground">
                         <Spinner className="size-4 text-primary" aria-hidden="true" />
                         <span>{t('Loading offline files…', 'در حال خواندن فایل‌های آفلاین…')}</span>
-                    </div>
-                ) : error ? (
-                    <div
-                        role="alert"
-                        className="rounded-2xl border border-destructive/40 bg-destructive/10 p-4 text-xs text-danger-text"
-                    >
-                        {error}
                     </div>
                 ) : files.length === 0 ? (
                     <div className="flex flex-col items-center justify-center gap-3 rounded-2xl border border-border/75 bg-card p-8 text-center">

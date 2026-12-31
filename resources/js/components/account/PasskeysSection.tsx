@@ -1,6 +1,7 @@
 import { router } from '@inertiajs/react';
 import { Fingerprint, KeyRound, Trash2 } from 'lucide-react';
 import { useEffect, useState } from 'react';
+import { useToastAlert } from '@/hooks/use-toast-feedback';
 import { useAccountText } from '@/components/account/AccountFields';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -61,6 +62,8 @@ export function PasskeysSection({ onPendingChange }: { onPendingChange?: (pendin
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState<string | null>(null);
     const [notice, setNotice] = useState<string | null>(null);
+    useToastAlert(error, { id: 'passkeys-error', type: 'error', onClear: () => setError(null) });
+    useToastAlert(notice, { id: 'passkeys-notice', type: 'success', onClear: () => setNotice(null) });
 
     const webauthnAvailable = typeof window !== 'undefined' && typeof navigator?.credentials?.create === 'function';
 
@@ -180,17 +183,6 @@ export function PasskeysSection({ onPendingChange }: { onPendingChange?: (pendin
                 </span>
                 <Badge variant="outline">{items.length}</Badge>
             </div>
-
-            {error && (
-                <p role="alert" className="text-sm text-danger-text">
-                    {error}
-                </p>
-            )}
-            {notice && (
-                <p role="status" className="text-sm text-muted-foreground">
-                    {notice}
-                </p>
-            )}
 
             <form onSubmit={handleRegister} className="grid max-w-lg gap-3 sm:grid-cols-2">
                 <div className="space-y-1.5">
