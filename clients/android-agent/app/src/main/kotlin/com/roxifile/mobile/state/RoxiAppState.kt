@@ -174,6 +174,8 @@ data class BillingUiState(
         crossDeviceSync = false,
         managedWanMeshRelay = false,
         workspacesRbacAndEncrypted = false,
+        hostedAiAndMcp = false,
+        gatesEnforced = false,
         zeroPrivacyPenaltyGuaranteed = true,
         updatedAtUnix = 0L,
     ),

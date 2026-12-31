@@ -169,6 +169,18 @@ export function BillingEntitlementsSection() {
                 </p>
             </div>
 
+            {entitlements && (entitlements.free_launch_mode ?? !entitlements.gates_enforced) && (
+                <div className="flex flex-wrap items-center gap-2 rounded-xl border border-border/80 bg-muted/40 p-3 text-xs text-foreground">
+                    <Badge variant="secondary">{t('Free Launch Mode', 'حالت انتشار رایگان')}</Badge>
+                    <p className="text-muted-foreground">
+                        {t(
+                            'All cloud, sync, sharing, and Pro features are currently unlocked for everyone while payment gateways are not configured.',
+                            'تا زمان فعال‌سازی درگاه‌های پرداخت، همهٔ امکانات ابری، همگام‌سازی، اشتراک‌گذاری و حرفه‌ای برای همه باز و رایگان است.',
+                        )}
+                    </p>
+                </div>
+            )}
+
             {error && (
                 <p className="rounded-lg border border-destructive/30 bg-destructive/5 p-3 text-xs text-destructive">
                     {error}

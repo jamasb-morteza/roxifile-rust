@@ -67,6 +67,8 @@ pub struct ActiveAddonSummary {
 #[derive(Debug, Clone, Serialize)]
 pub struct EffectiveEntitlementsResponse {
     pub effective_tier: PlanTier,
+    pub gates_enforced: bool,
+    pub free_launch_mode: bool,
     pub limits: EffectiveUserLimits,
     pub capabilities: EntitlementCapabilities,
     pub subscription: Option<ActiveSubscriptionSummary>,

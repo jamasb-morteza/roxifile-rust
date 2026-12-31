@@ -181,6 +181,7 @@ pub async fn index_files(user: &User, input: IndexFilesInput) -> laravel::Result
     let owner = identity::owner(user)?;
     let prefs = require_ai_opt_in(user).await?;
     let excerpt = sanitize_text_excerpt(input.text_excerpt.as_deref())?;
+    identity::require_hosted_ai_or_consume_credit(owner, "ai_index").await?;
 
     if let Some(file_id) = input.file_id {
         if file_id <= 0 {
@@ -322,6 +323,7 @@ pub async fn semantic_search(
     let owner = identity::owner(user)?;
     let prefs = require_ai_opt_in(user).await?;
     let query = validate_search_query(raw_query)?;
+    identity::require_hosted_ai_or_consume_credit(owner, "ai_semantic_search").await?;
     let take = usize::try_from(limit.unwrap_or(20).clamp(1, 50)).unwrap_or(20);
 
     let query_keywords: BTreeSet<String> = ai_service::extract_keywords(&query, None, None, "")
@@ -435,6 +437,7 @@ pub async fn auto_tag_files(user: &User, input: AutoTagInput) -> laravel::Result
     if filter_ids.len() > 50 {
         return Err(laravel::abort_with(422, "At most 50 files can be auto-tagged at once."));
     }
+    identity::require_hosted_ai_or_consume_credit(owner, "ai_auto_tag").await?;
 
     let mut skipped_encrypted = count_active_encrypted_files(user).await?;
     let rows = if filter_ids.is_empty() {
@@ -824,6 +827,7 @@ pub async fn apply_smart_organization(user: &User, file_ids: Vec<i64>) -> larave
             return Err(laravel::abort_with(422, "Invalid file identifier."));
         }
     }
+    identity::require_hosted_ai_or_consume_credit(owner, "ai_smart_org").await?;
 
     let (items, skipped_encrypted) = compute_org_plan(user, owner, Some(&file_ids)).await?;
     if items.is_empty() {
@@ -896,6 +900,7 @@ pub async fn apply_smart_organization(user: &User, file_ids: Vec<i64>) -> larave
 pub async fn synthesize_tts(user: &User, input: TtsInput) -> laravel::Result<TtsSynthesisOutput> {
     let owner = identity::owner(user)?;
     let (text, voice, rate) = validate_tts_input(input)?;
+    identity::require_hosted_ai_or_consume_credit(owner, "ai_tts").await?;
 
     let now_epoch = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)

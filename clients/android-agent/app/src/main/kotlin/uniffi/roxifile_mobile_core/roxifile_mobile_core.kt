@@ -735,6 +735,8 @@ internal object IntegrityCheckingUniffiLib {
     internal fun ensureInitialized() = Unit
     external fun uniffi_roxifile_mobile_core_checksum_func_build_channel_reference_uri(
     ): Int
+    external fun uniffi_roxifile_mobile_core_checksum_func_evaluate_mobile_feature_gate(
+    ): Int
     external fun uniffi_roxifile_mobile_core_checksum_func_lan_detect_ip_hint(
     ): Int
     external fun uniffi_roxifile_mobile_core_checksum_func_lan_send_file_direct(
@@ -1010,6 +1012,8 @@ internal object UniffiLib {
     ): Unit
     external fun uniffi_roxifile_mobile_core_fn_func_build_channel_reference_uri(`peer`: RustBuffer.ByValue,`messageId`: Long,`title`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
+    external fun uniffi_roxifile_mobile_core_fn_func_evaluate_mobile_feature_gate(`entitlements`: RustBuffer.ByValue,`feature`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
     external fun uniffi_roxifile_mobile_core_fn_func_lan_detect_ip_hint(uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
     external fun uniffi_roxifile_mobile_core_fn_func_lan_send_file_direct(`peerAddr`: RustBuffer.ByValue,`transferId`: Long,`ticketSecret`: RustBuffer.ByValue,`sourceDir`: RustBuffer.ByValue,`sourceRelPath`: RustBuffer.ByValue,`destRelPath`: RustBuffer.ByValue,`expectedSha256`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
@@ -1166,6 +1170,9 @@ private fun uniffiCheckContractApiVersion(lib: IntegrityCheckingUniffiLib) {
 @Suppress("UNUSED_PARAMETER")
 private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_roxifile_mobile_core_checksum_func_build_channel_reference_uri() and 0xFFFF) != 34568) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_roxifile_mobile_core_checksum_func_evaluate_mobile_feature_gate() and 0xFFFF) != 8793) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_roxifile_mobile_core_checksum_func_lan_detect_ip_hint() and 0xFFFF) != 5850) {
@@ -3154,6 +3161,10 @@ data class FfiBillingEntitlements (
     , 
     var `workspacesRbacAndEncrypted`: kotlin.Boolean
     , 
+    var `hostedAiAndMcp`: kotlin.Boolean
+    , 
+    var `gatesEnforced`: kotlin.Boolean
+    , 
     var `zeroPrivacyPenaltyGuaranteed`: kotlin.Boolean
     , 
     var `updatedAtUnix`: kotlin.Long
@@ -3183,6 +3194,8 @@ public object FfiConverterTypeFfiBillingEntitlements: FfiConverterRustBuffer<Ffi
             FfiConverterBoolean.read(buf),
             FfiConverterBoolean.read(buf),
             FfiConverterBoolean.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterBoolean.read(buf),
             FfiConverterLong.read(buf),
         )
     }
@@ -3197,6 +3210,8 @@ public object FfiConverterTypeFfiBillingEntitlements: FfiConverterRustBuffer<Ffi
             FfiConverterBoolean.allocationSize(value.`crossDeviceSync`) +
             FfiConverterBoolean.allocationSize(value.`managedWanMeshRelay`) +
             FfiConverterBoolean.allocationSize(value.`workspacesRbacAndEncrypted`) +
+            FfiConverterBoolean.allocationSize(value.`hostedAiAndMcp`) +
+            FfiConverterBoolean.allocationSize(value.`gatesEnforced`) +
             FfiConverterBoolean.allocationSize(value.`zeroPrivacyPenaltyGuaranteed`) +
             FfiConverterLong.allocationSize(value.`updatedAtUnix`)
     )
@@ -3211,6 +3226,8 @@ public object FfiConverterTypeFfiBillingEntitlements: FfiConverterRustBuffer<Ffi
             FfiConverterBoolean.write(value.`crossDeviceSync`, buf)
             FfiConverterBoolean.write(value.`managedWanMeshRelay`, buf)
             FfiConverterBoolean.write(value.`workspacesRbacAndEncrypted`, buf)
+            FfiConverterBoolean.write(value.`hostedAiAndMcp`, buf)
+            FfiConverterBoolean.write(value.`gatesEnforced`, buf)
             FfiConverterBoolean.write(value.`zeroPrivacyPenaltyGuaranteed`, buf)
             FfiConverterLong.write(value.`updatedAtUnix`, buf)
     }
@@ -3589,6 +3606,59 @@ public object FfiConverterTypeFfiEncryptedFile: FfiConverterRustBuffer<FfiEncryp
             FfiConverterByteArray.write(value.`header`, buf)
             FfiConverterByteArray.write(value.`ciphertext`, buf)
             FfiConverterString.write(value.`expectedSha256`, buf)
+    }
+}
+
+
+
+data class FfiFeatureGateDecision (
+    var `feature`: kotlin.String
+    , 
+    var `allowed`: kotlin.Boolean
+    , 
+    var `enforced`: kotlin.Boolean
+    , 
+    var `requiredTier`: kotlin.String
+    , 
+    var `reasonCode`: kotlin.String
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeFfiFeatureGateDecision: FfiConverterRustBuffer<FfiFeatureGateDecision> {
+    override fun read(buf: ByteBuffer): FfiFeatureGateDecision {
+        return FfiFeatureGateDecision(
+            FfiConverterString.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: FfiFeatureGateDecision) = (
+            FfiConverterString.allocationSize(value.`feature`) +
+            FfiConverterBoolean.allocationSize(value.`allowed`) +
+            FfiConverterBoolean.allocationSize(value.`enforced`) +
+            FfiConverterString.allocationSize(value.`requiredTier`) +
+            FfiConverterString.allocationSize(value.`reasonCode`)
+    )
+
+    override fun write(value: FfiFeatureGateDecision, buf: ByteBuffer) {
+            FfiConverterString.write(value.`feature`, buf)
+            FfiConverterBoolean.write(value.`allowed`, buf)
+            FfiConverterBoolean.write(value.`enforced`, buf)
+            FfiConverterString.write(value.`requiredTier`, buf)
+            FfiConverterString.write(value.`reasonCode`, buf)
     }
 }
 
@@ -6138,6 +6208,19 @@ public object FfiConverterSequenceTypeFfiSharePathOption: FfiConverterRustBuffer
         FfiConverterString.lower(`peer`),
         FfiConverterLong.lower(`messageId`),
         FfiConverterOptionalString.lower(`title`),_status)
+}
+    )
+    }
+    
+
+    @Throws(FfiException::class) fun `evaluateMobileFeatureGate`(`entitlements`: FfiBillingEntitlements, `feature`: kotlin.String): FfiFeatureGateDecision {
+            return FfiConverterTypeFfiFeatureGateDecision.lift(
+    uniffiRustCallWithError(FfiException) { _status ->
+    UniffiLib.uniffi_roxifile_mobile_core_fn_func_evaluate_mobile_feature_gate(
+    
+        
+        FfiConverterTypeFfiBillingEntitlements.lower(`entitlements`),
+        FfiConverterString.lower(`feature`),_status)
 }
     )
     }

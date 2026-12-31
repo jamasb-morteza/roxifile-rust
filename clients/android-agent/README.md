@@ -66,6 +66,10 @@ This Android project pairs a native **Kotlin + Jetpack Compose + Material 3 + Me
     `international`) rail rules. Entitlement snapshots are cached locally in SQLite
     (`billing_entitlement_cache`) for offline display and cleared on non-destructive Mode B
     disconnect. See the [API contract](../../docs/API.md#entitlements--dual-market-billing-roxi-mobile15).
+    `ROXI-MOBILE.16` extends the cached entitlement schema additively (`hosted_ai_and_mcp`,
+    `gates_enforced`), exports `evaluate_mobile_feature_gate` over UniFFI (`roxifile_mobile_core.kt`
+    `230K`), and surfaces a **Free Launch Mode** badge in `SettingsScreen` whenever
+    `gates_enforced` is `false`.
 
 ## Building APKs & Running Tests
 

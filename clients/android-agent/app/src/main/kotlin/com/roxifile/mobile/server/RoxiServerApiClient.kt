@@ -923,6 +923,8 @@ object RoxiServerApiClient {
         val addonsArr = obj.optJSONArray("active_addons") ?: JSONArray()
         return BillingEntitlementsResponse(
             effectiveTier = obj.optString("effective_tier", "free"),
+            gatesEnforced = obj.optBoolean("gates_enforced", false),
+            freeLaunchMode = obj.optBoolean("free_launch_mode", !obj.optBoolean("gates_enforced", false)),
             capabilities = BillingCapabilitiesModel(
                 planTier = c.optString("plan_tier", "free"),
                 localTelegramDrivesUnlimited = c.optBoolean("local_telegram_drives_unlimited", true),

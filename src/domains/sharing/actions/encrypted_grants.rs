@@ -53,6 +53,7 @@ pub async fn create_encrypted_grant(
         return Err(laravel::abort_with(422, "Cannot issue an encrypted grant to yourself."));
     }
     let clean_fp = validate_encrypted_grant(&input)?;
+    identity::require_feature_gate(owner, roxifile_core::billing::GatedFeature::AlwaysOnShareBridge).await?;
     let recipient_uid = u64::try_from(input.recipient_user_id)
         .map_err(|_| laravel::abort_with(422, "Invalid recipient user identifier."))?;
     let wrapped_value = serde_json::to_value(&input.wrapped_key_envelope)?;

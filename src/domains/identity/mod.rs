@@ -5,7 +5,10 @@ pub mod jobs;
 pub mod models;
 pub(crate) mod services;
 
-pub use actions::billing::{consume_ai_credits, effective_entitlements};
+pub use actions::billing::{
+    billing_gates_enforced, consume_ai_credits, effective_entitlements, require_feature_gate,
+    require_hosted_ai_or_consume_credit, require_share_link_entitlement, require_workspace_entitlement,
+};
 pub use actions::owner::owner;
 pub(crate) use actions::plans::{effective_limits, user_limits_and_usage};
 pub use actions::system_messaging;

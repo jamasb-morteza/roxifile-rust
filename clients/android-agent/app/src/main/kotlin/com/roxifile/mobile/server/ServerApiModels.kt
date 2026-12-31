@@ -297,6 +297,8 @@ data class BillingSubscriptionModel(
 
 data class BillingEntitlementsResponse(
     val effectiveTier: String,
+    val gatesEnforced: Boolean = false,
+    val freeLaunchMode: Boolean = true,
     val capabilities: BillingCapabilitiesModel,
     val subscription: BillingSubscriptionModel?,
     val activeAddonsCount: Int,

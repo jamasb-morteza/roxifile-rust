@@ -324,6 +324,9 @@ interface AppStrings {
     val billingZeroPrivacyNote: String
     val billingStandaloneNote: String
     val billingAwaitingPspBadge: String
+    val billingFreeLaunchBadge: String
+    val billingFreeLaunchNote: String
+    val billingGatesEnforcedNote: String
 
     // Four-Path Sharing Delivery, Mode B Sharing/Workspaces, Discover & Sync (ROXI-MOBILE.11-.13)
     val shareSheetTitle: String
@@ -726,6 +729,9 @@ object EnStrings : AppStrings {
     override val billingZeroPrivacyNote = "Core local Telegram drives, on-device music player, ROXIF001 Vault, and LAN Mesh P2P stay free with zero privacy penalty."
     override val billingStandaloneNote = "Standalone Free mode — connect an optional server in Mode B to sync Plus/Pro, Workspaces, S3 Edge packs, or AI credits."
     override val billingAwaitingPspBadge = "Gateway pending setup"
+    override val billingFreeLaunchBadge = "Free Launch Mode"
+    override val billingFreeLaunchNote = "Free Launch Mode: all cloud & Pro features are currently unlocked."
+    override val billingGatesEnforcedNote = "Plan limits apply to paid cloud features; local drives & privacy rights remain free."
 
     override val shareSheetTitle = "Share Delivery"
     override val shareSheetSubtitle = "Choose the best delivery path without forcing central server payload relay."
@@ -1125,6 +1131,9 @@ object FaStrings : AppStrings {
     override val billingZeroPrivacyNote = "درایوهای محلی تلگرام، پخش‌کننده موسیقی، خزانه ROXIF001 و انتقال LAN Mesh بدون هیچ جریمهٔ حریم خصوصی رایگان می‌مانند."
     override val billingStandaloneNote = "حالت مستقل رایگان — برای همگام‌سازی Plus/Pro، فضاهای کاری، بسته‌های S3 Edge یا اعتبار هوش مصنوعی می‌توانید به سرور متصل شوید."
     override val billingAwaitingPspBadge = "در انتظار تنظیم درگاه"
+    override val billingFreeLaunchBadge = "حالت انتشار رایگان"
+    override val billingFreeLaunchNote = "حالت انتشار رایگان: در حال حاضر همهٔ امکانات ابری و حرفه‌ای رایگان و فعال هستند."
+    override val billingGatesEnforcedNote = "محدودیت پلن روی امکانات ابری اعمال می‌شود؛ درایوهای محلی و حقوق حریم خصوصی رایگان می‌مانند."
 
     override val shareSheetTitle = "ارسال و اشتراک‌گذاری"
     override val shareSheetSubtitle = "بهترین مسیر انتقال را بدون تحمیل مصرف پهنای باند سرور انتخاب کنید."

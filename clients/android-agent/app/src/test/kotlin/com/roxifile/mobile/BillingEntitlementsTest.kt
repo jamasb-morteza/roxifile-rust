@@ -48,6 +48,8 @@ class BillingEntitlementsTest {
                     crossDeviceSync = true,
                     managedWanMeshRelay = true,
                     workspacesRbacAndEncrypted = false,
+                    hostedAiAndMcp = true,
+                    gatesEnforced = true,
                     zeroPrivacyPenaltyGuaranteed = true,
                     updatedAtUnix = 1700000000L,
                 ),
@@ -57,12 +59,33 @@ class BillingEntitlementsTest {
             assertEquals("plus_pro", loaded.planTier)
             assertEquals(500L, loaded.aiCreditsBalance)
             assertTrue(loaded.musicProFeatures)
+            assertTrue(loaded.hostedAiAndMcp)
+            assertTrue(loaded.gatesEnforced)
+
+            val freeLaunchGate = gw.evaluateFeatureGate(initial, "music_pro_features")
+            assertTrue(freeLaunchGate.allowed)
+            assertFalse(freeLaunchGate.enforced)
+            assertEquals("free_launch_mode", freeLaunchGate.reasonCode)
+
+            val freeEnforced = initial.copy(gatesEnforced = true)
+            val deniedMusic = gw.evaluateFeatureGate(freeEnforced, "music_pro_features")
+            assertFalse(deniedMusic.allowed)
+            assertTrue(deniedMusic.enforced)
+            assertEquals("plus_pro", deniedMusic.requiredTier)
+
+            val allowedProAi = gw.evaluateFeatureGate(loaded, "hosted_ai_and_mcp")
+            assertTrue(allowedProAi.allowed)
+            val deniedProWs = gw.evaluateFeatureGate(loaded, "workspaces_rbac_and_encrypted")
+            assertFalse(deniedProWs.allowed)
+            assertEquals("workspaces", deniedProWs.requiredTier)
 
             gw.disconnectServerLink()
             val afterDisconnect = gw.loadCachedEntitlements()
             assertEquals("free", afterDisconnect.planTier)
             assertEquals(0L, afterDisconnect.aiCreditsBalance)
             assertFalse(afterDisconnect.musicProFeatures)
+            assertFalse(afterDisconnect.hostedAiAndMcp)
+            assertFalse(afterDisconnect.gatesEnforced)
             assertTrue(afterDisconnect.zeroPrivacyPenaltyGuaranteed)
         } finally {
             dir.deleteRecursively()
@@ -192,6 +215,8 @@ class BillingEntitlementsTest {
 
             val ent = RoxiServerApiClient.fetchBillingEntitlements(baseUrl, token).getOrThrow()
             assertEquals("plus_pro", ent.effectiveTier)
+            assertFalse(ent.gatesEnforced)
+            assertTrue(ent.freeLaunchMode)
             assertEquals(250L, ent.capabilities.aiCreditsBalance)
             assertNotNull(ent.subscription)
             assertFalse(ent.subscription!!.cancelAtPeriodEnd)

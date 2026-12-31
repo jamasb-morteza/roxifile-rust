@@ -965,6 +965,7 @@ pub(crate) async fn create_ai_mcp_token(
             "Grant the matching Consent Center permission before creating this token.",
         ));
     }
+    super::billing::require_feature_gate(owner, roxifile_core::billing::GatedFeature::HostedAiAndMcp).await?;
 
     if allow_model_training {
         if !matches!(access_mode, "ai_per_task" | "ai_folder_scoped") {
@@ -1162,6 +1163,23 @@ pub(crate) async fn mcp_list_files(
             "Consent for this AI/MCP access mode is not currently active.",
         ));
     }
+    if let Err(err) =
+        super::billing::require_feature_gate(owner, roxifile_core::billing::GatedFeature::HostedAiAndMcp).await
+    {
+        log_mcp_access(
+            owner,
+            token.id,
+            tool,
+            &token.access_mode,
+            directory_id,
+            0,
+            0,
+            "denied",
+            Some("billing_gate"),
+        )
+        .await;
+        return Err(err);
+    }
 
     let effective_dirs: Vec<i64> = match directory_id {
         Some(did) => {
@@ -1329,6 +1347,23 @@ pub(crate) async fn mcp_create_directory(
             403,
             "Consent for MCP external tools is not currently active.",
         ));
+    }
+    if let Err(err) =
+        super::billing::require_feature_gate(owner, roxifile_core::billing::GatedFeature::HostedAiAndMcp).await
+    {
+        log_mcp_access(
+            owner,
+            token.id,
+            tool,
+            &token.access_mode,
+            parent_id,
+            0,
+            0,
+            "denied",
+            Some("billing_gate"),
+        )
+        .await;
+        return Err(err);
     }
 
     let Some(pid) = parent_id.filter(|&id| id > 0) else {

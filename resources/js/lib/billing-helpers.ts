@@ -33,6 +33,8 @@ export interface BillingCatalogResponse {
 
 export interface BillingEntitlementsResponse {
     effective_tier: PlanTier;
+    gates_enforced?: boolean;
+    free_launch_mode?: boolean;
     capabilities: {
         plan_tier: PlanTier;
         local_telegram_drives_unlimited: boolean;
@@ -76,6 +78,38 @@ export interface BillingEntitlementsResponse {
         starts_at_unix: string;
         expires_at_unix: string | null;
     }>;
+}
+
+export type GatedFeatureKey =
+    | 'music_pro_features'
+    | 'always_on_share_bridge'
+    | 'cross_device_sync'
+    | 'managed_wan_mesh_relay'
+    | 'workspaces_rbac_and_encrypted'
+    | 'hosted_ai_and_mcp';
+
+export function isFeatureUnlocked(
+    entitlements: BillingEntitlementsResponse | null | undefined,
+    feature: GatedFeatureKey,
+): boolean {
+    if (!entitlements) return true;
+    const enforced = entitlements.gates_enforced ?? !(entitlements.free_launch_mode ?? true);
+    if (!enforced) return true;
+    const caps = entitlements.capabilities;
+    switch (feature) {
+        case 'music_pro_features':
+            return caps.music_pro_features;
+        case 'always_on_share_bridge':
+            return caps.always_on_cloud_share_bridge;
+        case 'cross_device_sync':
+            return caps.cross_device_sync;
+        case 'managed_wan_mesh_relay':
+            return caps.managed_wan_mesh_relay;
+        case 'workspaces_rbac_and_encrypted':
+            return caps.workspaces_rbac_and_encrypted;
+        case 'hosted_ai_and_mcp':
+            return caps.hosted_ai_and_mcp;
+    }
 }
 
 export function formatMinorCurrency(currency: CurrencyCode, amountMinor: number, locale: 'en' | 'fa'): string {

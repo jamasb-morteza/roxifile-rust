@@ -294,6 +294,206 @@ pub struct EntitlementCapabilities {
     pub ai_credits_balance: i64,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GatedFeature {
+    MusicProFeatures,
+    AlwaysOnShareBridge,
+    CrossDeviceSync,
+    ManagedWanMeshRelay,
+    WorkspacesRbacAndEncrypted,
+    HostedAiAndMcp,
+}
+
+impl GatedFeature {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::MusicProFeatures => "music_pro_features",
+            Self::AlwaysOnShareBridge => "always_on_share_bridge",
+            Self::CrossDeviceSync => "cross_device_sync",
+            Self::ManagedWanMeshRelay => "managed_wan_mesh_relay",
+            Self::WorkspacesRbacAndEncrypted => "workspaces_rbac_and_encrypted",
+            Self::HostedAiAndMcp => "hosted_ai_and_mcp",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "music_pro_features" => Some(Self::MusicProFeatures),
+            "always_on_share_bridge" => Some(Self::AlwaysOnShareBridge),
+            "cross_device_sync" => Some(Self::CrossDeviceSync),
+            "managed_wan_mesh_relay" => Some(Self::ManagedWanMeshRelay),
+            "workspaces_rbac_and_encrypted" => Some(Self::WorkspacesRbacAndEncrypted),
+            "hosted_ai_and_mcp" => Some(Self::HostedAiAndMcp),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FeatureGateDecision {
+    pub feature: GatedFeature,
+    pub allowed: bool,
+    pub enforced: bool,
+    pub required_tier: PlanTier,
+    pub reason_code: &'static str,
+}
+
+pub fn required_tier_for(feature: GatedFeature) -> PlanTier {
+    match feature {
+        GatedFeature::WorkspacesRbacAndEncrypted => PlanTier::Workspaces,
+        GatedFeature::MusicProFeatures
+        | GatedFeature::AlwaysOnShareBridge
+        | GatedFeature::CrossDeviceSync
+        | GatedFeature::ManagedWanMeshRelay
+        | GatedFeature::HostedAiAndMcp => PlanTier::PlusPro,
+    }
+}
+
+pub fn evaluate_feature_gate(
+    caps: &EntitlementCapabilities,
+    feature: GatedFeature,
+    enforce_gates: bool,
+) -> FeatureGateDecision {
+    let required_tier = required_tier_for(feature);
+    if !enforce_gates {
+        return FeatureGateDecision {
+            feature,
+            allowed: true,
+            enforced: false,
+            required_tier,
+            reason_code: "free_launch_mode",
+        };
+    }
+
+    let (allowed, denial_code) = match feature {
+        GatedFeature::MusicProFeatures => (caps.music_pro_features, "requires_plus_pro"),
+        GatedFeature::AlwaysOnShareBridge => (caps.always_on_cloud_share_bridge, "requires_plus_pro"),
+        GatedFeature::CrossDeviceSync => (caps.cross_device_sync, "requires_plus_pro"),
+        GatedFeature::ManagedWanMeshRelay => (caps.managed_wan_mesh_relay, "requires_plus_pro"),
+        GatedFeature::WorkspacesRbacAndEncrypted => (caps.workspaces_rbac_and_encrypted, "requires_workspaces"),
+        GatedFeature::HostedAiAndMcp => (caps.hosted_ai_and_mcp, "requires_plus_pro_or_ai_credits"),
+    };
+
+    FeatureGateDecision {
+        feature,
+        allowed,
+        enforced: true,
+        required_tier,
+        reason_code: if allowed { "allowed" } else { denial_code },
+    }
+}
+
+pub fn evaluate_share_link_policy(
+    caps: &EntitlementCapabilities,
+    expires_in_seconds: Option<i64>,
+    has_password: bool,
+    max_downloads: Option<i32>,
+    enforce_gates: bool,
+) -> FeatureGateDecision {
+    if !enforce_gates {
+        return FeatureGateDecision {
+            feature: GatedFeature::AlwaysOnShareBridge,
+            allowed: true,
+            enforced: false,
+            required_tier: PlanTier::PlusPro,
+            reason_code: "free_launch_mode",
+        };
+    }
+
+    if caps.always_on_cloud_share_bridge {
+        return FeatureGateDecision {
+            feature: GatedFeature::AlwaysOnShareBridge,
+            allowed: true,
+            enforced: true,
+            required_tier: PlanTier::PlusPro,
+            reason_code: "allowed",
+        };
+    }
+
+    if has_password || max_downloads.is_some() {
+        return FeatureGateDecision {
+            feature: GatedFeature::AlwaysOnShareBridge,
+            allowed: false,
+            enforced: true,
+            required_tier: PlanTier::PlusPro,
+            reason_code: "share_controls_require_plus_pro",
+        };
+    }
+
+    let max_secs = i64::from(caps.max_share_link_ttl_days.unwrap_or(FREE_SHARE_LINK_TTL_DAYS)) * 86_400;
+    if expires_in_seconds.is_none() || expires_in_seconds.is_some_and(|s| s > max_secs) {
+        return FeatureGateDecision {
+            feature: GatedFeature::AlwaysOnShareBridge,
+            allowed: false,
+            enforced: true,
+            required_tier: PlanTier::PlusPro,
+            reason_code: "share_ttl_exceeds_free_cap",
+        };
+    }
+
+    FeatureGateDecision {
+        feature: GatedFeature::AlwaysOnShareBridge,
+        allowed: true,
+        enforced: true,
+        required_tier: PlanTier::Free,
+        reason_code: "allowed",
+    }
+}
+
+pub fn evaluate_workspace_seat_policy(
+    caps: &EntitlementCapabilities,
+    projected_seats: i32,
+    encrypted: bool,
+    enforce_gates: bool,
+) -> FeatureGateDecision {
+    if !enforce_gates {
+        return FeatureGateDecision {
+            feature: GatedFeature::WorkspacesRbacAndEncrypted,
+            allowed: true,
+            enforced: false,
+            required_tier: if encrypted {
+                PlanTier::Workspaces
+            } else {
+                PlanTier::PlusPro
+            },
+            reason_code: "free_launch_mode",
+        };
+    }
+
+    if encrypted && !caps.workspaces_rbac_and_encrypted {
+        return FeatureGateDecision {
+            feature: GatedFeature::WorkspacesRbacAndEncrypted,
+            allowed: false,
+            enforced: true,
+            required_tier: PlanTier::Workspaces,
+            reason_code: "encrypted_workspace_requires_workspaces",
+        };
+    }
+
+    if projected_seats > caps.workspace_seat_limit {
+        return FeatureGateDecision {
+            feature: GatedFeature::WorkspacesRbacAndEncrypted,
+            allowed: false,
+            enforced: true,
+            required_tier: if projected_seats > 3 {
+                PlanTier::Workspaces
+            } else {
+                PlanTier::PlusPro
+            },
+            reason_code: "workspace_seat_limit_exceeded",
+        };
+    }
+
+    FeatureGateDecision {
+        feature: GatedFeature::WorkspacesRbacAndEncrypted,
+        allowed: true,
+        enforced: true,
+        required_tier: caps.plan_tier,
+        reason_code: "allowed",
+    }
+}
+
 pub fn resolve_entitlement_capabilities(
     tier: PlanTier,
     seat_count: i32,
@@ -515,5 +715,91 @@ mod tests {
         assert_eq!(PlanTier::from_plan_slug("plus_pro"), PlanTier::PlusPro);
         assert_eq!(PlanTier::from_plan_slug("workspaces"), PlanTier::Workspaces);
         assert_eq!(PlanTier::PlusPro.user_plan_slug(), "pro");
+    }
+
+    #[test]
+    fn evaluates_feature_gates_free_launch_tiers_and_share_workspace_policies() {
+        let free = resolve_entitlement_capabilities(PlanTier::Free, 1, 0, 0);
+        let free_credits = resolve_entitlement_capabilities(PlanTier::Free, 1, 0, 2);
+        let pro = resolve_entitlement_capabilities(PlanTier::PlusPro, 1, 0, 0);
+        let ws = resolve_entitlement_capabilities(PlanTier::Workspaces, 6, 0, 0);
+
+        let all_features = [
+            GatedFeature::MusicProFeatures,
+            GatedFeature::AlwaysOnShareBridge,
+            GatedFeature::CrossDeviceSync,
+            GatedFeature::ManagedWanMeshRelay,
+            GatedFeature::WorkspacesRbacAndEncrypted,
+            GatedFeature::HostedAiAndMcp,
+        ];
+
+        for feature in all_features {
+            assert_eq!(GatedFeature::parse(feature.as_str()), Some(feature));
+            let bypass = evaluate_feature_gate(&free, feature, false);
+            assert!(bypass.allowed);
+            assert!(!bypass.enforced);
+            assert_eq!(bypass.reason_code, "free_launch_mode");
+
+            let denied = evaluate_feature_gate(&free, feature, true);
+            assert!(!denied.allowed);
+            assert!(denied.enforced);
+        }
+
+        // Credits unlock HostedAiAndMcp on Free without upgrading tier.
+        assert!(evaluate_feature_gate(&free_credits, GatedFeature::HostedAiAndMcp, true).allowed);
+        assert!(!evaluate_feature_gate(&free_credits, GatedFeature::MusicProFeatures, true).allowed);
+
+        // Plus/Pro unlocks everything except Workspaces RBAC / encrypted workspaces.
+        for feature in all_features {
+            let dec = evaluate_feature_gate(&pro, feature, true);
+            assert_eq!(dec.allowed, feature != GatedFeature::WorkspacesRbacAndEncrypted);
+        }
+        assert!(evaluate_feature_gate(&ws, GatedFeature::WorkspacesRbacAndEncrypted, true).allowed);
+
+        // Share link policy.
+        assert!(evaluate_share_link_policy(&free, None, true, Some(5), false).allowed);
+        assert!(evaluate_share_link_policy(&free, Some(7 * 86_400), false, None, true).allowed);
+        assert_eq!(
+            evaluate_share_link_policy(&free, Some(8 * 86_400), false, None, true).reason_code,
+            "share_ttl_exceeds_free_cap"
+        );
+        assert_eq!(
+            evaluate_share_link_policy(&free, None, false, None, true).reason_code,
+            "share_ttl_exceeds_free_cap"
+        );
+        assert_eq!(
+            evaluate_share_link_policy(&free, Some(3600), true, None, true).reason_code,
+            "share_controls_require_plus_pro"
+        );
+        assert_eq!(
+            evaluate_share_link_policy(&free, Some(3600), false, Some(10), true).reason_code,
+            "share_controls_require_plus_pro"
+        );
+        assert!(evaluate_share_link_policy(&pro, None, true, Some(100), true).allowed);
+
+        // Workspace policy.
+        assert!(evaluate_workspace_seat_policy(&free, 10, true, false).allowed);
+        assert!(evaluate_workspace_seat_policy(&free, 1, false, true).allowed);
+        assert_eq!(
+            evaluate_workspace_seat_policy(&free, 2, false, true).reason_code,
+            "workspace_seat_limit_exceeded"
+        );
+        assert_eq!(
+            evaluate_workspace_seat_policy(&pro, 2, true, true).reason_code,
+            "encrypted_workspace_requires_workspaces"
+        );
+        assert!(evaluate_workspace_seat_policy(&pro, 3, false, true).allowed);
+        assert_eq!(
+            evaluate_workspace_seat_policy(&pro, 4, false, true).required_tier,
+            PlanTier::Workspaces
+        );
+        assert!(evaluate_workspace_seat_policy(&ws, 6, true, true).allowed);
+
+        // ROXI-TRUST.14 invariants remain unconditionally true.
+        assert!(free.local_telegram_drives_unlimited);
+        assert!(free.local_roxif001_vault);
+        assert!(free.direct_lan_mesh_p2p);
+        assert!(free.on_device_music_player);
+        assert!(free.zero_privacy_penalty_guaranteed);
     }
 }

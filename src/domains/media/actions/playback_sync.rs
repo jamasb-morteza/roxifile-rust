@@ -85,6 +85,7 @@ pub async fn upsert_playback_sync_state(
     let track_identity = normalize_opt_field(input.track_identity.as_deref(), 255, "track identity")?;
     let device_label = normalize_opt_field(input.device_label.as_deref(), 120, "device label")?.unwrap_or_default();
     let queue_identities = normalize_queue(input.queue_identities)?;
+    identity::require_feature_gate(owner, roxifile_core::billing::GatedFeature::CrossDeviceSync).await?;
     let queue_json = serde_json::to_string(&queue_identities)?;
     let track_id = input.track_id;
     let playlist_id = input.playlist_id;

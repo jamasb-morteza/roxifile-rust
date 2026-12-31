@@ -19,6 +19,8 @@ pub struct BillingConfig {
     pub iap_verification_secret: String,
     #[env("ROXIFILE_BILLING_CHECKOUT_BASE_URL", default = "")]
     pub checkout_base_url: String,
+    #[env("ROXIFILE_BILLING_ENFORCE_GATES", default = false)]
+    pub enforce_gates: bool,
 }
 
 impl fmt::Debug for BillingConfig {
@@ -47,6 +49,7 @@ impl fmt::Debug for BillingConfig {
                 &!self.iap_verification_secret.trim().is_empty(),
             )
             .field("checkout_base_url", &self.checkout_base_url)
+            .field("enforce_gates", &self.enforce_gates)
             .finish()
     }
 }

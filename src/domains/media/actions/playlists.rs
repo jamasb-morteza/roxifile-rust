@@ -264,6 +264,9 @@ pub async fn create_playlist(user: &User, input: CreatePlaylistInput) -> laravel
     if input.collaborative && kind == "smart" {
         return Err(laravel::abort_with(422, "Smart playlists cannot be collaborative."));
     }
+    if kind == "smart" || input.collaborative || input.encrypted {
+        identity::require_feature_gate(owner, roxifile_core::billing::GatedFeature::MusicProFeatures).await?;
+    }
 
     db::transaction(async |_| {
         catalog::lock_owner(owner).await?;
@@ -1063,6 +1066,7 @@ pub async fn create_snapshot(user: &User, playlist_id: i64, label: &str) -> lara
         return Err(laravel::abort_with(422, "Invalid playlist identifier."));
     }
     let valid_label = validate_snapshot_label(label)?;
+    identity::require_feature_gate(actor, roxifile_core::billing::GatedFeature::MusicProFeatures).await?;
 
     db::transaction(async |_| {
         catalog::lock_owner(actor).await?;
@@ -1121,6 +1125,7 @@ pub async fn restore_snapshot(
     if playlist_id <= 0 || snapshot_id <= 0 {
         return Err(laravel::abort_with(422, "Invalid identifier."));
     }
+    identity::require_feature_gate(actor, roxifile_core::billing::GatedFeature::MusicProFeatures).await?;
     db::transaction(async |_| {
         catalog::lock_owner(actor).await?;
         let prow = db::query!(
@@ -1318,6 +1323,7 @@ pub async fn upsert_collaborator(
     if norm_email.is_empty() || !norm_email.contains('@') {
         return Err(laravel::abort_with(422, "Invalid collaborator email."));
     }
+    identity::require_feature_gate(actor, roxifile_core::billing::GatedFeature::MusicProFeatures).await?;
 
     db::transaction(async |_| {
         catalog::lock_owner(actor).await?;

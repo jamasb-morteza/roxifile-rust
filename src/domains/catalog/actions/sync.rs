@@ -16,6 +16,8 @@ pub async fn delta_changes(
     }
     let owner = catalog::owner(user)?;
     let clamped_limit = limit.clamp(1, 200);
+    crate::domains::identity::require_feature_gate(owner, roxifile_core::billing::GatedFeature::CrossDeviceSync)
+        .await?;
 
     db::transaction(async |_| {
         catalog::lock_owner(owner).await?;

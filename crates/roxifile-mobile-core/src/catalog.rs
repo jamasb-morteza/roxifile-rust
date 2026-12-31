@@ -165,6 +165,8 @@ CREATE TABLE IF NOT EXISTS billing_entitlement_cache (
     cross_device_sync INTEGER NOT NULL DEFAULT 0,
     managed_wan_mesh_relay INTEGER NOT NULL DEFAULT 0,
     workspaces_rbac_and_encrypted INTEGER NOT NULL DEFAULT 0,
+    hosted_ai_and_mcp INTEGER NOT NULL DEFAULT 0,
+    gates_enforced INTEGER NOT NULL DEFAULT 0,
     zero_privacy_penalty_guaranteed INTEGER NOT NULL DEFAULT 1,
     updated_at_unix INTEGER NOT NULL
 );
@@ -541,6 +543,18 @@ impl MobileCatalog {
              PRAGMA busy_timeout = 5000;",
         )?;
         conn.execute_batch(SCHEMA_SQL)?;
+        // Additive upgrade guards for pre-ROXI-MOBILE.16 SQLite caches.
+        for ddl in [
+            "ALTER TABLE billing_entitlement_cache ADD COLUMN hosted_ai_and_mcp INTEGER NOT NULL DEFAULT 0",
+            "ALTER TABLE billing_entitlement_cache ADD COLUMN gates_enforced INTEGER NOT NULL DEFAULT 0",
+        ] {
+            if let Err(err) = conn.execute(ddl, []) {
+                let msg = err.to_string().to_ascii_lowercase();
+                if !msg.contains("duplicate column") {
+                    return Err(err.into());
+                }
+            }
+        }
         conn.execute(
             "INSERT OR IGNORE INTO schema_migrations (version, applied_at_unix) VALUES (?1, ?2)",
             params![SCHEMA_VERSION, now_unix()],
@@ -1134,8 +1148,9 @@ impl MobileCatalog {
                 id, plan_tier, subscription_status, s3_edge_storage_bytes, ai_credits_balance,
                 music_pro_features, always_on_cloud_share_bridge, cross_device_sync,
                 managed_wan_mesh_relay, workspaces_rbac_and_encrypted,
+                hosted_ai_and_mcp, gates_enforced,
                 zero_privacy_penalty_guaranteed, updated_at_unix
-             ) VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 1, ?10)
+             ) VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, 1, ?12)
              ON CONFLICT(id) DO UPDATE SET
                 plan_tier = excluded.plan_tier,
                 subscription_status = excluded.subscription_status,
@@ -1146,6 +1161,8 @@ impl MobileCatalog {
                 cross_device_sync = excluded.cross_device_sync,
                 managed_wan_mesh_relay = excluded.managed_wan_mesh_relay,
                 workspaces_rbac_and_encrypted = excluded.workspaces_rbac_and_encrypted,
+                hosted_ai_and_mcp = excluded.hosted_ai_and_mcp,
+                gates_enforced = excluded.gates_enforced,
                 zero_privacy_penalty_guaranteed = 1,
                 updated_at_unix = excluded.updated_at_unix",
             params![
@@ -1158,6 +1175,8 @@ impl MobileCatalog {
                 i64::from(ent.cross_device_sync),
                 i64::from(ent.managed_wan_mesh_relay),
                 i64::from(ent.workspaces_rbac_and_encrypted),
+                i64::from(ent.hosted_ai_and_mcp),
+                i64::from(ent.gates_enforced),
                 ent.updated_at_unix,
             ],
         )?;
@@ -1171,6 +1190,7 @@ impl MobileCatalog {
                 "SELECT plan_tier, subscription_status, s3_edge_storage_bytes, ai_credits_balance,
                         music_pro_features, always_on_cloud_share_bridge, cross_device_sync,
                         managed_wan_mesh_relay, workspaces_rbac_and_encrypted,
+                        hosted_ai_and_mcp, gates_enforced,
                         zero_privacy_penalty_guaranteed, updated_at_unix
                  FROM billing_entitlement_cache WHERE id = 1",
                 [],
@@ -1185,8 +1205,10 @@ impl MobileCatalog {
                         cross_device_sync: r.get::<_, i64>(6)? != 0,
                         managed_wan_mesh_relay: r.get::<_, i64>(7)? != 0,
                         workspaces_rbac_and_encrypted: r.get::<_, i64>(8)? != 0,
-                        zero_privacy_penalty_guaranteed: r.get::<_, i64>(9)? != 0,
-                        updated_at_unix: r.get(10)?,
+                        hosted_ai_and_mcp: r.get::<_, i64>(9)? != 0,
+                        gates_enforced: r.get::<_, i64>(10)? != 0,
+                        zero_privacy_penalty_guaranteed: r.get::<_, i64>(11)? != 0,
+                        updated_at_unix: r.get(12)?,
                     })
                 },
             )

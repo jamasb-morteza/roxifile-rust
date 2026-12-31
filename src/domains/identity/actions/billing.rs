@@ -11,9 +11,10 @@ use laravel::db;
 use laravel::hash::Password;
 use ring::hmac;
 use roxifile_core::billing::{
-    BillingMarket, BillingPeriod, CurrencyCode, DistributionChannel, OfferKind, PaymentRail, PlanTier,
-    SubscriptionStatus, allowed_rails_for, channel_allows_external_web_checkout, format_minor_amount, is_rail_allowed,
-    rail_requires_store_iap_receipt, rail_supports_psp_webhook, resolve_entitlement_capabilities,
+    BillingMarket, BillingPeriod, CurrencyCode, DistributionChannel, FeatureGateDecision, GatedFeature, OfferKind,
+    PaymentRail, PlanTier, SubscriptionStatus, allowed_rails_for, channel_allows_external_web_checkout,
+    evaluate_feature_gate, evaluate_share_link_policy, evaluate_workspace_seat_policy, format_minor_amount,
+    is_rail_allowed, rail_requires_store_iap_receipt, rail_supports_psp_webhook, resolve_entitlement_capabilities,
 };
 use serde::Deserialize;
 use serde_json::json;
@@ -510,13 +511,111 @@ pub async fn effective_entitlements(user_id: i64) -> laravel::Result<EffectiveEn
     let capabilities =
         resolve_entitlement_capabilities(effective_tier, seat_count, addon_edge_total, ai_credits_balance);
 
+    let gates_enforced = billing_gates_enforced();
     Ok(EffectiveEntitlementsResponse {
         effective_tier,
+        gates_enforced,
+        free_launch_mode: !gates_enforced,
         limits,
         capabilities,
         subscription,
         active_addons,
     })
+}
+
+pub fn billing_gates_enforced() -> bool {
+    laravel::config().section::<BillingConfig>().enforce_gates
+}
+
+fn gate_error(decision: &FeatureGateDecision) -> laravel::Error {
+    laravel::abort_with(
+        402,
+        format!(
+            "Feature '{}' requires '{}' ({}). Core local drives, ROXIF001 Vault, LAN P2P, and privacy rights remain free.",
+            decision.feature.as_str(),
+            decision.required_tier.as_str(),
+            decision.reason_code
+        ),
+    )
+}
+
+pub async fn require_feature_gate(user_id: i64, feature: GatedFeature) -> laravel::Result<FeatureGateDecision> {
+    if !billing_gates_enforced() {
+        let caps = resolve_entitlement_capabilities(PlanTier::Free, 1, 0, 0);
+        return Ok(evaluate_feature_gate(&caps, feature, false));
+    }
+    let eff = effective_entitlements(user_id).await?;
+    let decision = evaluate_feature_gate(&eff.capabilities, feature, true);
+    if !decision.allowed {
+        return Err(gate_error(&decision));
+    }
+    Ok(decision)
+}
+
+pub async fn require_share_link_entitlement(
+    user_id: i64,
+    expires_in_seconds: Option<i64>,
+    has_password: bool,
+    max_downloads: Option<i32>,
+) -> laravel::Result<FeatureGateDecision> {
+    if !billing_gates_enforced() {
+        let caps = resolve_entitlement_capabilities(PlanTier::Free, 1, 0, 0);
+        return Ok(evaluate_share_link_policy(
+            &caps,
+            expires_in_seconds,
+            has_password,
+            max_downloads,
+            false,
+        ));
+    }
+    let eff = effective_entitlements(user_id).await?;
+    let decision = evaluate_share_link_policy(&eff.capabilities, expires_in_seconds, has_password, max_downloads, true);
+    if !decision.allowed {
+        return Err(gate_error(&decision));
+    }
+    Ok(decision)
+}
+
+pub async fn require_workspace_entitlement(
+    user_id: i64,
+    projected_seats: i32,
+    encrypted: bool,
+) -> laravel::Result<FeatureGateDecision> {
+    if !billing_gates_enforced() {
+        let caps = resolve_entitlement_capabilities(PlanTier::Free, 1, 0, 0);
+        return Ok(evaluate_workspace_seat_policy(&caps, projected_seats, encrypted, false));
+    }
+    let eff = effective_entitlements(user_id).await?;
+    let decision = evaluate_workspace_seat_policy(&eff.capabilities, projected_seats, encrypted, true);
+    if !decision.allowed {
+        return Err(gate_error(&decision));
+    }
+    Ok(decision)
+}
+
+/// Checks hosted AI entitlement outside any DB transaction; Free accounts with AI credits consume 1 credit.
+pub async fn require_hosted_ai_or_consume_credit(user_id: i64, operation: &str) -> laravel::Result<()> {
+    if !billing_gates_enforced() {
+        return Ok(());
+    }
+    let eff = effective_entitlements(user_id).await?;
+    if eff.effective_tier != PlanTier::Free {
+        return Ok(());
+    }
+    if eff.capabilities.ai_credits_balance > 0 {
+        let mut nonce = [0u8; 16];
+        getrandom::fill(&mut nonce).map_err(|_| std::io::Error::other("randomness unavailable"))?;
+        let mut hex = String::with_capacity(32);
+        for b in nonce {
+            use std::fmt::Write as _;
+            let _ = write!(hex, "{b:02x}");
+        }
+        let idem = format!("ai-gate:{operation}:{hex}");
+        consume_ai_credits(user_id, 1, &idem, operation).await?;
+        return Ok(());
+    }
+    let decision = evaluate_feature_gate(&eff.capabilities, GatedFeature::HostedAiAndMcp, true);
+    Err(gate_error(&decision))
 }
 
 pub async fn billing_export_summary(user_id: i64) -> laravel::Result<BillingExportSummary> {

@@ -81,6 +81,9 @@ pub async fn create_workspace(
     let owner = identity::owner(user)?;
     let clean_name = validate_workspace_name(name)?;
     let clean_desc = validate_workspace_description(description)?;
+    if encrypted {
+        identity::require_workspace_entitlement(owner, 1, true).await?;
+    }
 
     db::transaction(async |_| {
         catalog::lock_owner(owner).await?;
@@ -317,6 +320,31 @@ pub async fn invite_member(
                 403,
                 "Insufficient workspace role to invite member.",
             ));
+        }
+        if identity::billing_gates_enforced() {
+            let ws_row =
+                db::query!("SELECT owner_id, encrypted FROM sharing_workspaces WHERE id = {workspace_id} FOR UPDATE")
+                    .select_one()
+                    .await?
+                    .ok_or_else(|| laravel::abort_with(404, "Workspace not found."))?;
+            let ws_owner_id: i64 = ws_row.try_get("owner_id")?;
+            let ws_encrypted: bool = ws_row.try_get("encrypted")?;
+            let member_count = db::query!(
+                "SELECT count(*)::bigint FROM sharing_workspace_members WHERE workspace_id = {workspace_id}"
+            )
+            .scalar::<i64>()
+            .await?
+            .unwrap_or(0);
+            let pending_count = db::query!(
+                "SELECT count(*)::bigint FROM sharing_workspace_invitations
+                 WHERE workspace_id = {workspace_id} AND state = 'pending' AND expires_at > clock_timestamp()"
+            )
+            .scalar::<i64>()
+            .await?
+            .unwrap_or(0);
+            let projected_seats =
+                i32::try_from(member_count.saturating_add(pending_count).saturating_add(1)).unwrap_or(i32::MAX);
+            identity::require_workspace_entitlement(ws_owner_id, projected_seats, ws_encrypted).await?;
         }
         let parsed_role = parse_workspace_role(target_role)?;
         let now = laravel::now();

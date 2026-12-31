@@ -8,11 +8,11 @@ use roxifile_mobile_core::ffi::{
     FfiBillingEntitlements, FfiDrive, FfiDriveKind, FfiFolder, FfiItem, FfiItemKind, FfiOfflineAssetKind, FfiPlatform,
     FfiPlaybackSyncAction, FfiPowerState, FfiProtectedMetadata, FfiRemoteSyncChange, FfiShareDeliveryContext,
     FfiShareDeliveryPath, FfiVaultContext, FfiVaultScope, FfiWorkload, MobileCoreHandle, MobileLanReceiverHandle,
-    build_channel_reference_uri, lan_detect_ip_hint, lan_send_file_direct, mobile_device_model,
-    parse_channel_reference_uri, plan_four_path_share, resolve_mobile_billing_policy, validate_proxy_route,
-    vault_change_password, vault_create, vault_create_recovery_kit, vault_decrypt_file, vault_decrypt_file_path,
-    vault_decrypt_metadata, vault_encrypt_file, vault_encrypt_file_path, vault_encrypt_metadata,
-    vault_read_recovery_kit, vault_verify_unlock,
+    build_channel_reference_uri, evaluate_mobile_feature_gate, lan_detect_ip_hint, lan_send_file_direct,
+    mobile_device_model, parse_channel_reference_uri, plan_four_path_share, resolve_mobile_billing_policy,
+    validate_proxy_route, vault_change_password, vault_create, vault_create_recovery_kit, vault_decrypt_file,
+    vault_decrypt_file_path, vault_decrypt_metadata, vault_encrypt_file, vault_encrypt_file_path,
+    vault_encrypt_metadata, vault_read_recovery_kit, vault_verify_unlock,
 };
 use roxifile_mobile_core::mtproto::{
     LocalHttpConnectBridge, MOBILE_DEVICE_MODEL, MOBILE_SESSION_FORMAT, MemoryKeystore, MobileProxyRoute,
@@ -1030,6 +1030,8 @@ fn billing_policy_and_entitlement_cache_reset_cleanly_on_disconnect() {
             cross_device_sync: true,
             managed_wan_mesh_relay: true,
             workspaces_rbac_and_encrypted: false,
+            hosted_ai_and_mcp: true,
+            gates_enforced: true,
             zero_privacy_penalty_guaranteed: true,
             updated_at_unix: 1234,
         })
@@ -1038,11 +1040,43 @@ fn billing_policy_and_entitlement_cache_reset_cleanly_on_disconnect() {
     let cached = handle.load_cached_entitlements().expect("load pro");
     assert_eq!(cached.plan_tier, "plus_pro");
     assert!(cached.music_pro_features);
+    assert!(cached.hosted_ai_and_mcp);
+    assert!(cached.gates_enforced);
     assert_eq!(cached.ai_credits_balance, 500);
+
+    // Free Launch bypass vs Enforced mode via UniFFI export.
+    let free_launch =
+        evaluate_mobile_feature_gate(initial.clone(), "music_pro_features".to_owned()).expect("free launch decision");
+    assert!(free_launch.allowed);
+    assert!(!free_launch.enforced);
+    assert_eq!(free_launch.reason_code, "free_launch_mode");
+
+    let mut free_enforced = initial.clone();
+    free_enforced.gates_enforced = true;
+    let denied_music =
+        evaluate_mobile_feature_gate(free_enforced.clone(), "music_pro_features".to_owned()).expect("denied music");
+    assert!(!denied_music.allowed);
+    assert!(denied_music.enforced);
+    assert_eq!(denied_music.required_tier, "plus_pro");
+
+    let mut free_with_credits = free_enforced;
+    free_with_credits.ai_credits_balance = 3;
+    let allowed_ai = evaluate_mobile_feature_gate(free_with_credits, "hosted_ai_and_mcp".to_owned())
+        .expect("allowed ai via credits");
+    assert!(allowed_ai.allowed);
+
+    let pro_ai = evaluate_mobile_feature_gate(cached.clone(), "hosted_ai_and_mcp".to_owned()).expect("pro ai");
+    assert!(pro_ai.allowed);
+    let pro_ws =
+        evaluate_mobile_feature_gate(cached, "workspaces_rbac_and_encrypted".to_owned()).expect("pro ws denied");
+    assert!(!pro_ws.allowed);
+    assert_eq!(pro_ws.required_tier, "workspaces");
 
     handle.disconnect_server_link().expect("disconnect");
     let after = handle.load_cached_entitlements().expect("after disconnect");
     assert_eq!(after.plan_tier, "free");
     assert!(!after.music_pro_features);
+    assert!(!after.hosted_ai_and_mcp);
+    assert!(!after.gates_enforced);
     assert!(after.zero_privacy_penalty_guaranteed);
 }

@@ -295,8 +295,18 @@ data class BillingEntitlementCacheSummary(
     val crossDeviceSync: Boolean,
     val managedWanMeshRelay: Boolean,
     val workspacesRbacAndEncrypted: Boolean,
+    val hostedAiAndMcp: Boolean = false,
+    val gatesEnforced: Boolean = false,
     val zeroPrivacyPenaltyGuaranteed: Boolean,
     val updatedAtUnix: Long,
+)
+
+data class MobileFeatureGateDecisionSummary(
+    val feature: String,
+    val allowed: Boolean,
+    val enforced: Boolean,
+    val requiredTier: String,
+    val reasonCode: String,
 )
 
 data class MobileBillingPolicySummary(
@@ -391,6 +401,7 @@ interface MobileCoreGateway {
     fun buildPseudonymousTasteSignals(maxSignals: Int = 30): List<PseudonymousTasteSignalSummary>
 
     fun resolveMobileBillingPolicy(market: String, distributionChannel: String): MobileBillingPolicySummary
+    fun evaluateFeatureGate(entitlements: BillingEntitlementCacheSummary, feature: String): MobileFeatureGateDecisionSummary
     fun saveCachedEntitlements(entitlements: BillingEntitlementCacheSummary)
     fun loadCachedEntitlements(): BillingEntitlementCacheSummary
 

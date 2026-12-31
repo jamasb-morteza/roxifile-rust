@@ -416,6 +416,24 @@ fun SettingsScreen(
                         style = MaterialTheme.typography.bodyMedium,
                         fontWeight = FontWeight.Medium,
                     )
+                    if (!ent.gatesEnforced) {
+                        StatusPill(
+                            label = strings.billingFreeLaunchBadge,
+                            backgroundColor = semantic.okBg,
+                            contentColor = semantic.okFg,
+                        )
+                        Text(
+                            text = strings.billingFreeLaunchNote,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = semantic.okFg,
+                        )
+                    } else {
+                        Text(
+                            text = strings.billingGatesEnforcedNote,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                     Text(
                         text = "${strings.billingS3EdgeLabel}: ${Formatters.formatBytes(ent.s3EdgeStorageBytes, state.language)} · ${strings.billingAiCreditsLabel}: ${ent.aiCreditsBalance}",
                         style = MaterialTheme.typography.bodySmall,

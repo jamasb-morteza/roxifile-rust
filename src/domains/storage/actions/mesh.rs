@@ -285,6 +285,13 @@ pub(crate) async fn record_heartbeat(
             "A relay requires a valid QUIC endpoint identity.",
         ));
     }
+    if clean_relay.is_some() {
+        identity::require_feature_gate(
+            device.user_id,
+            roxifile_core::billing::GatedFeature::ManagedWanMeshRelay,
+        )
+        .await?;
+    }
     let qos_session = match dto.qos_session.as_deref() {
         Some(s)
             if protocol == 3
@@ -1067,6 +1074,9 @@ pub(crate) async fn create_mesh_transfer(
         None if both_quic => "iroh_p2p".to_owned(),
         None => "lan_direct".to_owned(),
     };
+    if transport_mode == "iroh_p2p" {
+        identity::require_feature_gate(owner, roxifile_core::billing::GatedFeature::ManagedWanMeshRelay).await?;
+    }
     let dst_version = dst_row.try_get::<i32>("lan_protocol_version")?;
     let dst_platform = dst_row.try_get::<String>("platform")?;
     let dst_key = dst_row.try_get::<Option<String>>("lan_public_key")?;

@@ -32,6 +32,7 @@ import uniffi.roxifile_mobile_core.FfiWorkload
 import uniffi.roxifile_mobile_core.MobileCoreHandle
 import uniffi.roxifile_mobile_core.MobileLanReceiverHandle
 import uniffi.roxifile_mobile_core.buildChannelReferenceUri as ffiBuildChannelReferenceUri
+import uniffi.roxifile_mobile_core.evaluateMobileFeatureGate as ffiEvaluateMobileFeatureGate
 import uniffi.roxifile_mobile_core.lanDetectIpHint as ffiLanDetectIpHint
 import uniffi.roxifile_mobile_core.lanSendFileDirect as ffiLanSendFileDirect
 import uniffi.roxifile_mobile_core.mobileDeviceModel as ffiMobileDeviceModel
@@ -412,6 +413,37 @@ class UniFfiMobileCoreGateway(
             )
         }
 
+    override fun evaluateFeatureGate(
+        entitlements: BillingEntitlementCacheSummary,
+        feature: String,
+    ): MobileFeatureGateDecisionSummary =
+        ffiEvaluateMobileFeatureGate(
+            FfiBillingEntitlements(
+                planTier = entitlements.planTier,
+                subscriptionStatus = entitlements.subscriptionStatus,
+                s3EdgeStorageBytes = entitlements.s3EdgeStorageBytes.coerceAtLeast(0L).toULong(),
+                aiCreditsBalance = entitlements.aiCreditsBalance.coerceAtLeast(0L).toULong(),
+                musicProFeatures = entitlements.musicProFeatures,
+                alwaysOnCloudShareBridge = entitlements.alwaysOnCloudShareBridge,
+                crossDeviceSync = entitlements.crossDeviceSync,
+                managedWanMeshRelay = entitlements.managedWanMeshRelay,
+                workspacesRbacAndEncrypted = entitlements.workspacesRbacAndEncrypted,
+                hostedAiAndMcp = entitlements.hostedAiAndMcp,
+                gatesEnforced = entitlements.gatesEnforced,
+                zeroPrivacyPenaltyGuaranteed = entitlements.zeroPrivacyPenaltyGuaranteed,
+                updatedAtUnix = entitlements.updatedAtUnix,
+            ),
+            feature,
+        ).let { dec ->
+            MobileFeatureGateDecisionSummary(
+                feature = dec.feature,
+                allowed = dec.allowed,
+                enforced = dec.enforced,
+                requiredTier = dec.requiredTier,
+                reasonCode = dec.reasonCode,
+            )
+        }
+
     override fun saveCachedEntitlements(entitlements: BillingEntitlementCacheSummary) {
         handle.saveCachedEntitlements(
             FfiBillingEntitlements(
@@ -424,6 +456,8 @@ class UniFfiMobileCoreGateway(
                 crossDeviceSync = entitlements.crossDeviceSync,
                 managedWanMeshRelay = entitlements.managedWanMeshRelay,
                 workspacesRbacAndEncrypted = entitlements.workspacesRbacAndEncrypted,
+                hostedAiAndMcp = entitlements.hostedAiAndMcp,
+                gatesEnforced = entitlements.gatesEnforced,
                 zeroPrivacyPenaltyGuaranteed = entitlements.zeroPrivacyPenaltyGuaranteed,
                 updatedAtUnix = entitlements.updatedAtUnix,
             ),
@@ -442,6 +476,8 @@ class UniFfiMobileCoreGateway(
                 crossDeviceSync = e.crossDeviceSync,
                 managedWanMeshRelay = e.managedWanMeshRelay,
                 workspacesRbacAndEncrypted = e.workspacesRbacAndEncrypted,
+                hostedAiAndMcp = e.hostedAiAndMcp,
+                gatesEnforced = e.gatesEnforced,
                 zeroPrivacyPenaltyGuaranteed = e.zeroPrivacyPenaltyGuaranteed,
                 updatedAtUnix = e.updatedAtUnix,
             )

@@ -46,6 +46,8 @@ pub async fn create_share_link(user: &User, input: CreateShareLinkInput) -> lara
     let owner = identity::owner(user)?;
     validate_create_link(&input)?;
     let clean_pw = validate_optional_password(input.password.as_deref())?;
+    identity::require_share_link_entitlement(owner, input.expires_in_seconds, clean_pw.is_some(), input.max_downloads)
+        .await?;
     let password_hash = match clean_pw {
         Some(pw) => Some(laravel::hash::make(&pw).await?.into_string()),
         None => None,

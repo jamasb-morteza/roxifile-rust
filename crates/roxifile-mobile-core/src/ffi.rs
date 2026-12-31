@@ -1787,6 +1787,8 @@ pub struct FfiBillingEntitlements {
     pub cross_device_sync: bool,
     pub managed_wan_mesh_relay: bool,
     pub workspaces_rbac_and_encrypted: bool,
+    pub hosted_ai_and_mcp: bool,
+    pub gates_enforced: bool,
     pub zero_privacy_penalty_guaranteed: bool,
     pub updated_at_unix: i64,
 }
@@ -1803,6 +1805,8 @@ impl From<CachedBillingEntitlements> for FfiBillingEntitlements {
             cross_device_sync: e.cross_device_sync,
             managed_wan_mesh_relay: e.managed_wan_mesh_relay,
             workspaces_rbac_and_encrypted: e.workspaces_rbac_and_encrypted,
+            hosted_ai_and_mcp: e.hosted_ai_and_mcp,
+            gates_enforced: e.gates_enforced,
             zero_privacy_penalty_guaranteed: e.zero_privacy_penalty_guaranteed,
             updated_at_unix: e.updated_at_unix,
         }
@@ -1821,10 +1825,40 @@ impl From<FfiBillingEntitlements> for CachedBillingEntitlements {
             cross_device_sync: e.cross_device_sync,
             managed_wan_mesh_relay: e.managed_wan_mesh_relay,
             workspaces_rbac_and_encrypted: e.workspaces_rbac_and_encrypted,
+            hosted_ai_and_mcp: e.hosted_ai_and_mcp,
+            gates_enforced: e.gates_enforced,
             zero_privacy_penalty_guaranteed: e.zero_privacy_penalty_guaranteed,
             updated_at_unix: e.updated_at_unix,
         }
     }
+}
+
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct FfiFeatureGateDecision {
+    pub feature: String,
+    pub allowed: bool,
+    pub enforced: bool,
+    pub required_tier: String,
+    pub reason_code: String,
+}
+
+#[uniffi::export]
+pub fn evaluate_mobile_feature_gate(
+    entitlements: FfiBillingEntitlements,
+    feature: String,
+) -> Result<FfiFeatureGateDecision, FfiError> {
+    let cached: CachedBillingEntitlements = entitlements.into();
+    let dec =
+        crate::billing::evaluate_mobile_feature_gate(&cached, &feature).ok_or_else(|| FfiError::InvalidInput {
+            detail: format!("unknown gated feature: {feature}"),
+        })?;
+    Ok(FfiFeatureGateDecision {
+        feature: dec.feature,
+        allowed: dec.allowed,
+        enforced: dec.enforced,
+        required_tier: dec.required_tier,
+        reason_code: dec.reason_code,
+    })
 }
 
 #[derive(Clone, Debug, uniffi::Record)]

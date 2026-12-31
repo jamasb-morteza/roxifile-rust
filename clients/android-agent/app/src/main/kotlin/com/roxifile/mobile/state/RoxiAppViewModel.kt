@@ -1081,6 +1081,8 @@ class RoxiAppController(
                         crossDeviceSync = ent.capabilities.crossDeviceSync,
                         managedWanMeshRelay = ent.capabilities.managedWanMeshRelay,
                         workspacesRbacAndEncrypted = ent.capabilities.workspacesRbacAndEncrypted,
+                        hostedAiAndMcp = ent.capabilities.hostedAiAndMcp,
+                        gatesEnforced = ent.gatesEnforced,
                         zeroPrivacyPenaltyGuaranteed = ent.capabilities.zeroPrivacyPenaltyGuaranteed,
                         updatedAtUnix = System.currentTimeMillis() / 1000L,
                     )
